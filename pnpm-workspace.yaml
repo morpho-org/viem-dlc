@@ -20,7 +20,9 @@ overrides:
   undici: ^6.29.1
   # GHSA-mrhx-c7xc-m3w5; viem/abitype/ox peer auto-installs 4.1.11
   zod: ^4.6.6
-  # server.fs.deny bypasses, path traversal, launch-editor UNC disclosure
-  vite: ^7.3.7
-  # AIKIDO-2026-138234; viem pins 8.21.0 exactly
-  ws: 8.21.1
+  # server.fs.deny bypasses, path traversal, launch-editor UNC disclosure; GHSA-p4f5-76q4-ffq7, AIKIDO-2026-137384
+  vite: ^7.3.8
+  # GHSA-37g9-w4hg-h9qr, AIKIDO-2026-844803; viem pins 8.21.0 exactly
+  ws: 8.23.0
+  # AIKIDO-2026-919131; time-based resolution keeps Vitest's ^1.0.2 range on 1.0.2
+  tinyexec: 1.1.2
