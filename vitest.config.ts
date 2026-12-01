@@ -22,6 +22,10 @@ export default defineConfig({
     // Pinned rather than left to the default glob, which would reach into `playground/` -- its own
     // pnpm project, whose dependencies this runner cannot resolve.
     include: ["test/**/*.test.ts"],
+    // A fixture pair compiles two contracts with solc's JavaScript build and executes both on Anvil.
+    // Alone that takes about a second, but beside the integration suites' fixture builds on a 2-CPU
+    // runner it can pass the 5 s default.
+    testTimeout: 30_000,
     // `pnpm test` measures how much of the transform the tests reach, and fails below the threshold.
     coverage: {
       provider: "v8",
