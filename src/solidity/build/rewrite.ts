@@ -26,6 +26,13 @@ import type { BuiltLens, ModuleBinding, SourceModule } from "./types.js";
 
 type Edit = readonly [start: number, end: number, text: string];
 
+/**
+ * What a statement that goes leaves in its place: an empty statement. A module written without semicolons
+ * ends a statement at the next one, and with nothing between them the statement before would run on into
+ * a line that starts with `(`, `[` or a template.
+ */
+const GONE = ";";
+
 /** The line terminators of a text, each as it is written. */
 const lineBreaks = (text: string): string[] => text.match(LINE_TERMINATOR) ?? [];
 
@@ -104,7 +111,7 @@ export function rewrite(module: SourceModule, lenses: readonly BuiltLens[]): str
     const declarators = is(statement, "VariableDeclaration") ? statement.declarations : [];
     const goes = declarators.map((declarator) => goneNodes.has(declarator));
     if (goes.every(Boolean)) {
-      edits.push([statement.start, statement.end, ""]);
+      edits.push([statement.start, statement.end, GONE]);
       continue;
     }
     for (let first = 0; first < declarators.length; first++) {
@@ -140,7 +147,7 @@ export function rewrite(module: SourceModule, lenses: readonly BuiltLens[]): str
     edits.push([
       statement.start,
       statement.end,
-      kept.length ? `import ${head.join(", ")} from ${code.slice(statement.source.start, statement.end)}` : "",
+      kept.length ? `import ${head.join(", ")} from ${code.slice(statement.source.start, statement.end)}` : GONE,
     ]);
   }
 

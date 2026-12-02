@@ -494,6 +494,42 @@ throw new Error(\`reached \${reached}\`);
     expect(run.output).toContain(`src/throws.ts:${positionIn(script, "throw new Error").line}`);
   });
 
+  it("keeps the statements around a declaration or an import that goes apart, in a module without semicolons", async () => {
+    // Each line after a statement that goes starts with what would continue the statement before it.
+    project.write(
+      "src/boundaries.ts",
+      `import { contract, internal, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity"
+
+const seen: unknown[] = []
+const twice = internal(pure(uint256).returns(uint256), (x) => x * 2n);
+[1].forEach((value) => seen.push(value))
+const count = seen.length
+class Pair extends Struct({ low: uint256, high: uint256 }) {}
+(() => seen.push(count))()
+const label = "ready"
+const thrice = internal(pure(uint256).returns(uint256), (x) => x * 3n);
+\`\${label}!\`.split("").slice(0, 1).forEach((value) => seen.push(value))
+const last = seen
+import { WAD } from "./lib/constants.ts";
+[2].forEach((value) => last.push(value))
+
+export const PairLens = contract("PairLens", { pair: pure(uint256).returns(Pair) }).implementation({
+  pair(x) {
+    const o = new Pair()
+    o.low = twice(x) * WAD
+    o.high = thrice(x)
+    return o
+  },
+})
+
+console.log(JSON.stringify({ seen, lens: PairLens.name }))
+`,
+    );
+    const run = await project.run(["--import", "@morpho-org/viem-dlc/solidity/register", "src/boundaries.ts"]);
+    expect(run.ok, run.output).toBe(true);
+    expect(JSON.parse(run.output)).toEqual({ seen: [1, 1, "r", 2], lens: "PairLens" });
+  });
+
   it("still has a constant its own code reads where a nearer binding of the name is not yet in scope", async () => {
     // The lens reads the constant too, so the rewrite has to tell the module's own read of it from the
     // case's binding of the same name. What is run is the module's function, not the lens.
