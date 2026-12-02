@@ -613,6 +613,7 @@ class Printer {
         this.#fail(declarator, "a local needs an initializer; a local with none is written with its zero value");
       const init = this.#strip(declarator.init as Span);
       if (is(id, "ArrayPattern")) {
+        this.#checkAnnotation(id);
         this.#tuple(id, init);
         continue;
       }
@@ -635,35 +636,40 @@ class Printer {
   }
 
   /**
-   * An annotation is erased, and the initializer alone decides a local's type. One that names another
-   * Solidity type than the initializer has would read as a conversion that never happens, so it is
-   * refused. The annotation names a Solidity type where it is the name of one of the package's types, or
-   * of a struct of this module; any other annotation is TypeScript's own, and says nothing here.
+   * The initializer alone decides a local's type, and an annotation converts nothing. One that reads as
+   * another type, or as a TypeScript type with no width, would promise what the local does not have, so
+   * an annotation is accepted only where it provably names the type of the initializer: one of the
+   * package's types by an import of it, or a struct by the class this module declares. No alias is
+   * followed; anything else is refused. A destructuring pattern has no `type`, and takes no annotation.
    */
-  #checkAnnotation(id: AnyNode, type: TypeRef): void {
+  #checkAnnotation(id: AnyNode, type?: TypeRef): void {
     const annotation = (id.typeAnnotation as AnyNode | null)?.typeAnnotation as AnyNode | undefined;
-    const name = annotation && is(annotation, "TSTypeReference") ? (annotation.typeName as AnyNode) : undefined;
-    if (!annotation || !name || !is(name, "Identifier") || !usesModuleName(this.#module, name)) return;
-    let imported: string | undefined;
-    for (const statement of this.#module.program.body) {
-      if (!is(statement, "ImportDeclaration") || statement.source.value !== SOLIDITY_SPECIFIER) continue;
-      for (const specifier of statement.specifiers)
-        if (is(specifier, "ImportSpecifier") && specifier.local.name === name.name)
-          imported = keyName(specifier.imported);
+    if (!annotation) return;
+    const name =
+      is(annotation, "TSTypeReference") && !annotation.typeArguments ? (annotation.typeName as AnyNode) : undefined;
+    let named: string | undefined;
+    if (name && is(name, "Identifier") && usesModuleName(this.#module, name)) {
+      let imported: string | undefined;
+      for (const statement of this.#module.program.body) {
+        if (!is(statement, "ImportDeclaration") || statement.source.value !== SOLIDITY_SPECIFIER) continue;
+        for (const specifier of statement.specifiers)
+          if (is(specifier, "ImportSpecifier") && specifier.local.name === name.name)
+            imported = keyName(specifier.imported);
+      }
+      const declared = this.#module.bindings.get(name.name as string)?.node;
+      const struct = this.#lens.declarations.find(
+        (declaration) => declaration.kind === "struct" && declaration.node === declared,
+      );
+      named = imported !== undefined && isElementaryTypeName(imported) ? imported : struct?.name;
     }
-    const declared = this.#module.bindings.get(name.name as string)?.node;
-    const struct = this.#lens.declarations.find(
-      (declaration) => declaration.kind === "struct" && declaration.node === declared,
-    );
-    const named = imported !== undefined && isElementaryTypeName(imported) ? imported : struct?.name;
-    if (named === undefined || named === typeName(type)) return;
+    const copied = type && typeName(type);
+    if (named !== undefined && named === copied) return;
+    const has = copied === undefined ? "" : `, which is ${copied}`;
     this.#fail(
       annotation,
-      `this annotation names ${named}, and a local takes the type of its initializer, which is ${typeName(type)}: an annotation converts nothing. ${
-        isElementaryTypeName(named)
-          ? `Convert the value instead, as in const ${id.name} = ${named}(…)`
-          : "Remove the annotation, or give the local a value of that type"
-      }`,
+      named !== undefined && isElementaryTypeName(named) && is(id, "Identifier")
+        ? `this annotation names ${named}, and a local takes the type of its initializer${has}: an annotation converts nothing. Convert the value instead, as in const ${id.name} = ${named}(…)`
+        : `this annotation is not, by the package's own type or by a struct this module declares, the type of its initializer${has}: a local takes that type, and an annotation converts nothing. Remove the annotation, or convert the value to name another type, for example uint256(…)`,
     );
   }
 
@@ -1420,6 +1426,7 @@ class Printer {
         : reference?.kind === "builtin" && reference.module === "solidity" && isElementaryTypeName(reference.name)
           ? { kind: "elementary", name: reference.name }
           : this.#fail(named, "the type of an assembly block's value is an elementary type, such as bytes32 or string");
+      this.#checkAnnotation(local as unknown as AnyNode, type);
       out.write(`${located(type, "memory")} ${local.name};`);
       this.#declare(local, type);
       out.line();

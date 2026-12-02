@@ -562,12 +562,6 @@ export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }
         refused("bytes32", "address") + convert("who", "bytes32"),
       ],
       [
-        "a struct for an integer",
-        "const pair: Pair = half(x);\n    return x;",
-        "Pair = half",
-        `${refused("Pair", "uint256")}Remove the annotation, or give the local a value of that type`,
-      ],
-      [
         "an integer for a struct",
         "const low: uint128 = p;\n    return x;",
         "uint128 = p",
@@ -599,21 +593,108 @@ export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }
     });
   });
 
-  it("an annotation that names the type of the initializer, or no Solidity type, is erased", async () => {
+  describe("an annotation that is not provably the type of the initializer", () => {
+    const unproven = (copied?: string) =>
+      `this annotation is not, by the package's own type or by a struct this module declares, the type of its initializer${
+        copied === undefined ? "" : `, which is ${copied}`
+      }: a local takes that type, and an annotation converts nothing. Remove the annotation, or convert the value to name another type, for example uint256(…)`;
+
+    for (const [what, body, at, copied, head] of [
+      ["bigint", "const wide: bigint = p.low;\n    return wide + 1n;", "bigint = p.low", "uint128", ""],
+      ["number", "let count: number = 1;\n    return x;", "number = 1", "uint256", ""],
+      [
+        "a type alias",
+        "const wide: Wide = p.low;\n    return wide;",
+        "Wide = p.low",
+        "uint128",
+        "type Wide = uint256;",
+      ],
+      [
+        "a type alias declared in the body under the package's name",
+        "type uint128 = bigint;\n    const low: uint128 = p.low;\n    return x;",
+        "uint128 = p.low",
+        "uint128",
+        "",
+      ],
+      [
+        "a qualified name",
+        "const wide: sol.uint256 = x;\n    return wide;",
+        "sol.uint256 = x",
+        "uint256",
+        'import type * as sol from "@morpho-org/viem-dlc/solidity";',
+      ],
+      ["a global type", "const wide: Number = x;\n    return x;", "Number = x", "uint256", ""],
+      [
+        "a type with arguments",
+        "const listed: Array<bigint> = array(uint256, 1n);\n    return x;",
+        "Array<bigint>",
+        "uint256[]",
+        "",
+      ],
+      [
+        "an array type",
+        "const listed: uint256[] = array(uint256, 1n);\n    return x;",
+        "uint256[] = array",
+        "uint256[]",
+        "",
+      ],
+      [
+        "a name of the package that is no type",
+        "const made: Struct = new Pair();\n    return x;",
+        "Struct = new",
+        "Pair",
+        "",
+      ],
+      ["a struct for an integer", "const pair: Pair = half(x);\n    return x;", "Pair = half", "uint256", ""],
+      [
+        "on a destructuring pattern",
+        "const [low, high]: [bigint, bigint] = split(x);\n    return low + high;",
+        "[bigint, bigint]",
+        undefined,
+        "const split = internal(pure(uint256).returns(uint256, uint256), (v) => [v, v]);",
+      ],
+      [
+        "on a local an assembly block initializes",
+        'const word: bigint = assembly("memory-safe", () => {\n      return x;\n    });\n    return word;',
+        "bigint = assembly",
+        "uint256",
+        'import { assembly } from "@morpho-org/viem-dlc/solidity";',
+      ],
+    ] as const)
+      it(`${what}, is refused at the annotation`, async () => {
+        const code = lens(body, head);
+        await expectRejection(code, { message: unproven(copied), ...positionIn(code, at) });
+      });
+
+    it("a struct imported from another module, which is not followed, is refused at the annotation", async () => {
+      const code = lens(
+        "const other: Other = new Other();\n    return other.value;",
+        'import { Other } from "./types.js";',
+      );
+      await expectRejection(
+        {
+          "lens.ts": code,
+          "types.ts": `import { Struct, uint256 } from "@morpho-org/viem-dlc/solidity";\nexport class Other extends Struct({ value: uint256 }) {}\n`,
+        },
+        { message: unproven("Other"), ...positionIn(code, "Other = new") },
+      );
+    });
+  });
+
+  it("an annotation that names the type of the initializer is accepted, and changes nothing", async () => {
     const code = lens(
       `const low: uint128 = p.low;
     let total: uint256 = x;
     const pair: Pair = p;
     const who: address = address(uint160(x));
-    const amount: Amount = p.high;
-    const made: Struct = new Pair();
-    const listed: Array<bigint> = array(uint256, 1n);
-    const qualified: globalThis.Number = 5n;
-    type uint8 = bigint;
-    const shadowed: uint8 = x;
-    total += low + amount + pair.low + made.low + listed.length + qualified + shadowed;
+    const high: Narrow = p.high;
+    const word: Word = assembly("memory-safe", () => {
+      return x;
+    });
+    total += low + high + pair.low + word;
     return who == address(0) ? total : x;`,
-      "type Amount = bigint;",
+      `import { assembly, uint128 as Narrow } from "@morpho-org/viem-dlc/solidity";
+import type { uint256 as Word } from "@morpho-org/viem-dlc/solidity";`,
     );
     const printed = (await buildSnippet(code)).lenses[0]?.printed.solidity ?? "";
     for (const line of [
@@ -621,11 +702,8 @@ export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }
       "uint256 total = x;",
       "Pair memory pair = p;",
       "address who = address(uint160(x));",
-      "uint128 amount = p.high;",
-      "Pair memory made;",
-      "uint256[] memory listed = new uint256[](1);",
-      "uint256 qualified = 5;",
-      "uint256 shadowed = x;",
+      "uint128 high = p.high;",
+      "uint256 word;",
     ])
       expect(printed).toContain(line);
   });

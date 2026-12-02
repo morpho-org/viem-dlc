@@ -27,7 +27,7 @@ const element = internal(
   function (this: void, xs: readonly Amount[], i: Amount): Amount {
     type Index = number;
     interface Picked { index: Index; value: Amount }
-    const index: Amount = i as Amount;
+    const index = i as Amount;
     const picked = xs[Number(index) as Index]!;
     return <Amount>picked;
   },
@@ -39,7 +39,7 @@ export const ErasureLens = contract("ErasureLens", {
   largest: pure([uint128]).returns(uint128),
 }).implementation({
   spread(pair: Pair): Amount {
-    const low: Amount = pair.low!;
+    const low = pair.low!;
     let high = (pair.high as Amount)!;
     const ordered = (low <= high) as boolean;
     if (!ordered!) high = low as Amount;
@@ -48,7 +48,7 @@ export const ErasureLens = contract("ErasureLens", {
   pick: (xs, i) => element(xs, i)!,
   largest(xs: readonly Amount[]) {
     let best = xs[0]!;
-    for (let i: number = 1; i < xs.length; i++) if (xs[i]! > best!) best = xs[i]!;
+    for (let i = 1; i < xs.length; i++) if (xs[i]! > best!) best = xs[i]!;
     return best satisfies Amount as Amount;
   },
 });
