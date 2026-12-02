@@ -428,9 +428,21 @@ export type AbiFunction<Name extends string, S extends Sig> = {
   readonly inputs: Params<S["inputs"]>;
   readonly outputs: Params<S["outputs"]>;
 };
-export type AbiOf<Fns extends Record<string, Sig>> = readonly {
-  [K in keyof Fns & string]: AbiFunction<K, Fns[K]>;
-}[keyof Fns & string][];
+/**
+ * The constructor of a lens with immutables: one input for each. It has no `name`, and an input's name
+ * is chosen where the lens is printed. An array of the inputs, not a tuple, for the reason
+ * {@link Components} gives.
+ */
+export type AbiConstructor<Im> = {
+  readonly type: "constructor";
+  readonly stateMutability: "nonpayable";
+  readonly inputs: readonly { [K in keyof Im]: Param<string, Im[K]> }[keyof Im][];
+};
+/** The ABI of a lens: its functions, and its constructor when it has immutables, whose types are `Im`. */
+export type AbiOf<Fns extends Record<string, Sig>, Im = Record<never, never>> = readonly (
+  | { [K in keyof Fns & string]: AbiFunction<K, Fns[K]> }[keyof Fns & string]
+  | (Record<never, never> extends Im ? never : AbiConstructor<Im>)
+)[];
 
 // ---- implementations ------------------------------------------------------------------------------------
 export type Impl<F extends Record<string, Sig>> = {
@@ -467,13 +479,13 @@ export interface DeploylessCall<A> {
 /** A compiled lens. Without a build integration, every member but `name` throws and names the integrations. */
 export interface Lens<N extends string, F extends Record<string, Sig>, Im> {
   readonly name: N;
-  readonly abi: AbiOf<F>;
+  readonly abi: AbiOf<F, Im>;
   /** Creation bytecode, without constructor arguments. */
   readonly bytecode: Hex;
   /** Immutables by name; they become the constructor arguments in the order `contract` lists them. */
   with(
     ...args: Record<never, never> extends Im ? [] : [immutables: { readonly [K in keyof Im]: ImmutableValue<Im[K]> }]
-  ): DeploylessCall<AbiOf<F>>;
+  ): DeploylessCall<AbiOf<F, Im>>;
 }
 
 // ---- typed Yul ---------------------------------------------------------------------------------------------

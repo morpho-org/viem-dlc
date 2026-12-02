@@ -67,6 +67,24 @@ same<(typeof report.balances)[number], { holder: Address; amount: bigint; frozen
 same<typeof TokenLens.name, "TokenLens">(true);
 same<typeof TokenLens.bytecode, Hex>(true);
 
+// A lens with immutables has a constructor, which solc lists in the ABI and which has no name.
+type Entry = Abi[number];
+same<
+  Extract<Entry, { type: "constructor" }>,
+  {
+    readonly type: "constructor";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly (
+      | { readonly name: string; readonly type: "address" }
+      | { readonly name: string; readonly type: "uint256" }
+    )[];
+  }
+>(true);
+same<Extract<Entry, { type: "function" }>["name"], "report" | "balanceAndDecimals">(true);
+// @ts-expect-error the constructor has no name
+TokenLens.abi.map((entry) => entry.name.toUpperCase());
+TokenLens.abi.map((entry) => (entry.type === "function" ? entry.name.toUpperCase() : entry.inputs.length));
+
 // with() takes every immutable by name, as the value viem encodes: an interface is an address.
 const descriptor = TokenLens.with({ TOKEN: "0x0000000000000000000000000000000000000001", SCALE: 10n ** 18n });
 same<typeof descriptor.abi, Abi>(true);
@@ -81,7 +99,10 @@ TokenLens.with({ TOKEN: "0x0000000000000000000000000000000000000001", SCALE: "1"
 
 // A lens without immutables takes none.
 export const Plain = contract("Plain", { one: view().returns(uint256) }).implementation({ one: () => 1n });
+type PlainEntry = (typeof Plain.abi)[number];
 Plain.with();
+same<PlainEntry["type"], "function">(true);
+Plain.abi.map((entry) => entry.name.toUpperCase());
 // @ts-expect-error there is nothing to pass
 Plain.with({ SCALE: 1n });
 

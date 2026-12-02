@@ -174,6 +174,16 @@ describe("an inline lens with immutables, through the Vite plugin", () => {
     });
   });
 
+  // The ABI's type lists that constructor, so reading a name off every entry does not typecheck.
+  it("has the constructor its ABI type lists: the one entry without a name", () => {
+    const entries = ScaledFeedLens.abi.map((entry) =>
+      entry.type === "function" ? entry.name : entry.inputs.map((input) => input.type),
+    );
+    expect(entries).toHaveLength(3);
+    expect(entries).toEqual(expect.arrayContaining(["quote", "feed", ["address", "uint256", "uint8"]]));
+    expect(ScaledFeedLens.abi.filter((entry) => !("name" in entry))).toHaveLength(1);
+  });
+
   it("with() appends the values to the bytecode, by the names the contract lists them under", () => {
     const feed = "0x00000000000000000000000000000000000000aa";
     const call = ScaledFeedLens.with({ shift: 4n, feed, scale: 3n });
