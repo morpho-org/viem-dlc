@@ -22,8 +22,10 @@
  */
 import { statSync } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import { MENTIONS_PACKAGE } from "../builtins.js";
+import { CONFIG_FILE } from "../config.js";
 import { diagnosticAt, formatDiagnostic, LensError } from "../errors.js";
 import { ImportRefused } from "../import-target.js";
 import { transform } from "../transform.js";
@@ -45,7 +47,7 @@ interface ModuleGraph {
 /** The part of Vite's dev server the plugin uses. */
 interface DevServer {
   watcher: {
-    on(event: "change" | "unlink", listener: (file: string) => void): unknown;
+    on(event: "add" | "change" | "unlink", listener: (file: string) => void): unknown;
     emit(event: "change", file: string): unknown;
   };
   environments?: Record<string, { moduleGraph: ModuleGraph }>;
@@ -194,6 +196,15 @@ export function solidity(options: TransformOptions = {}): SolidityPlugin {
       };
       server.watcher.on("change", invalidate);
       server.watcher.on("unlink", invalidate);
+      // A configuration file that appears is the nearest one for every lens under its directory, and no
+      // lens was compiled from a file that did not exist: each such lens module is passed on as changed.
+      server.watcher.on("add", (file) => {
+        if (path.basename(file) !== CONFIG_FILE) return;
+        const directory = path.dirname(file) + path.sep;
+        const lensModules = new Set([...failed, ...[...dependents.values()].flatMap((modules) => [...modules])]);
+        for (const lensModule of lensModules)
+          if (lensModule.startsWith(directory)) server.watcher.emit("change", lensModule);
+      });
     },
     // Vitest's file-system module cache keys a transform on the module's own text, which is not all a lens
     // is compiled from. Modules that mention the package are kept out of it; compiled bytecode still comes

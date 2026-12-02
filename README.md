@@ -912,7 +912,8 @@ not to one registered after it:
 ### `solidity.config.json`
 
 One file per repository pins the compiler, so a lens compiles the same way in a build and in a test.
-Each lens uses the nearest `solidity.config.json` above its file.
+Each lens uses the nearest `solidity.config.json` above its file. The Vite dev server recompiles a
+lens when a nearer one is added while it runs; restart any other watcher after adding one.
 
 ```json
 {

@@ -203,6 +203,41 @@ export const NarrowLens = contract("NarrowLens", { read: pure().returns(uint8) }
     }
   });
 
+  // Each lens uses the nearest configuration above it, so one that appears nearer replaces the one in use.
+  it("the dev server recompiles a lens when a nearer solidity.config.json is added, and when it is removed", async () => {
+    project.restore();
+    const port = await freePort();
+    const server = project.start([bin("vite"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"]);
+    const serves = (want: string, when: string) =>
+      waitFor(
+        async () => {
+          try {
+            const served = bytecodeIn(await (await fetch(`http://127.0.0.1:${port}/src/lens.ts`)).text());
+            return served === want ? want : undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        `the dev server to serve the lens ${when}`,
+        server.output,
+        30_000,
+      );
+    try {
+      const outer = (await project.expectedLens()).bytecode;
+      await serves(outer, "as first built");
+
+      project.write("src/solidity.config.json", '{ "solc": { "version": "0.8.36" } }\n');
+      const nearer = (await project.expectedLens()).bytecode;
+      expect(nearer).not.toBe(outer);
+      await serves(nearer, "after a nearer configuration was added");
+
+      fs.rmSync(project.file("src/solidity.config.json"));
+      await serves(outer, "after the nearer configuration was removed");
+    } finally {
+      await server.stop();
+    }
+  });
+
   // A test run ships no map either. Each module Vitest makes of the file holds the compiled lens.
   it("Vitest compiles a lens module asked for with a query or a fragment, a slash in it or not", async () => {
     project.restore();
