@@ -768,6 +768,9 @@ export const QuoteLens = contract('QuoteLens', {
 const quote = await client.readContract({ ...QuoteLens.with(), functionName: 'quote', args: [assets, price, feeRate] })
 ```
 
+`.with()` deploys the lens inside the call, through the deterministic deployment proxy at
+`0x4e59b44847b379578588920cA78FbF26c0B4956C`, which must exist on the chain at the block being read.
+
 Read a body as Solidity. Arithmetic happens at the operands' width and reverts on overflow, solc is
 the type checker, and a body never runs as JavaScript. The declarations give the editor its types:
 `quote` above has the fields `gross`, `fee` and `net`, with no generated file.
