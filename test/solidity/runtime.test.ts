@@ -53,6 +53,9 @@ describe("a lens no build integration compiled", () => {
     for (const use of [() => Lens.abi, () => Lens.bytecode, () => Lens.with()]) {
       expect(use).toThrow(/the lens Uncompiled was not compiled/);
       expect(use).toThrow(/solidity\/vite.*solidity\/next.*solidity\/register/);
+      // The two places a lens can be, and what repairs each.
+      expect(use).toThrow(/in your own source, add the build integration of the tool that loads it/);
+      expect(use).toThrow(/from an installed package, that package has to ship it compiled/);
     }
   });
 });

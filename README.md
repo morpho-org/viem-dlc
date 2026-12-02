@@ -915,6 +915,34 @@ not to one registered after it:
   `registerHooks` that was taken before the register module loaded. A lens may then read another
   file than the application imports.
 
+### Publishing a library with lenses
+
+An integration compiles the lenses of your own source and never those of an installed package. A
+library therefore publishes its lenses compiled: build it with the plugin, and publish the output.
+
+```ts
+// tsdown.config.ts
+import { defineConfig } from 'tsdown'
+import { solidity } from '@morpho-org/viem-dlc/solidity/vite'
+
+export default defineConfig({ entry: ['src/index.ts'], plugins: [solidity()] })
+```
+
+```jsonc
+// package.json
+{
+  "exports": { ".": "./dist/index.mjs" },
+  "files": ["dist"],
+  "dependencies": { "@morpho-org/viem-dlc": "…" },
+  "devDependencies": { "solc": "0.8.36", "oxc-parser": "…", "@typescript-eslint/scope-manager": "…" }
+}
+```
+
+`dist` then holds each lens as its ABI and bytecode, with no lens source. Whoever installs the
+library imports the lens and reads it, with no integration, no `solidity.config.json` and no
+compiler. A package that publishes `contract(…).implementation(…)` as written gives its users a
+lens that throws on first use.
+
 ### `solidity.config.json`
 
 One file per repository pins the compiler, so a lens compiles the same way in a build and in a test.

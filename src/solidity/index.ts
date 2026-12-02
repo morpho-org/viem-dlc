@@ -41,10 +41,13 @@ import type {
 export type * from "./types.js";
 
 /** The build integrations, named by every error a lens raises when none of them ran. */
-const INTEGRATIONS =
-  "Add the build integration once per tool: the plugin from @morpho-org/viem-dlc/solidity/vite " +
-  "(Vitest, Vite, Rolldown, tsdown), withSolidity from @morpho-org/viem-dlc/solidity/next (Next with " +
-  "Turbopack), or node --import @morpho-org/viem-dlc/solidity/register (Node scripts).";
+/** What repairs a lens that was not compiled, in each of the two places it can be. */
+const REPAIR =
+  "If it is in your own source, add the build integration of the tool that loads it: the plugin from " +
+  "@morpho-org/viem-dlc/solidity/vite (Vitest, Vite, Rolldown, tsdown), withSolidity from " +
+  "@morpho-org/viem-dlc/solidity/next (Next with Turbopack), or node --import " +
+  "@morpho-org/viem-dlc/solidity/register (Node scripts). If it comes from an installed package, that " +
+  "package has to ship it compiled: an integration does not transform dependencies.";
 
 /** A stub for something that only means something inside a lens body. */
 const bodyOnly = <T>(what: string): T =>
@@ -271,7 +274,7 @@ export const contract = <
   implementation: () => {
     const uncompiled = (): never => {
       throw new Error(
-        `@morpho-org/viem-dlc/solidity: the lens ${name} was not compiled. contract(…).implementation(…) is replaced with bytecode at build time, and this module was loaded without a build integration. ${INTEGRATIONS}`,
+        `@morpho-org/viem-dlc/solidity: the lens ${name} was not compiled. contract(…).implementation(…) is replaced with bytecode at build time. ${REPAIR}`,
       );
     };
     return {

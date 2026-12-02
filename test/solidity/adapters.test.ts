@@ -36,6 +36,7 @@ describe("adapters outside a bundler", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/the lens ScaleLens was not compiled/);
     expect(result.stderr).toMatch(/solidity\/register/);
+    expect(result.stderr).toMatch(/installed package, that package has to ship it compiled/);
   });
 
   it("the check command compiles a tree, prints Solidity, and reports errors in tsc's format", () => {
