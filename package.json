@@ -117,7 +117,7 @@
     "lint": "pnpm exec biome lint --write",
     "build": "tsc",
     "build:Envelope": "solc --optimize --optimize-runs=1 --strict-assembly --bin src/utils/deployless/Envelope.yul | awk '/Binary representation:/{getline;n=length($0)/2;sub(/62bbbbbb/,sprintf(\"62%06x\",n));print \"0x\"$0}'",
-    "typecheck": "tsc --project tsconfig.json --noEmit --incremental && tsc --project test/solidity/tsconfig.json",
+    "typecheck": "tsc --project tsconfig.json --noEmit --incremental && tsc --project test/solidity/tsconfig.json && tsc --project test/solidity/types/next/tsconfig.json",
     "pretest": "pnpm build",
     "test": "vitest run --coverage",
     "test:forge": "forge test --root test/forge",

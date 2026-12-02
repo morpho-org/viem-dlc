@@ -20,5 +20,5 @@
   "include": ["."],
   // The fixture projects are applications of their own, each with its own tsconfig.json and "@/" alias.
   // The integration tests build them, and the Next build among them typechecks the lens modules.
-  "exclude": ["integrations/fixtures", "integrations/.work"]
+  "exclude": ["integrations/fixtures", "integrations/.work", "types/next"]
 }

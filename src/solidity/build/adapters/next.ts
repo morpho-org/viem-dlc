@@ -33,9 +33,9 @@ const versionOf = (name: string): string => {
   }
 };
 
+/** The part of a Next configuration the wrapper reads. No index signature: Next's own type has none. */
 interface NextConfigLike {
-  turbopack?: { rules?: Record<string, unknown>; [key: string]: unknown };
-  [key: string]: unknown;
+  turbopack?: { rules?: Record<string, unknown> };
 }
 
 const GLOB = "*.{ts,tsx}";
@@ -44,7 +44,7 @@ const GLOB = "*.{ts,tsx}";
 const isLoader = (item: unknown): boolean =>
   typeof item === "string" || (typeof item === "object" && item !== null && "loader" in item);
 
-export function withSolidity<C extends NextConfigLike>(config: C = {} as C): C {
+export function withSolidity<C extends object>(config: C & NextConfigLike = {} as C): C & NextConfigLike {
   const rule = {
     condition: { all: [{ not: "foreign" }, { content: MENTIONS_PACKAGE }] },
     loaders: [

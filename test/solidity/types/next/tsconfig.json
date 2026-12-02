@@ -1,0 +1,6 @@
+{
+  // A project of its own: Next's types declare globals, which the other type tests are compiled without.
+  "extends": "../../tsconfig.json",
+  "include": ["."],
+  "exclude": []
+}
