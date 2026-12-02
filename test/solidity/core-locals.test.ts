@@ -6,7 +6,14 @@ import { describe, expect, it } from "vitest";
 
 import { requireAnvil } from "./helpers/anvil.js";
 import { describePairs, type ExecutedPair, IMPORTS, MAX_UINT256, useEvm } from "./helpers/core.js";
-import { compilePair, expectRejection, expectSameAst, expectSameExecution, positionIn } from "./helpers/harness.js";
+import {
+  buildSnippet,
+  compilePair,
+  expectRejection,
+  expectSameAst,
+  expectSameExecution,
+  positionIn,
+} from "./helpers/harness.js";
 
 const OWNER = "0x52908400098527886E0F7030069857D2E4169EE7";
 const QUERY = { inner: { value: 7n, flags: [true, false] }, items: [10n, 20n], name: "a name", owner: OWNER };
@@ -529,6 +536,99 @@ export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }
         column: column + (initializer.startsWith("(") ? 3 : 2),
       });
     });
+
+  describe("an annotation that names another Solidity type than the initializer has", () => {
+    const refused = (named: string, copied: string) =>
+      `this annotation names ${named}, and a local takes the type of its initializer, which is ${copied}: an annotation converts nothing. `;
+    const convert = (name: string, named: string) => `Convert the value instead, as in const ${name} = ${named}(…)`;
+
+    for (const [what, body, at, message] of [
+      [
+        "a wider integer, on a const",
+        "const wide: uint256 = p.low;\n    return wide + 1n;",
+        "uint256 = p.low",
+        refused("uint256", "uint128") + convert("wide", "uint256"),
+      ],
+      [
+        "a narrower integer, on a let",
+        "let narrow: uint8 = x;\n    return narrow;",
+        "uint8 = x",
+        refused("uint8", "uint256") + convert("narrow", "uint8"),
+      ],
+      [
+        "bytes32 for an address",
+        "const who: bytes32 = address(uint160(x));\n    return x;",
+        "bytes32 = address",
+        refused("bytes32", "address") + convert("who", "bytes32"),
+      ],
+      [
+        "a struct for an integer",
+        "const pair: Pair = half(x);\n    return x;",
+        "Pair = half",
+        `${refused("Pair", "uint256")}Remove the annotation, or give the local a value of that type`,
+      ],
+      [
+        "an integer for a struct",
+        "const low: uint128 = p;\n    return x;",
+        "uint128 = p",
+        refused("uint128", "Pair") + convert("low", "uint128"),
+      ],
+    ] as const)
+      it(`${what}, is refused at the annotation`, async () => {
+        const code = lens(body);
+        await expectRejection(code, { message, ...positionIn(code, at) });
+      });
+
+    it("is refused where the package's type is imported under another name, or only as a type", async () => {
+      const code = lens(
+        "const wide: Wide = p.low;\n    return wide;",
+        'import { uint256 as Wide } from "@morpho-org/viem-dlc/solidity";',
+      );
+      await expectRejection(code, {
+        message: refused("uint256", "uint128") + convert("wide", "uint256"),
+        ...positionIn(code, "Wide = p.low"),
+      });
+      const typeOnly = lens(
+        "const wide: Word = p.low;\n    return wide;",
+        'import type { uint256 as Word } from "@morpho-org/viem-dlc/solidity";',
+      );
+      await expectRejection(typeOnly, {
+        message: refused("uint256", "uint128") + convert("wide", "uint256"),
+        ...positionIn(typeOnly, "Word = p.low"),
+      });
+    });
+  });
+
+  it("an annotation that names the type of the initializer, or no Solidity type, is erased", async () => {
+    const code = lens(
+      `const low: uint128 = p.low;
+    let total: uint256 = x;
+    const pair: Pair = p;
+    const who: address = address(uint160(x));
+    const amount: Amount = p.high;
+    const made: Struct = new Pair();
+    const listed: Array<bigint> = array(uint256, 1n);
+    const qualified: globalThis.Number = 5n;
+    type uint8 = bigint;
+    const shadowed: uint8 = x;
+    total += low + amount + pair.low + made.low + listed.length + qualified + shadowed;
+    return who == address(0) ? total : x;`,
+      "type Amount = bigint;",
+    );
+    const printed = (await buildSnippet(code)).lenses[0]?.printed.solidity ?? "";
+    for (const line of [
+      "uint128 low = p.low;",
+      "uint256 total = x;",
+      "Pair memory pair = p;",
+      "address who = address(uint160(x));",
+      "uint128 amount = p.high;",
+      "Pair memory made;",
+      "uint256[] memory listed = new uint256[](1);",
+      "uint256 qualified = 5;",
+      "uint256 shadowed = x;",
+    ])
+      expect(printed).toContain(line);
+  });
 
   it("a local needs an initializer", async () => {
     const code = lens("let y;\n    y = x;\n    return y;");

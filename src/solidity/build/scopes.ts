@@ -106,6 +106,13 @@ export const boundTo = (module: SourceModule, identifier: Span): Bound | undefin
   return { kind: "module", binding: read ? binding : undefined };
 };
 
+/** True when `identifier` uses a name of the module's own scope, as a value or as a type. */
+export const usesModuleName = (module: SourceModule, identifier: Span): boolean => {
+  const analysis = analysisOf(module);
+  const variable = analysis.uses.get(identifier)?.variable;
+  return !!variable && analysis.moduleScope.get(variable.name) === variable;
+};
+
 /**
  * Every identifier that uses the module-level binding `binding`, as a value or as a type, other than
  * the declaration's own write to the name it declares.

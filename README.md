@@ -772,6 +772,10 @@ Read a body as Solidity. Arithmetic happens at the operands' width and reverts o
 the type checker, and a body never runs as JavaScript. The declarations give the editor its types:
 `quote` above has the fields `gross`, `fee` and `net`, with no generated file.
 
+A local takes the type of its initializer, and a type annotation converts nothing. An annotation
+that names another Solidity type than the initializer has, such as `const wide: uint256 = narrow`,
+stops the build: write the conversion, `const wide = uint256(narrow)`.
+
 A lens is written in one expression, `contract(name, functions).implementation({ … })`, with
 `contract` imported from the package itself. Any other use of `contract` stops the build: a
 declaration kept in a variable and implemented later, or `contract` passed on, exported, re-exported
