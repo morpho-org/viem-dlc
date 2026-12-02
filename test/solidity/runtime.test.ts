@@ -82,6 +82,20 @@ describe("compiledLens", () => {
     });
   });
 
+  it("with() encodes a number given for a small integer, as viem reads one", () => {
+    const small = compiledLens({
+      name: "S",
+      abi: parseAbi(["constructor(uint8 decimals, uint48 expiry)"]),
+      bytecode: "0x600a",
+      immutables: ["DECIMALS", "EXPIRY"],
+    });
+    const call = (small.with as (immutables: object) => ReturnType<typeof small.with>)({
+      DECIMALS: 18,
+      EXPIRY: 2 ** 40,
+    });
+    expect(call.factoryData.endsWith(`600a${"12".padStart(64, "0")}${"10000000000".padStart(64, "0")}`)).toBe(true);
+  });
+
   it("with() refuses a missing immutable", () => {
     expect(() =>
       (lens.with as (immutables: object) => unknown)({ FEED: "0x00000000000000000000000000000000000000aa" }),

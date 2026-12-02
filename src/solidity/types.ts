@@ -5,7 +5,7 @@
  * arguments and the ABI that viem consumes; solc is the type checker for everything tsc cannot
  * follow.
  */
-import type { Address, Hex } from "viem";
+import type { AbiParameterToPrimitiveType, Address, Hex } from "viem";
 
 declare const TYPE: unique symbol;
 declare const WIDTH: unique symbol;
@@ -457,17 +457,14 @@ export type Immutables = Record<string, { readonly [IMMUTABLE]: ImmutableType }>
 export type ImmutableTypes<Im extends Immutables> = { readonly [K in keyof Im]: Im[K][typeof IMMUTABLE] };
 export type Library<F extends Record<string, Sig>> = Handle<F> & { readonly kind: "library" };
 
-/** What `Lens.with({ … })` takes for an immutable of type T. This one runs, so it is viem's value. */
-export type ImmutableValue<T> =
-  T extends Token<infer S>
-    ? S extends IntegerName
-      ? bigint
-      : S extends "bool"
-        ? boolean
-        : S extends "address"
-          ? Address
-          : Hex
-    : Address;
+/**
+ * What `Lens.with({ … })` takes for an immutable of type T. This one runs, so it is the value viem
+ * reads and encodes for the type: a number up to uint48 and int48, a bigint above. An interface is an address.
+ */
+export type ImmutableValue<T> = AbiParameterToPrimitiveType<
+  { type: T extends Token<infer S> ? S : "address" },
+  "inputs"
+>;
 /** The shape viem's deployless calls take, and viem-dlc's lens reader passes on. */
 export interface DeploylessCall<A> {
   abi: A;

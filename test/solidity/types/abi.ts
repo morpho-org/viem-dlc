@@ -12,7 +12,7 @@ import {
   uint256,
   view,
 } from "@morpho-org/viem-dlc/solidity";
-import type { Address, ContractFunctionArgs, ContractFunctionReturnType, Hex } from "viem";
+import type { Address, ContractFunctionArgs, ContractFunctionReturnType, erc20Abi, Hex } from "viem";
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const same = <A, B>(_same: Same<A, B>) => {};
@@ -96,6 +96,23 @@ TokenLens.with({ TOKEN: "0x0000000000000000000000000000000000000001" });
 TokenLens.with();
 // @ts-expect-error a uint256 immutable is a bigint
 TokenLens.with({ TOKEN: "0x0000000000000000000000000000000000000001", SCALE: "1" });
+
+// An immutable takes the value viem reads for its type: a uint8 is a number, and passes straight on.
+const DECIMALS = immutable(uint8);
+const SUPPLY = immutable(uint256);
+export const UnitLens = contract(
+  "UnitLens",
+  { unit: view().returns(uint256) },
+  { immutables: { DECIMALS, SUPPLY } },
+).implementation({ unit: () => SUPPLY / 10n ** DECIMALS });
+declare const decimals: ContractFunctionReturnType<typeof erc20Abi, "view", "decimals">;
+declare const totalSupply: ContractFunctionReturnType<typeof erc20Abi, "view", "totalSupply">;
+same<typeof decimals, number>(true);
+UnitLens.with({ DECIMALS: decimals, SUPPLY: totalSupply });
+// @ts-expect-error a uint8 immutable is a number, as viem reads and encodes one
+UnitLens.with({ DECIMALS: 18n, SUPPLY: totalSupply });
+// @ts-expect-error a uint256 immutable is a bigint
+UnitLens.with({ DECIMALS: decimals, SUPPLY: 1 });
 
 // A lens without immutables takes none.
 export const Plain = contract("Plain", { one: view().returns(uint256) }).implementation({ one: () => 1n });

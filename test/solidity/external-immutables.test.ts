@@ -186,7 +186,7 @@ describe("an inline lens with immutables, through the Vite plugin", () => {
 
   it("with() appends the values to the bytecode, by the names the contract lists them under", () => {
     const feed = "0x00000000000000000000000000000000000000aa";
-    const call = ScaledFeedLens.with({ shift: 4n, feed, scale: 3n });
+    const call = ScaledFeedLens.with({ shift: 4, feed, scale: 3n });
     const initcode =
       `${ScaledFeedLens.bytecode}${encodeAbiParameters(parseAbiParameters("address, uint256, uint8"), [feed, 3n, 4]).slice(2)}` as const;
     expect(call.factoryData.endsWith(initcode.slice(2))).toBe(true);
@@ -198,7 +198,7 @@ describe("an inline lens with immutables, through the Vite plugin", () => {
         bytecode: initcode,
       }),
     );
-    expect(ScaledFeedLens.with({ shift: 5n, feed, scale: 3n }).address).not.toBe(call.address);
+    expect(ScaledFeedLens.with({ shift: 5, feed, scale: 3n }).address).not.toBe(call.address);
   });
 
   describe.skipIf(!requireAnvil())("executed", () => {
@@ -211,7 +211,7 @@ describe("an inline lens with immutables, through the Vite plugin", () => {
     afterAll(() => evm?.stop());
 
     it("through viem's deployless call, the immutables round-trip", async () => {
-      const lens = ScaledFeedLens.with({ feed: mocks.feed, scale: 3n, shift: 4n });
+      const lens = ScaledFeedLens.with({ feed: mocks.feed, scale: 3n, shift: 4 });
       expect(await evm.client.readContract({ ...lens, functionName: "feed" })).toBe(getAddress(mocks.feed));
       const price = await evm.client.readContract({
         abi: parseAbi(["function price(address) view returns (uint256)"]),
@@ -223,7 +223,7 @@ describe("an inline lens with immutables, through the Vite plugin", () => {
     });
 
     it("other values are another lens at another address", async () => {
-      const lens = ScaledFeedLens.with({ feed: mocks.broken, scale: 1n, shift: 0n });
+      const lens = ScaledFeedLens.with({ feed: mocks.broken, scale: 1n, shift: 0 });
       expect(await evm.client.readContract({ ...lens, functionName: "feed" })).toBe(getAddress(mocks.broken));
       await expect(evm.client.readContract({ ...lens, functionName: "quote", args: [TOKEN] })).rejects.toThrow(
         /broken/,
