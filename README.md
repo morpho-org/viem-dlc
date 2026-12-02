@@ -869,6 +869,10 @@ Every integration runs the same transform, and holds to the same rules:
   - any other name, which is an alias of the tool's such as `@/`, where it leads to a file of the
     importing module's own package. Another package is reached by its name.
 
+  Under the Vite plugin, an import a lens reads through that carries a query or a fragment, such as
+  `./label.ts?raw`, or that a plugin answers with a module of its own, is an error at the import:
+  the application gets what a loader makes of it, not the module a lens would read.
+
   The rest of the application imports what it likes: only what a lens reads is held to this.
 - **The module around a lens runs as it was written.** A lens is replaced with its compiled form,
   and what only its body used goes with it: its helpers, structs and constants, and the imports

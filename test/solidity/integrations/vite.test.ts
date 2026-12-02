@@ -261,6 +261,36 @@ export default defineConfig({
     await expectHostResolution(evm as Evm, JSON.parse(run.output) as Reported);
   });
 
+  // What the application gets for an import with a query is what a loader makes of the file, here its
+  // text. A lens that read the file as a module would return another value than the import gives.
+  it.each([
+    { asked: "a query", specifier: "./label.ts?raw" },
+    { asked: "a fragment", specifier: "./label.ts#first" },
+  ])("an import a lens reads through with $asked is refused at the import", async ({ specifier }) => {
+    project.restore();
+    const lens = `import { contract, pure, string } from "@morpho-org/viem-dlc/solidity";
+import label from "${specifier}";
+
+export { label };
+
+export const LabelLens = contract("LabelLens", { label: pure().returns(string) }).implementation({
+  label: () => label,
+});
+`;
+    project.write("queried/lens.ts", lens);
+    project.write("queried/label.ts", 'const label = "ready";\n\nexport default label;\n');
+    project.write(
+      "queried/entry.ts",
+      'import { LabelLens, label } from "./lens";\n\nconsole.log(LabelLens.bytecode, label);\n',
+    );
+    const built = await buildEntry("queried/entry.ts");
+    expect(built.ok, built.output).toBe(false);
+    const { line, column } = positionIn(lens, `"${specifier}"`);
+    expect(built.output).toContain(
+      `${project.file("queried/lens.ts")}:${line}:${column} - error: "${specifier}" does not name a file alone`,
+    );
+  });
+
   it.each(REFUSED)("$name is refused at the import", async (refused) => {
     project.restore();
     const line = writeRefusedImport(project, "refused/lens.ts", refused);

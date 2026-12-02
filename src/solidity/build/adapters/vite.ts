@@ -25,6 +25,7 @@ import fs from "node:fs/promises";
 
 import { MENTIONS_PACKAGE } from "../builtins.js";
 import { diagnosticAt, formatDiagnostic, LensError } from "../errors.js";
+import { ImportRefused } from "../import-target.js";
 import { transform } from "../transform.js";
 import type { TransformOptions } from "../types.js";
 
@@ -97,6 +98,9 @@ const fileOf = (id: string): string => {
 const NOT_LOADED =
   "the solidity plugin did not load this module: it was asked for with a query or a fragment, or another plugin loaded it. A source map of the build would then embed the module as it is written, with the body of this lens. Import the module by its path alone, and put solidity() before any plugin that loads source files";
 
+const NOT_A_FILE = (specifier: string) =>
+  `"${specifier}" does not name a file alone: it carries a query or a fragment, or a plugin answers it with a module of its own. The application then imports what a loader makes of it, which is not the module a lens would read. A lens reads a module only through an import of its path alone.`;
+
 export function solidity(options: TransformOptions = {}): SolidityPlugin {
   /** A file a lens was compiled from, to the modules holding such a lens. */
   const dependents = new Map<string, Set<string>>();
@@ -113,7 +117,12 @@ export function solidity(options: TransformOptions = {}): SolidityPlugin {
         {
           resolve: async (specifier, importer) => {
             const resolved = await context.resolve(specifier, importer);
-            return resolved ? fileOf(resolved.id) : undefined;
+            if (!resolved) return undefined;
+            // What the application gets for such an import is what a loader makes of it: the text of
+            // the file for `?raw`, a module of a plugin's own for an id that is no file.
+            if (fileOf(resolved.id) !== resolved.id || !isFile(resolved.id))
+              throw new ImportRefused(NOT_A_FILE(specifier));
+            return resolved.id;
           },
           addDependency: (dependency) => {
             context.addWatchFile(dependency);
