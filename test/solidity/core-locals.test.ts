@@ -192,6 +192,53 @@ const pairs: Record<string, ExecutedPair> = {
     `,
     calls: [{ functionName: "literals" }],
   },
+  "a module constant: the type its own initializer has, in its module or in another": {
+    ts: {
+      "lens.ts": `${IMPORTS}
+      import { LABEL, LIMIT, OPEN } from "./constants.js";
+      ${declarations}
+      const ENABLED = true;
+      const NAME = "name";
+      const ALSO_ENABLED = ENABLED;
+      const DOUBLE = SCALE * 2n;
+
+      export const ConstantTypeLens = contract("ConstantTypeLens", {
+        constants: pure().returns(bool, string, bool, uint256, bool, string, uint256),
+      }).implementation({
+        constants() {
+          const enabled = ENABLED;
+          const name = NAME;
+          const also = ALSO_ENABLED;
+          const double = DOUBLE;
+          const open = OPEN;
+          const label = LABEL;
+          const limit = LIMIT;
+          return [enabled, name, also, double, open, label, limit];
+        },
+      });
+    `,
+      "constants.ts": `
+      export const OPEN = false;
+      export const LABEL = "label";
+      export const LIMIT = ~0n & 0xffn;
+    `,
+    },
+    solidity: `
+      contract ConstantTypeLens {
+          function constants() external pure returns (bool, string memory, bool, uint256, bool, string memory, uint256) {
+              bool enabled = true;
+              string memory name = "name";
+              bool also = true;
+              uint256 double = (10 ** 6) * 2;
+              bool open = false;
+              string memory label = "label";
+              uint256 limit = ~0 & 0xff;
+              return (enabled, name, also, double, open, label, limit);
+          }
+      }
+    `,
+    calls: [{ functionName: "constants" }],
+  },
   "a comparison, &&, || and !: bool": {
     ts: `${IMPORTS}
       export const BoolLens = contract("BoolLens", {
@@ -517,11 +564,16 @@ export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }
     });
   });
 
-  it("solc checks a module constant that is not an integer, where it is used", async () => {
-    const code = lens("const enabled = ENABLED;\n    return enabled ? x : 0n;", "const ENABLED = true;");
+  it("a module constant that is arithmetic over what is not an integer has no type to copy", async () => {
+    const code = lens("const both = BOTH;\n    return x;", 'const BOTH = "a" + "b";');
+    await expectRejection(code, { message: NAME_THE_TYPE, ...positionIn(code, "BOTH;") });
+  });
+
+  it("solc checks a module constant that does not fit the type it has, where it is used", async () => {
+    const code = lens("const below = BELOW;\n    return below;", "const BELOW = -1n;");
     await expectRejection(code, {
-      message: "Type bool is not implicitly convertible to expected type uint256.",
-      ...positionIn(code, "const enabled"),
+      message: "Type int_const -1 is not implicitly convertible to expected type uint256.",
+      ...positionIn(code, "const below"),
       source: "solc",
     });
   });

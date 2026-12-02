@@ -715,7 +715,7 @@ class Printer {
       if (local) return local;
       const reference = this.#lens.references.get(node);
       if (reference?.kind !== "declaration") return undefined;
-      if (reference.declaration.kind === "constant") return UINT256;
+      if (reference.declaration.kind === "constant") return this.#constantType(reference.declaration);
       if (reference.declaration.kind === "immutable") return reference.declaration.type;
       return undefined;
     }
@@ -742,6 +742,29 @@ class Printer {
     if (is(node, "LogicalExpression")) return LOGICAL.has(node.operator) ? BOOL : undefined;
     if (is(node, "UnaryExpression")) return node.operator === "!" ? BOOL : undefined;
     return undefined;
+  }
+
+  /**
+   * The type a module constant already has in its own source: that of the literal or of the constant it
+   * names, and uint256 for arithmetic over what is uint256. Arithmetic over anything else names no type.
+   */
+  #constantType(constant: ConstantDeclaration): TypeRef | undefined {
+    const typeIn = (raw: Span): TypeRef | undefined => {
+      const node = unwrap(raw);
+      const operands = is(node, "UnaryExpression")
+        ? [node.argument]
+        : is(node, "BinaryExpression")
+          ? [node.left, node.right]
+          : undefined;
+      if (!operands) return this.#declaredType(node);
+      return operands.every((operand) => typeIn(operand) === UINT256) ? UINT256 : undefined;
+    };
+    // A constant is read in its own module, where no local of the body is in scope.
+    const scopes = this.#scopes;
+    this.#scopes = [];
+    const type = typeIn(constant.expression);
+    this.#scopes = scopes;
+    return type;
   }
 
   /**
