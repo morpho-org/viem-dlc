@@ -763,7 +763,8 @@ export const QuoteLens = contract('QuoteLens', {
   },
 })
 
-// QuoteLens.abi, QuoteLens.bytecode, and the descriptor viem's deployless calls take:
+// QuoteLens.abi, QuoteLens.bytecode, and the descriptor viem's deployless calls take.
+// The ABI of a lens with immutables also lists its constructor, an entry without a name.
 const quote = await client.readContract({ ...QuoteLens.with(), functionName: 'quote', args: [assets, price, feeRate] })
 ```
 
@@ -903,7 +904,8 @@ not to one registered after it:
 - Put `--import @morpho-org/viem-dlc/solidity/register` after every other `--import` that registers a
   resolve hook with `module.registerHooks`. A hook registered before it is followed, an alias
   included. While one registered after it exists, every import a lens reads through is an error
-  that says so, because that hook could send the application's import to another file.
+  that says so, because that hook could send the application's import to another file. Once it is
+  deregistered, imports are read again.
 - Hooks added with `module.register` are followed in either order.
 - A resolve hook the build cannot see is not supported: one registered through a reference to
   `registerHooks` that was taken before the register module loaded. A lens may then read another
