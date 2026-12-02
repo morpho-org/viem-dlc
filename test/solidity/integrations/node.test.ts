@@ -179,6 +179,50 @@ registerHooks({ resolve: (specifier, context, nextResolve) => nextResolve(${redi
       );
     });
 
+    // The restriction lasts as long as the hook: Node no longer asks one that was deregistered.
+    it("registered after the build's hook and deregistered, no longer refuses the import", async () => {
+      writeHooked();
+      project.write(
+        "hooked/withdrawn.mjs",
+        `import { registerHooks } from "node:module";
+
+const hooks = registerHooks({ resolve: (specifier, context, nextResolve) => nextResolve(${redirect}, context) });
+hooks.deregister();
+`,
+      );
+      const run = await project.run(["--import", REGISTER, "--import", "./hooked/withdrawn.mjs", "hooked/script.ts"]);
+      expect(run.ok, run.output).toBe(true);
+      const plain = await project.run(["--import", REGISTER, "hooked/script.ts"]);
+      expect(plain.ok, plain.output).toBe(true);
+      const reported = JSON.parse(run.output.slice(run.output.lastIndexOf("{"))) as { bytecode: Hex; imported: string };
+      expect(reported.imported).toBe("17");
+      expect(reported).toEqual(JSON.parse(plain.output.slice(plain.output.lastIndexOf("{"))));
+    });
+
+    it("registered twice after the build's hook, is refused until both are deregistered", async () => {
+      writeHooked();
+      project.write(
+        "hooked/half-withdrawn.mjs",
+        `import { registerHooks } from "node:module";
+
+const first = registerHooks({ resolve: (specifier, context, nextResolve) => nextResolve(specifier, context) });
+registerHooks({ resolve: (specifier, context, nextResolve) => nextResolve(${redirect}, context) });
+// Deregistering one hook twice takes back one hook.
+first.deregister();
+first.deregister();
+`,
+      );
+      const run = await project.run([
+        "--import",
+        REGISTER,
+        "--import",
+        "./hooked/half-withdrawn.mjs",
+        "hooked/script.ts",
+      ]);
+      expect(run.ok, run.output).toBe(false);
+      expect(run.output).toContain('cannot tell which file "./units.js" names: a resolve hook was registered');
+    });
+
     it.skipIf(!requireAnvil())("added with module.register, is followed in either order", async () => {
       writeHooked();
       await expectFollowed(["./hooked/alias-off-thread.mjs", REGISTER]);

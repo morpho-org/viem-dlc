@@ -8,8 +8,8 @@
  * A resolve hook registered after this module is one the question cannot be put to: Node runs the
  * newest hook first, on the placeholder below, before this module's hook restores the import asked
  * about. Such a hook can send the application's import to another file than a lens would read, so
- * while one is registered every import of a lens is refused. Hooks added with `module.register` run
- * after all of these, and see the import itself.
+ * while one is registered every import of a lens is refused, and no longer once it is deregistered.
+ * Hooks added with `module.register` run after all of these, and see the import itself.
  *
  * Only an import Node cannot resolve falls back to TypeScript's conventions: an extensionless path, a
  * `.js` specifier that names a `.ts` file, and the `paths` aliases of the nearest `tsconfig.json`.
@@ -49,13 +49,26 @@ registerHooks({
 
 /**
  * Node has no list of the hooks registered, so a later registration is seen where it is made: through
- * `registerHooks` itself, which every module reads from `node:module` when it calls it.
+ * `registerHooks` itself, which every module reads from `node:module` when it calls it. One that is
+ * taken back is seen the same way, through the `deregister` of what the registration returned.
  */
-let hookedAfter = false;
+let hookedAfter = 0;
 Object.assign(nodeModule, {
   registerHooks(...[hooks]: Parameters<typeof registerHooks>) {
-    if (hooks.resolve) hookedAfter = true;
-    return registerHooks(hooks);
+    const registered = registerHooks(hooks);
+    if (!hooks.resolve) return registered;
+    hookedAfter++;
+    let counted = true;
+    // What Node returns is frozen, so the caller gets an object that inherits from it.
+    return Object.create(registered, {
+      deregister: {
+        value() {
+          if (counted) hookedAfter--;
+          counted = false;
+          return registered.deregister();
+        },
+      },
+    }) as typeof registered;
   },
 });
 nodeModule.syncBuiltinESMExports();
