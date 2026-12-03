@@ -6,7 +6,6 @@
  * viem's deployless `eth_call`.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createServer } from "node:net";
 
 import { type Address, createPublicClient, createWalletClient, type Hex, http, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -30,16 +29,6 @@ export const requireAnvil = (): boolean => {
   return hasAnvil;
 };
 
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolve(port));
-    });
-  });
-
 /** The outcome of one `eth_call`: the exact return data, or the exact revert data. */
 export interface CallOutcome {
   status: "success" | "revert";
@@ -55,10 +44,41 @@ export interface Evm {
   stop(): void;
 }
 
+/**
+ * Starts Anvil on a port Anvil itself binds, and reads the port from what it prints. A port found free
+ * beforehand can be found free by another test file in the same moment: the second Anvil then fails to
+ * bind, and both files send their transactions to the first.
+ */
+const listen = (): Promise<{ child: ChildProcess; port: number }> =>
+  new Promise((resolve, reject) => {
+    const child = spawn("anvil", ["--port", "0"], { stdio: ["ignore", "pipe", "ignore"] });
+    let printed = "";
+    let listening = false;
+    const failed = (cause: Error) => {
+      clearTimeout(timer);
+      child.kill();
+      reject(cause);
+    };
+    const timer = setTimeout(() => failed(new Error(`anvil did not say where it listens: ${printed}`)), 30_000);
+    child.once("error", failed);
+    child.once("exit", (code) => {
+      if (!listening) failed(new Error(`anvil exited with code ${code} before listening: ${printed}`));
+    });
+    // Read to the end of its life, so that Anvil never waits on a full pipe.
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (listening) return;
+      printed += chunk.toString();
+      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(printed)?.[1];
+      if (port === undefined) return;
+      listening = true;
+      clearTimeout(timer);
+      resolve({ child, port: Number(port) });
+    });
+  });
+
 export async function startAnvil(): Promise<Evm> {
-  const port = await freePort();
+  const { child, port } = await listen();
   const url = `http://127.0.0.1:${port}`;
-  const child: ChildProcess = spawn("anvil", ["--port", String(port), "--silent"], { stdio: "ignore" });
   // Anvil mines a transaction as it arrives, so a receipt is there on the first poll.
   const client = createPublicClient({ chain: foundry, transport: http(url), pollingInterval: 10 });
   const wallet = createWalletClient({
