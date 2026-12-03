@@ -81,6 +81,29 @@ describe("an argument a builder does not take", () => {
   ]);
 });
 
+describe("a key of a library that is not plain", () => {
+  refuses([
+    [
+      "a getter in a library's implementation",
+      lens(
+        'const Maths = library("Maths", { four: pure().returns(uint256) }).implementation({ get four() { return () => 4n; } });',
+        "{ read(): uint256 { return Maths.four(); } }",
+      ),
+      "the implementation of library Maths can only have plain functions under plain keys",
+      "get four()",
+    ],
+    [
+      "a method in a library's declaration",
+      lens(
+        'const Maths = library("Maths", { four() { return pure().returns(uint256); } }).implementation({ four: () => 4n });',
+        "{ read(): uint256 { return Maths.four(); } }",
+      ),
+      "the declaration of library Maths can only have signatures under plain keys",
+      "four() { return pure()",
+    ],
+  ]);
+});
+
 describe("a key written twice", () => {
   refuses([
     [

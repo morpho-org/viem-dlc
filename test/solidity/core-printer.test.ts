@@ -367,6 +367,21 @@ export const Lens = lens({
 `;
   const PLAIN_PARAMETER = "a parameter of a lens method is a plain name with its type, as in x: uint256";
 
+  it("a helper's function takes the parameters its signature declares", async () => {
+    const code = `${IMPORTS}
+const sum = internal(pure(uint256).returns(uint256), (x, y) => x + y);
+export const Lens = lens({
+  f(x: uint256): uint256 {
+    return sum(x);
+  },
+});
+`;
+    await expectRejection(code, {
+      message: '"sum" declares 1 parameters and its implementation takes 2',
+      ...positionIn(code, "(x, y) =>"),
+    });
+  });
+
   it("a parameter is a plain name, not a pattern", async () => {
     const code = lens("return low;", "{ low }: Pair");
     await expectRejection(code, { message: PLAIN_PARAMETER, ...positionIn(code, "{ low }") });
