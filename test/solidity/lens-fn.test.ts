@@ -107,8 +107,9 @@ export const doubled = contract("doubled", { double: view(uint128).returns(uint2
       return { code: result.code, value: JSON.parse(call[1]) as Record<string, unknown> };
     };
     const written = compiled(SLICE);
-    expect(written.value).toEqual(compiled(OLD).value);
-    expect(Object.keys(written.value)).toEqual(["name", "abi", "bytecode", "immutables"]);
+    // The one thing more is the method's name, which each() reads.
+    expect(written.value).toEqual({ ...compiled(OLD).value, method: "double" });
+    expect(Object.keys(written.value)).toEqual(["name", "abi", "bytecode", "immutables", "method"]);
     expect(written.value).toMatchObject({ name: "doubled", immutables: [] });
     // Nothing of the lens is left but its compiled value, and every line is on its line.
     expect(written.code).toMatch(/^export const doubled = \/\*#__PURE__\*\/ __viemDlcCompiledLens\(/m);
@@ -456,10 +457,16 @@ describe("a lens that is not one method, written as a method, is refused where i
       LITERAL,
     ],
     [
-      "a second argument",
-      lensOf("{ f(x: uint8): uint8 { return x; } }, { extra: true }"),
+      "a third argument",
+      lensOf("{}, { f(x: uint8): uint8 { return x; } }, { extra: true }"),
       "{ extra",
-      "lens(…) takes 1 argument, and this is one more",
+      "lens(…) takes 2 arguments, and this is one more",
+    ],
+    [
+      "an object that holds no method, given after the method",
+      lensOf("{ f(x: uint8): uint8 { return x; } }, { extra: true }"),
+      "extra: true",
+      AS_METHOD,
     ],
     [
       "a spread",
@@ -540,10 +547,10 @@ describe("a use of lens that is not a call in place is refused where it is writt
       SHAPE,
     ],
     [
-      "a lens used by another lens",
+      "a lens read as a value by another lens",
       `${TYPES}\nconst inner = lens({ f(x: uint8): uint8 { return x; } });\nexport const outer = lens({ g(x: uint8): uint8 { return inner.abi ? x : x; } });\n`,
-      "inner = lens",
-      "a lens cannot be used inside another lens",
+      "inner.abi",
+      '"f" is a helper and cannot be used as a value here',
     ],
   ]);
 });
@@ -635,12 +642,6 @@ describe("a signature that cannot be read from the method is refused where it is
       `${TYPES}\nclass Plain {}\nexport const made = lens({ f(x: Plain): uint256 { return uint256(1n); } });\n`,
       "class Plain",
       'class "Plain" does not extend Struct({ … })',
-    ],
-    [
-      "a method named like its const",
-      `${TYPES}\nexport const double = lens({ double(x: uint8): uint8 { return x; } });\n`,
-      "double(x",
-      'the method "double" is named like the const, which names the contract, and Solidity gives no function the name of its contract: rename one of them',
     ],
     [
       "a method whose name Solidity reserves",

@@ -5,7 +5,9 @@
  * arguments and the ABI that viem consumes; solc is the type checker for everything tsc cannot
  * follow.
  */
-import type { AbiParameterToPrimitiveType, Address, Hex } from "viem";
+import type { AbiParameterToPrimitiveType, Address, Client, Hex, Abi as ViemAbi } from "viem";
+
+import type { LensFunctionName, ReadLensParameters, ReadLensReturnType } from "../actions/read-lens.js";
 
 declare const TYPE: unique symbol;
 declare const WIDTH: unique symbol;
@@ -528,6 +530,78 @@ export type LensMethods<M> = {
         ...args: { [I in keyof A]: [Declared<A[I]>] extends [never] ? "a parameter names a Solidity type" : A[I] }
       ) => [Declared<R>] extends [never] ? "the return type names a Solidity type" : R
     : never;
+};
+
+// ---- captures, and the lens a method makes --------------------------------------------------------------
+/**
+ * What a capture of type T is given. An elementary immutable takes the value viem encodes for its type.
+ * An interface takes an address, or a contract as viem holds one: its address is the value, and its ABI
+ * is checked against the interface by {@link Captured}.
+ */
+export type CaptureValue<T> =
+  // biome-ignore lint/suspicious/noExplicitAny: matches an interface of any function set
+  T extends IfaceTag<any>
+    ? Address | { readonly address: Address; readonly abi: readonly unknown[] }
+    : ImmutableValue<T>;
+export type CaptureValues<Im> = { readonly [K in keyof Im]: CaptureValue<Im[K]> };
+/** The names of the functions an ABI declares: `string` for an ABI whose names are not known to the editor. */
+type Declares<A> = A extends readonly (infer E)[]
+  ? E extends { readonly type: "function"; readonly name: infer N }
+    ? N
+    : never
+  : never;
+type CapturedValue<T, V> =
+  T extends IfaceTag<infer F>
+    ? V extends { readonly abi: infer A }
+      ? [keyof F] extends [Declares<A>]
+        ? unknown
+        : {
+            readonly abi: `this ABI does not declare "${Exclude<keyof F & string, Declares<A>>}", which the interface calls`;
+          }
+      : unknown
+    : unknown;
+/**
+ * The captures as they are given, checked: exactly the names the lens lists, and for a contract given
+ * to an interface, an ABI that declares every function the interface declares, by name.
+ */
+export type Captured<Im, V> = V & { readonly [K in keyof Im]: CapturedValue<Im[K], V[K & keyof V]> } & {
+  readonly [K in Exclude<keyof V, keyof Im>]: never;
+};
+/** What `each` takes besides the captures: the block, and what the lens reader takes. */
+export type EachOptions = Pick<
+  ReadLensParameters<ViemAbi, string>,
+  "blockNumber" | "blockTag" | "stateOverride" | "batch" | "cache"
+>;
+type Each<A, Name, Im> = A extends ViemAbi
+  ? Name extends LensFunctionName<A>
+    ? <const V extends CaptureValues<Im>>(
+        client: Client,
+        args: ReadLensParameters<A, Name>["args"],
+        ...options: Record<never, never> extends Im
+          ? [options?: EachOptions]
+          : [options: EachOptions & { readonly with: Captured<Im, V> }]
+      ) => Promise<ReadLensReturnType<A, Name>>
+    : never
+  : never;
+/**
+ * A lens written `lens({ … })`, compiled. It is also its method: inside the body of another lens,
+ * calling it runs the method there, as an internal function of the caller. Called anywhere else, it throws.
+ */
+export type MethodLens<M, Im> = M[keyof M] & {
+  /** The contract's name. */
+  readonly name: string;
+  readonly abi: AbiOf<MethodSigs<M>, Im>;
+  /** Creation bytecode, without constructor arguments. */
+  readonly bytecode: Hex;
+  /** The captures by name; they become the constructor arguments in the order the lens lists them. */
+  with<const V extends CaptureValues<Im>>(
+    ...args: Record<never, never> extends Im ? [] : [captures: Captured<Im, V>]
+  ): DeploylessCall<AbiOf<MethodSigs<M>, Im>>;
+  /**
+   * Reads the method once for each element of `args`, in as few calls as the node allows. A method
+   * that does not take exactly one parameter has no `each`.
+   */
+  readonly each: Each<AbiOf<MethodSigs<M>, Im>, keyof M & string, Im>;
 };
 
 // ---- typed Yul ---------------------------------------------------------------------------------------------

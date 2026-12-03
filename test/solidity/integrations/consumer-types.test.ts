@@ -100,6 +100,26 @@ describe("lens({ … }) in a clean consumer project, under stock tsc", { timeout
       to: "Equal<Awaited<typeof quotedResult>, { decimals: bigint; price: bigint; feed: Address }>",
     },
     {
+      design: "one whose batch results are unknown",
+      from: "Equal<Awaited<typeof shares>, { results: bigint[]; skipped: number[] }>",
+      to: "Equal<Awaited<typeof shares>, { results: unknown[]; skipped: number[] }>",
+    },
+    {
+      design: "one whose batch results are the struct with a field a number",
+      from: "Equal<Awaited<typeof positions>, { results: { shares: bigint; assets: bigint }[]; skipped: number[] }>",
+      to: "Equal<Awaited<typeof positions>, { results: { shares: number; assets: bigint }[]; skipped: number[] }>",
+    },
+    {
+      design: "one whose each takes any element",
+      from: "Equal<Parameters<typeof sharesOf.each>[1], readonly Address[]>",
+      to: "Equal<Parameters<typeof sharesOf.each>[1], readonly unknown[]>",
+    },
+    {
+      design: "one that gives each to a method of two parameters",
+      from: "Equal<typeof quoted.each, never>",
+      to: "Equal<typeof quoted.each, unknown>",
+    },
+    {
       design: "one that accepts any function name",
       from: 'Equal<ContractFunctionName<Doubled, "view">, "double">',
       to: 'Equal<ContractFunctionName<Doubled, "view">, string>',
@@ -113,8 +133,27 @@ describe("lens({ … }) in a clean consumer project, under stock tsc", { timeout
     expect(errors[0]).toMatch(new RegExp(`^src/lens\\.ts\\(${line},\\d+\\): error TS2344: `));
   });
 
-  it("a ts-expect-error with no error under it is refused: the file's refusals are real", () => {
-    const { source, line } = mutate(TYPE_TESTS, 'functionName: "triple"', 'functionName: "double"');
+  // Each refusal is real: with what is refused put right, the ts-expect-error above it has no error to expect.
+  it.each([
+    { refusal: "a function name the lens does not have", from: 'functionName: "triple"', to: 'functionName: "double"' },
+    {
+      refusal: "a contract whose ABI lacks a function of the interface, given to with",
+      from: "sharesOf.with({ vault: { address: VAULT, abi: erc20 } });",
+      to: "sharesOf.with({ vault: { address: VAULT, abi: erc4626 } });",
+    },
+    {
+      refusal: "such a contract, given to each",
+      from: "getContract({ address: VAULT, abi: erc20, client })",
+      to: "getContract({ address: VAULT, abi: erc4626, client })",
+    },
+    {
+      refusal: "a capture the lens does not list",
+      from: "sharesOf.with({ vault: VAULT, other: VAULT });",
+      to: "sharesOf.with({ vault: VAULT });",
+    },
+    { refusal: "each without its captures", from: "sharesOf.each(client, owners);", to: "stepped.each(client, [1]);" },
+  ])("the ts-expect-error over $refusal has no error once it is put right", ({ from, to }) => {
+    const { source, line } = mutate(TYPE_TESTS, from, to);
     const run = typecheck(source);
     expect(run.ok, run.output).toBe(false);
     expect(run.output).toMatch(new RegExp(`^src/lens\\.ts\\(${line - 1},\\d+\\): error TS2578: `, "m"));

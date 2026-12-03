@@ -760,7 +760,8 @@ const result = await client.readContract({ ...doubled.with(), functionName: 'dou
 The method is the lens's entry point, and what is written is what is compiled:
 
 - The const's name is the contract's name (`doubled`), so `lens({ … })` is the direct initializer of a
-  `const`.
+  `const`. Solidity gives no function the name of its contract, so where the method has the const's
+  name, the contract is that name followed by `Lens`.
 - The method's name, its parameters and its return type are the entry point's. Each parameter and the
   return value is annotated with a type of the package (`uint8` to `uint256`, `int8` to `int256`,
   `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`) or with a `Struct` class. The
@@ -784,14 +785,74 @@ export const stepped = lens({
 const next = await client.readContract({ ...stepped.with(), functionName: 'next', args: [254] }) // 255, a number
 ```
 
+**Captures.** A lens that reads a contract takes its address when it is read, not when it is built.
+Declare the address with `immutable(…)`, and list it before the method:
+
+```ts
+import { address, iface, immutable, lens, Struct, uint256, view } from '@morpho-org/viem-dlc/solidity'
+
+export const IERC4626 = iface({ balanceOf: view(address).returns(uint256), convertToAssets: view(uint256).returns(uint256) })
+const vault = immutable(IERC4626)
+class Position extends Struct({ shares: uint256, assets: uint256 }) {}
+
+export const sharesOf = lens({ vault }, {
+  sharesOf(owner: address): uint256 { return vault.balanceOf(owner) },
+})
+```
+
+Each capture is an immutable of the contract and a constructor argument, in the order listed, and
+`with({ … })` takes them by the names listed. A lens lists exactly the immutables it uses: one it uses
+and does not list stops the build, and so does one it lists and does not use. Two bindings,
+`sharesOf.with({ vault: a })` and `sharesOf.with({ vault: b })`, are one bytecode with two constructor
+arguments.
+
+A capture of an interface is given an address, or a contract as viem holds one: `{ address, abi }`,
+such as what `getContract` returns. The editor then checks that the contract's ABI declares every
+function the interface declares, by name. Any other capture is given the value viem encodes for its
+type.
+
+**A lens that calls another.** A lens is also its method, and the body of another lens can call it:
+
+```ts
+export const positionOf = lens({ vault }, {
+  positionOf(owner: address): Position {
+    const shares = sharesOf(owner)
+    return new Position({ shares, assets: vault.convertToAssets(shares) })
+  },
+})
+```
+
+The method of the lens that is called becomes an internal function of the caller, with the helpers and
+the structs it uses: there is one contract and one call, and nothing more is deployed. The caller's ABI
+holds its own method alone, so `positionOf` answers to `positionOf(address)` and to nothing else. The
+lens that is called reads the caller's immutables, so the caller lists the ones it captures. Names are
+never changed: the method that is called shares no name with anything in the caller, and a lens does
+not call itself, directly or through another. Each of these stops the build where it is written.
+Outside a lens body, calling a lens throws.
+
+**Reading many elements.** `each` reads the method once for each element, in as few calls as the node
+allows:
+
+```ts
+const { results, skipped } = await positionOf.each(client, owners, { with: { vault: vaultContract }, blockNumber })
+```
+
+It is [`readLens`](#readlens) with the lens's one method as the function, and it returns what
+`readLens` returns: `results` in input order, typed from the method's return type, and `skipped`, the
+indices of the elements the method reverted for or that could not be served. The options are `with`,
+which is required exactly when the lens has captures, `blockNumber` or `blockTag`, `stateOverride`, and
+`batch` and `cache` as [`policy`](#eth_call-policy) takes them. The client reads through the
+`deployless` or `cache` transport, and the chain has the deployment proxy named below. A method that does
+not take exactly one parameter has no `each`.
+
 Anything else stops the build where it is written: no method or more than one, a getter, a setter, an
 async or generator method, an arrow function or a function expression under a key, a computed key, a
-spread, a missing annotation, `this`, and any use of `lens` other than the call in place. The build
+spread, a missing annotation, `this`, and any use of the package's `lens` other than the call in place. The build
 integration reads the module before its types are erased, so a lens module is built from source, as
 every integration here does.
 
 The earlier form, `contract(…).implementation(…)`, declares the signatures apart from the bodies. It
-takes several entry points and immutables, which `lens({ … })` does not take yet.
+takes several entry points, which `lens({ … })` does not take yet.
 
 ```ts
 import { contract, internal, pure, Struct, uint256 } from '@morpho-org/viem-dlc/solidity'

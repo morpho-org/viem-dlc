@@ -74,11 +74,65 @@ describe("a lens({ … }) no build integration compiled", () => {
       () => uncompiled.abi,
       () => uncompiled.bytecode,
       () => uncompiled.with(),
+      () => uncompiled.each(undefined as never, [1n]),
+      () => uncompiled(1n),
     ]) {
       expect(use).toThrow(/the lens written as lens\(\{ double\(…\) \{ … \} \}\) was not compiled/);
       expect(use).toThrow(/solidity\/vite.*solidity\/next.*solidity\/register/);
       expect(use).toThrow(/in your own source, add the build integration of the tool that loads it/);
     }
+  });
+});
+
+describe("a lens({ … }) with captures that no build integration compiled", () => {
+  const FEED = immutable(iface({ latest: view().returns(uint256) }));
+  const uncompiled = lens(
+    { FEED },
+    {
+      latest(x: solidity.uint256): solidity.uint256 {
+        return x;
+      },
+    },
+  );
+
+  it("throws on first use, and names the method that follows its captures", () => {
+    for (const use of [
+      () => uncompiled.abi,
+      () => uncompiled.with({ FEED: "0x00000000000000000000000000000000000000aa" }),
+    ])
+      expect(use).toThrow(/the lens written as lens\(\{ latest\(…\) \{ … \} \}\) was not compiled/);
+  });
+});
+
+describe("compiledLens, for a lens written lens({ … })", () => {
+  const abi = parseAbi(["constructor(address feed)", "function f(uint256) view returns (uint256)"]);
+  const made = compiledLens({ name: "L", abi, bytecode: "0x600a600c", immutables: ["FEED"], method: "f" });
+  const feed = "0x00000000000000000000000000000000000000aa";
+  const bind = made.with as (immutables: object) => ReturnType<typeof made.with>;
+
+  it("is a function that carries the name, the ABI and the bytecode, and cannot be changed", () => {
+    expect(typeof made).toBe("function");
+    expect({ ...made }).toMatchObject({ name: "L", abi, bytecode: "0x600a600c" });
+    expect(Object.isFrozen(made)).toBe(true);
+  });
+
+  it("called as a function, it throws: the call means something only in the body of another lens", () => {
+    expect(made as unknown as () => never).toThrow(
+      /the lens L is called as a function only inside the body of another lens/,
+    );
+    expect(made as unknown as () => never).toThrow(/use L\.each\(client, args\), or pass L\.with\(…\) to viem/);
+  });
+
+  it("with() takes a contract as viem holds one for an address", () => {
+    expect(bind({ FEED: { address: feed, abi: [] } })).toEqual(bind({ FEED: feed }));
+    expect(bind({ FEED: feed }).factoryData.endsWith("aa")).toBe(true);
+  });
+
+  it("a lens written contract(…) is an object, with no each and nothing to call", () => {
+    const declared = compiledLens({ name: "L", abi, bytecode: "0x600a600c", immutables: ["FEED"] });
+    expect(typeof declared).toBe("object");
+    expect(Object.keys(declared)).toEqual(["name", "abi", "bytecode", "with"]);
+    expect(declared.with).toBeTypeOf("function");
   });
 });
 

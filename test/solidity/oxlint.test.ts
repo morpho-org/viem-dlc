@@ -111,6 +111,10 @@ describe("no-js-call-in-lens, in oxlint", () => {
     expect(of("lens-helper-alias.ts")).toEqual([]);
   });
 
+  it("a call of another lens, of the same module or imported under another name, is not reported", () => {
+    expect(of("lens-child.ts")).toEqual([]);
+  });
+
   it("the same function through export { … } from is reported, under the name the lens calls it by", () => {
     expect(of("plain-reexport-named.ts")).toEqual([plain("plain-reexport-named.ts", "scale", "scale(shares, price)")]);
   });
@@ -187,7 +191,9 @@ describe("no-js-call-in-lens, in oxlint", () => {
     expect(run.stdout).toMatch(/^ok {2}ShareLens {2}test\/solidity\/oxlint\/plain-outside\.ts {2}\d+ bytes$/m);
     expect(run.stdout).toMatch(/^ok {2}VaultLens {2}test\/solidity\/oxlint\/allowed\.ts {2}\d+ bytes$/m);
     expect(run.stdout).toMatch(/^ok {2}assetsOf {2}test\/solidity\/oxlint\/lens-helper-alias\.ts {2}\d+ bytes$/m);
-    expect(run.stdout).toMatch(/4 lenses compiled, 6 files failed/);
+    expect(run.stdout).toMatch(/^ok {2}doubled {2}test\/solidity\/oxlint\/lens-child\.ts {2}\d+ bytes$/m);
+    expect(run.stdout).toMatch(/^ok {2}pricedTwice {2}test\/solidity\/oxlint\/lens-child\.ts {2}\d+ bytes$/m);
+    expect(run.stdout).toMatch(/6 lenses compiled, 6 files failed/);
     expect(run.status).toBe(1);
   }, 120_000);
 });

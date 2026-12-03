@@ -67,6 +67,70 @@ const loadedAtRunTime = (node: AnyNode): string | undefined => {
     : keyName(specifier);
 };
 
+/**
+ * The site of the call lens(…) that initializes the const `name`: its one method is the entry point, and
+ * the object given before it, when there is one, lists the immutables the lens captures. The const names
+ * the contract. Solidity gives no function the name of its contract, so where the method is named like
+ * the const, the contract is the const's name followed by `Lens`.
+ */
+export function lensCall(
+  module: SourceModule,
+  node: Span & { readonly arguments: readonly Span[] },
+  name: string,
+): LensSite {
+  const written = node.arguments.map(unwrap);
+  const [captures, literal] = written.length > 1 ? written : [undefined, written[0]];
+  if (captures && !is(captures, "ObjectExpression"))
+    return fail(
+      module,
+      captures,
+      "the captures of a lens are an object literal written in place, which lists its immutables: lens({ vault }, { … })",
+      name,
+    );
+  if (!is(literal, "ObjectExpression"))
+    return fail(module, literal ?? node, "lens(…) takes an object literal written in place, with one method", name);
+  failOnExtraArgument(module, node, 2, "lens(…)", name);
+  const [property, second] = literal.properties;
+  if (!property || second) return fail(module, second ?? literal, ONE_METHOD, name);
+  if (is(property, "SpreadElement"))
+    return fail(
+      module,
+      property,
+      "a lens cannot spread another object into its methods: its one method is written in place",
+      name,
+    );
+  if (property.computed)
+    return fail(
+      module,
+      property.key,
+      "the method of a lens has a plain name, not a computed key: the name is the entry point's",
+      name,
+    );
+  if (property.kind !== "init")
+    return fail(module, property, "the method of a lens is a method, not a getter or a setter", name);
+  const fn = property.value as unknown as AnyNode;
+  if (!property.method || !is(fn, "FunctionExpression"))
+    return fail(
+      module,
+      property,
+      "the method of a lens is written as a method, name(x: uint256): uint256 { … }, not as an arrow function, a function expression or another value under a key",
+      name,
+    );
+  if (fn.async || fn.generator)
+    return fail(module, property, "the method of a lens cannot be async or a generator", name);
+  const key = keyName(property.key);
+  if (key === undefined) return fail(module, property.key, "the method of a lens has a plain name", name);
+  return {
+    node: node as never,
+    declaration: node as never,
+    name: key === name ? `${name}Lens` : name,
+    functions: literal,
+    options: undefined,
+    implementation: literal,
+    method: { name: key, key: property.key, function: fn, captures },
+  };
+}
+
 export function find(module: SourceModule): LensSite[] {
   const sites: LensSite[] = [];
   const program = module.program as unknown as AnyNode;
@@ -102,7 +166,7 @@ export function find(module: SourceModule): LensSite[] {
         initializes.set(unwrap(declarator.init), { id: declarator.id as unknown as AnyNode, kind: node.kind });
   });
 
-  /** The site of `lens({ … })`: the const it initializes names the contract, and its one method is the entry point. */
+  /** The site of a call of `lens`, which is the direct initializer of a const. */
   const lensSite = (node: AnyNode & { readonly arguments: readonly Span[] }): LensSite => {
     const owner = initializes.get(node);
     if (owner?.kind !== "const" || !is(owner.id, "Identifier"))
@@ -114,49 +178,7 @@ export function find(module: SourceModule): LensSite[] {
     const name = owner.id.name;
     const refused = refusedName(name);
     if (refused) return fail(module, owner.id, refused);
-    const literal = node.arguments[0] && unwrap(node.arguments[0]);
-    if (!is(literal, "ObjectExpression"))
-      return fail(module, literal ?? node, "lens(…) takes an object literal written in place, with one method", name);
-    failOnExtraArgument(module, node, 1, "lens(…)", name);
-    const [property, second] = literal.properties;
-    if (!property || second) return fail(module, second ?? literal, ONE_METHOD, name);
-    if (is(property, "SpreadElement"))
-      return fail(
-        module,
-        property,
-        "a lens cannot spread another object into its methods: its one method is written in place",
-        name,
-      );
-    if (property.computed)
-      return fail(
-        module,
-        property.key,
-        "the method of a lens has a plain name, not a computed key: the name is the entry point's",
-        name,
-      );
-    if (property.kind !== "init")
-      return fail(module, property, "the method of a lens is a method, not a getter or a setter", name);
-    const fn = property.value as unknown as AnyNode;
-    if (!property.method || !is(fn, "FunctionExpression"))
-      return fail(
-        module,
-        property,
-        "the method of a lens is written as a method, name(x: uint256): uint256 { … }, not as an arrow function, a function expression or another value under a key",
-        name,
-      );
-    if (fn.async || fn.generator)
-      return fail(module, property, "the method of a lens cannot be async or a generator", name);
-    const key = keyName(property.key);
-    if (key === undefined) return fail(module, property.key, "the method of a lens has a plain name", name);
-    return {
-      node: node as never,
-      declaration: node as never,
-      name,
-      functions: literal,
-      options: undefined,
-      implementation: literal,
-      method: { name: key, key: property.key, function: fn },
-    };
+    return lensCall(module, node, name);
   };
 
   /** The uses of `contract` and of `lens` that are the start of a lens. */

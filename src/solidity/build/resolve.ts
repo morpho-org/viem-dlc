@@ -23,6 +23,7 @@ import { type AnyNode, children, is, isThisParameter, keyName, unwrap, walk } fr
 import { isElementaryTypeName } from "./builtins.js";
 import { plainFunction } from "./call-target.js";
 import { fail, failOnExtraArgument } from "./errors.js";
+import { lensCall } from "./find.js";
 import { type Linked, linker } from "./link.js";
 import { refusedName } from "./names.js";
 import type {
@@ -65,6 +66,13 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
   /** Keyed by the binding's own node, so a declaration reached twice is one declaration. */
   const declarations = new Map<Span, Mutable<ResolvedDeclaration>>();
   const busy = new Set<Span>();
+  /** The lenses whose method is being read, by the const each initializes: one reached again calls itself. */
+  const calling = new Set<Span>();
+  /** The helpers that are the method of another lens, which this one calls. */
+  const calledLenses = new Set<ResolvedDeclaration>();
+  /** What the method of a lens written lens(…) names directly, and where it first names each. */
+  const methodUses: Uses = [];
+  const usedAt = new Map<ResolvedDeclaration, Span>();
   const moduleRank = new Map<SourceModule, number>();
   const files = new Set<string>([module.file]);
 
@@ -93,7 +101,10 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
 
   const use = (uses: Uses, reference: Reference, node: Span): Reference => {
     references.set(node, reference);
-    if (reference.kind === "declaration" && !uses.includes(reference.declaration)) uses.push(reference.declaration);
+    if (reference.kind === "declaration" && !uses.includes(reference.declaration)) {
+      uses.push(reference.declaration);
+      if (uses === methodUses) usedAt.set(reference.declaration, node);
+    }
     return reference;
   };
 
@@ -183,19 +194,19 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
     return error(m, annotation, `this annotation names no type a lens method can declare. ${ANNOTATED}`);
   };
 
-  /** The entry point of a lens written `lens({ … })`: its signature is the method's, as it is written. */
-  const methodEntry = (m: SourceModule, method: NonNullable<LensSite["method"]>): ResolvedFunction => {
+  /**
+   * The function a lens written `lens({ … })` is: its signature is the method's, as it is written. It is
+   * the entry point of its own lens, and a helper of a lens that calls it.
+   */
+  const methodEntry = (
+    m: SourceModule,
+    method: NonNullable<LensSite["method"]>,
+    dependencies: Uses,
+  ): ResolvedFunction => {
     const { name, key } = method;
     const fn = method.function as unknown as AnyNode;
     named(m, key, name);
-    if (name === lens)
-      error(
-        m,
-        key,
-        `the method "${name}" is named like the const, which names the contract, and Solidity gives no function the name of its contract: rename one of them`,
-      );
     if (fn.typeParameters) error(m, fn.typeParameters as Span, "the method of a lens takes no type parameter");
-    const dependencies: Uses = [];
     const inputs = (fn.params as AnyNode[]).map((parameter) => {
       if (parameter.type !== "Identifier" || isThisParameter(parameter))
         return error(m, parameter, "a parameter of a lens method is a plain name with its type, as in x: uint256");
@@ -441,7 +452,28 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
       const called = staticValue(m, callee);
       if (isBuiltin(called, "internal") || isBuiltin(called, "iface") || isBuiltin(called, "immutable"))
         named(m, variable.node.id, binding.name);
-      if (isBuiltin(called, "lens")) return error(m, key, "a lens cannot be used inside another lens");
+      if (isBuiltin(called, "lens")) {
+        // The lens another one calls is a helper of the caller: its method, under the method's own name.
+        if (calling.has(key))
+          return error(
+            m,
+            key,
+            `the lens "${binding.name}" is called from its own method, directly or through another lens. A lens does not call itself`,
+          );
+        const { method } = lensCall(m, init, binding.name) as LensSite & { method: object };
+        calling.add(key);
+        const dependencies: Uses = [];
+        const entry = methodEntry(m, method, dependencies);
+        calling.delete(key);
+        const child = register<Mutable<HelperDeclaration>>(m, key, {
+          ...base,
+          ...entry,
+          kind: "helper",
+          node: method.function,
+        });
+        calledLenses.add(child);
+        return child;
+      }
       if (isBuiltin(called, "internal")) {
         takes(m, init, 2, "internal(…)");
         const helper = register<Mutable<HelperDeclaration>>(m, key, {
@@ -528,8 +560,11 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
   };
 
   // ---- the lens ------------------------------------------------------------------------------------------------------
+  for (const binding of module.bindings.values())
+    if (binding.kind === "variable" && binding.init && (unwrap(binding.init) as Span) === site.node)
+      calling.add(binding.node);
   const entries = site.method
-    ? [methodEntry(module, site.method)]
+    ? [methodEntry(module, site.method, methodUses)]
     : functionsOf(
         module,
         site.functions as unknown as AnyNode,
@@ -537,20 +572,66 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
         `contract ${lens}`,
       );
 
-  const immutables: { key: string; declaration: ImmutableDeclaration }[] = [];
+  const immutables: { key: string; declaration: ImmutableDeclaration; node: Span }[] = [];
+  /** The object literals that list the immutables of the lens: each key is a name `with({ … })` takes. */
+  const lists: [literal: Span, what: string][] = [];
+  if (site.method?.captures) lists.push([site.method.captures, "the captures of a lens"]);
   if (site.options) {
     for (const [option, value] of plainEntries(module, site.options, site.options, "the options of contract(…)")) {
       if (option !== "immutables") return error(module, value, `contract(…) has no option "${option}"`);
-      for (const [key, node] of plainEntries(module, value, value, "the immutables of a contract")) {
-        const named = staticValue(module, unwrap(node));
-        if (named?.kind !== "declaration" || named.declaration.kind !== "immutable")
-          return error(module, node, `"${key}" must name a module-level immutable(…)`);
-        if (immutables.some((listed) => listed.declaration === named.declaration))
-          return error(module, node, `"${key}" lists an immutable the contract already lists`);
-        references.set(unwrap(node), named);
-        immutables.push({ key, declaration: named.declaration });
-      }
+      lists.push([value, "the immutables of a contract"]);
     }
+  }
+  for (const [literal, what] of lists) {
+    for (const [key, node] of plainEntries(module, literal, literal, what)) {
+      const named = staticValue(module, unwrap(node));
+      if (named?.kind !== "declaration" || named.declaration.kind !== "immutable")
+        return error(module, node, `"${key}" must name a module-level immutable(…)`);
+      if (immutables.some((listed) => listed.declaration === named.declaration))
+        return error(module, node, `"${key}" lists an immutable the contract already lists`);
+      references.set(unwrap(node), named);
+      immutables.push({ key, declaration: named.declaration, node });
+    }
+  }
+
+  // A lens written lens(…) captures exactly the immutables it uses, the ones of the lenses it calls included.
+  if (site.method) {
+    const CAPTURE = "A lens lists the immutables it uses before its method, as lens({ vault }, { … })";
+    const listed = new Set<ResolvedDeclaration>(immutables.map((immutable) => immutable.declaration));
+    const reached = new Set<ResolvedDeclaration>();
+    /** The first immutable `declaration` is or reaches that the lens does not list. */
+    const unlisted = (declaration: ResolvedDeclaration): ResolvedDeclaration | undefined => {
+      if (reached.has(declaration)) return undefined;
+      reached.add(declaration);
+      if (declaration.kind === "immutable") return listed.has(declaration) ? undefined : declaration;
+      for (const dependency of declaration.dependencies) {
+        const found = unlisted(dependency);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    for (const dependency of methodUses) {
+      const found = unlisted(dependency);
+      if (!found) continue;
+      const at = usedAt.get(dependency) as Span;
+      const written = module.code.slice(at.start, at.end);
+      error(
+        module,
+        at,
+        found === dependency
+          ? `"${written}" is an immutable this lens does not capture. ${CAPTURE}`
+          : calledLenses.has(dependency)
+            ? `the lens "${written}" captures the immutable "${found.name}", which this lens does not capture. A lens that is called runs inside its caller, and reads the caller's immutables. ${CAPTURE}`
+            : `"${written}" uses the immutable "${found.name}", which this lens does not capture. ${CAPTURE}`,
+      );
+    }
+    for (const { key, declaration, node } of immutables)
+      if (!reached.has(declaration))
+        error(
+          module,
+          node,
+          `"${key}" is captured, and nothing the lens runs uses it. A capture is a constructor argument: remove it`,
+        );
   }
 
   // Other modules first, in the order they were first reached; then the lens's own. Source order within each.
@@ -590,5 +671,14 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
     }
   }
 
-  return { site, module, name: lens, entries, immutables, declarations: ordered, references, files: [...files] };
+  return {
+    site,
+    module,
+    name: lens,
+    entries,
+    immutables: immutables.map(({ key, declaration }) => ({ key, declaration })),
+    declarations: ordered,
+    references,
+    files: [...files],
+  };
 }
