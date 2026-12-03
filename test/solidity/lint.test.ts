@@ -63,11 +63,11 @@ export function mulWadPlain(x: uint256, y: uint256): uint256 {
 export const halfPlain = (x: uint256): uint256 => uint256(x / 2n);
 `;
 
-/** A lens module: its imports and module-level text, and the body of its one entry point. */
-const lens = (head: string, body: string) => `import { contract, pure, uint256 } from "${PACKAGE}";
+/** A lens module: its imports and module-level text, and the body of its method. */
+const lens = (head: string, body: string) => `import { lens, uint256 } from "${PACKAGE}";
 ${head}
-export const ShareLens = contract("ShareLens", { toAssets: pure(uint256, uint256).returns(uint256) }).implementation({
-  toAssets(shares, price) {
+export const ShareLens = lens({
+  toAssets(shares: uint256, price: uint256): uint256 {
     ${body}
   },
 });
@@ -291,12 +291,13 @@ describe("refusedCalls: a call to a plain function is reported at the call, and 
   });
 
   it("a local of the code around a lens is reported with the build's reason, and the build refuses it", async () => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";
+    const code = `import { lens, uint256 } from "${PACKAGE}";
 export function make() {
   const double = (x: uint256): uint256 => uint256(x * 2n);
-  return contract("ShareLens", { doubled: pure(uint256).returns(uint256) }).implementation({
-    doubled: (x) => double(x),
+  const ShareLens = lens({
+    doubled(x: uint256): uint256 { return double(x); },
   });
+  return ShareLens;
 }
 `;
     expect(lint({ "lens.ts": code })).toEqual([
@@ -319,11 +320,11 @@ export function make() {
   });
 
   it("each lens of a module is read, and a call is reported under its own", () => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";
+    const code = `import { lens, uint256 } from "${PACKAGE}";
 import { halfPlain, mulWad } from "./math.js";
-export const A = contract("A", { f: pure(uint256).returns(uint256) }).implementation({ f: (x) => halfPlain(x) });
-export const B = contract("B", { f: pure(uint256).returns(uint256) }).implementation({ f: (x) => mulWad(x, x) });
-export const C = contract("C", { f: pure(uint256).returns(uint256) }).implementation({ f: (y) => halfPlain(y) });
+export const A = lens({ f(x: uint256): uint256 { return halfPlain(x); } });
+export const B = lens({ f(x: uint256): uint256 { return mulWad(x, x); } });
+export const C = lens({ f(y: uint256): uint256 { return halfPlain(y); } });
 `;
     expect(lint({ "lens.ts": code, "math.ts": MATH }).map(({ lens, text }) => ({ lens, text }))).toEqual([
       { lens: "A", text: "halfPlain(x)" },
@@ -366,7 +367,7 @@ describe("refusedCalls: what a lens may call, and what is no lens, is not report
       "built-ins, interface calls, a library, struct constructors and conversions",
       {
         "lens.ts": `import {
-  abi, address, bytes32, contract, iface, keccak256, library, pure, require, Struct, uint8, uint256, view,
+  abi, address, bytes32, iface, keccak256, lens, library, pure, require, Struct, uint8, uint256, view,
 } from "${PACKAGE}";
 import * as math from "./math.js";
 class Position extends Struct({ shares: uint256, assets: uint256, decimals: uint8, id: bytes32 }) {}
@@ -375,10 +376,8 @@ const IERC4626 = iface({ convertToAssets: view(uint256).returns(uint256) });
 const Units = library("Units", { scaled: pure(uint256).returns(uint256) }).implementation({
   scaled: (x) => x * 2n,
 });
-export const VaultLens = contract("VaultLens", {
-  positionOf: view(address, address).returns(Position),
-}).implementation({
-  positionOf(vault, owner) {
+export const VaultLens = lens({
+  positionOf(vault: address, owner: address): Position {
     require(vault !== address(0), "no vault");
     const position = new Position();
     const token = IERC20(vault);
@@ -398,10 +397,10 @@ export const VaultLens = contract("VaultLens", {
     [
       "a lens the build cannot find the shape of: the build reports that",
       {
-        "lens.ts": `import { contract, pure, uint256 } from "${PACKAGE}";
-const name = "ShareLens";
+        "lens.ts": `import { lens, uint256 } from "${PACKAGE}";
+const methods = { f(x: uint256): uint256 { return double(x); } };
 function double(x: uint256): uint256 { return uint256(x * 2n); }
-export const ShareLens = contract(name, { f: pure(uint256).returns(uint256) }).implementation({ f: (x) => double(x) });
+export const ShareLens = lens(methods);
 `,
       },
       false,

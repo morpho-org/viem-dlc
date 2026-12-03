@@ -30,11 +30,12 @@ const refuses = (cases: readonly Case[]) => {
     });
 };
 
-describe("a name that a nearer binding hides is not the package's contract", () => {
-  it("leaves a function whose parameter is named contract as it is", async () => {
-    const code = `import { contract } from "${PACKAGE}";
-export function wrap(contract) {
-  return contract("NotALens", {}).implementation({});
+describe("a name that a nearer binding hides is not the package's lens", () => {
+  it("leaves a function whose parameter is named lens as it is", async () => {
+    const code = `import { lens } from "${PACKAGE}";
+export function wrap(lens) {
+  const NotALens = lens({});
+  return NotALens;
 }
 `;
     expect(find(parseModule(FILE, code))).toEqual([]);
@@ -43,75 +44,94 @@ export function wrap(contract) {
 
   it("leaves a local, a caught value and a namespace parameter of the same name as they are", async () => {
     const code = `import * as sol from "${PACKAGE}";
-import { contract, pure, uint256 } from "${PACKAGE}";
+import { lens, uint256 } from "${PACKAGE}";
 export function local(make) {
-  const contract = make;
-  return contract("A", {}).implementation({});
+  const lens = make;
+  const A = lens({});
+  return A;
 }
 export function hoisted() {
   if (true) {
-    var contract = () => ({ implementation: () => 1 });
+    var lens = () => 1;
   }
-  return contract("B", {}).implementation({});
+  const B = lens({});
+  return B;
 }
 export function caught() {
   try {
     throw undefined;
-  } catch (contract) {
-    return contract("C", {}).implementation({});
+  } catch (lens) {
+    const C = lens({});
+    return C;
   }
 }
-export const viaNamespace = (sol) => sol.contract("D", {}).implementation({});
-export const Real = contract("Real", { f: pure().returns(uint256) }).implementation({ f: () => 1n });
+export const viaNamespace = (sol) => {
+  const D = sol.lens({});
+  return D;
+};
+export const Real = lens({ f(): uint256 { return 1n; } });
 `;
     expect(await lensesOf(code)).toEqual(["Real"]);
   });
 
   it("leaves a name that a loop, a switch, a class, a function of a block or a namespace binds as it is", async () => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";
+    const code = `import { lens, uint256 } from "${PACKAGE}";
 export function counted(make) {
-  for (let contract = make; ; ) return contract("A", {}).implementation({});
+  for (let lens = make; ; ) {
+    const A = lens({});
+    return A;
+  }
 }
 export function listed(makers) {
-  for (const contract of makers) return contract("B", {}).implementation({});
+  for (const lens of makers) {
+    const B = lens({});
+    return B;
+  }
 }
 export function keyed(makers) {
-  for (const contract in makers) return contract("C", {}).implementation({});
+  for (const lens in makers) {
+    const C = lens({});
+    return C;
+  }
 }
 export function switched(make, on) {
   switch (on) {
     case 0:
-      const contract = make;
+      const lens = make;
     default:
-      return contract("D", {}).implementation({});
+      const D = lens({});
+      return D;
   }
 }
 export function declared() {
   for (;;) {
-    function contract(name) {
-      return { implementation: () => name };
+    function lens(methods) {
+      return methods;
     }
-    return contract("E", {}).implementation({});
+    const E = lens({});
+    return E;
   }
 }
 export function classed() {
-  class contract {
+  class lens {
     static again() {
-      return contract("F", {}).implementation({});
+      const F = lens({});
+      return F;
     }
   }
-  return contract;
+  return lens;
 }
-export const expressed = class contract {
+export const expressed = class lens {
   static again() {
-    return contract("G", {}).implementation({});
+    const G = lens({});
+    return G;
   }
 };
 export namespace inner {
-  export const contract = (name: string, functions: object) => ({ implementation: (bodies: object) => name });
-  export const made = contract("H", {}).implementation({});
+  export const lens = (methods: object) => methods;
+  export const H = lens({});
 }
-export const Real = contract("Real", { f: pure().returns(uint256) }).implementation({ f: () => 1n });
+export const Real = lens({ f(): uint256 { return 1n; } });
 `;
     expect(await lensesOf(code)).toEqual(["Real"]);
   });
@@ -123,12 +143,13 @@ describe("a lens cannot capture a binding of the code around it", () => {
   refuses([
     [
       "a parameter of the enclosing function, where a module constant has the same name",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
+      `import { lens, uint256 } from "${PACKAGE}";
 const limit = 3n;
 export function make(limit = 9n) {
-  return contract("Lens", { run: pure().returns(uint256) }).implementation({
-    run() { return limit; },
+  const Lens = lens({
+    run(): uint256 { return limit; },
   });
+  return Lens;
 }
 `,
       "limit; }",
@@ -136,37 +157,41 @@ export function make(limit = 9n) {
     ],
     [
       "a parameter of the enclosing function, where no module-level name is the same",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
+      `import { lens, uint256 } from "${PACKAGE}";
 export function make(limit = 9n) {
-  return contract("Lens", { run: pure().returns(uint256) }).implementation({
-    run() { return limit; },
+  const Lens = lens({
+    run(): uint256 { return limit; },
   });
+  return Lens;
 }
 `,
       "limit; }",
       CAPTURE("limit"),
     ],
     [
-      "a local of an enclosing block, named in a signature",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
+      "a local of an enclosing block, named in a body",
+      `import { lens, uint8, uint256 } from "${PACKAGE}";
 export function make(wide) {
   {
     const uint256 = wide;
-    return contract("Lens", { run: pure().returns(uint256) }).implementation({ run: () => 1n });
+    const Lens = lens({ run(x: uint8): uint256 { return uint256(x); } });
+    return Lens;
   }
 }
 `,
-      "uint256) }).implementation",
+      "uint256(x)",
       CAPTURE("uint256"),
     ],
     [
       "a parameter of the enclosing function, listed as an immutable",
-      `import { contract, immutable, uint256, view } from "${PACKAGE}";
+      `import { immutable, lens, uint256 } from "${PACKAGE}";
 const total = immutable(uint256);
-export const make = (total) =>
-  contract("Lens", { run: view().returns(uint256) }, { immutables: { total } }).implementation({ run: () => 1n });
+export const make = (total) => {
+  const Lens = lens({ total }, { run(): uint256 { return 1n; } });
+  return Lens;
+};
 `,
-      "total } }",
+      "total }, {",
       CAPTURE("total"),
     ],
   ]);
@@ -175,10 +200,10 @@ export const make = (total) =>
 describePairs("a parameter and a local hide a module-level name inside a lens, as in Solidity", {
   "a parameter and a block's local named like a module constant": {
     ts: `
-      import { contract, pure, uint256 } from "${PACKAGE}";
+      import { lens, uint256 } from "${PACKAGE}";
       const RATE = 17n;
-      export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({
-        run(RATE) {
+      export const Lens = lens({
+        run(RATE: uint256): uint256 {
           let n = RATE;
           {
             const RATE = 8n;
@@ -190,7 +215,7 @@ describePairs("a parameter and a local hide a module-level name inside a lens, a
     `,
     solidity: `
       contract Lens {
-          function run(uint256 RATE) external pure returns (uint256) {
+          function run(uint256 RATE) external view returns (uint256) {
               uint256 n = RATE;
               {
                   uint256 RATE = 8;
@@ -204,17 +229,18 @@ describePairs("a parameter and a local hide a module-level name inside a lens, a
   },
   "a lens made inside a function, from module-level names": {
     ts: `
-      import { contract, pure, uint256 } from "${PACKAGE}";
+      import { lens, uint256 } from "${PACKAGE}";
       const LIMIT = 3n;
       export function make(limit = 9n) {
-        return contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({
-          run(limit) { return limit + LIMIT; },
+        const Lens = lens({
+          run(limit: uint256): uint256 { return limit + LIMIT; },
         });
+        return Lens;
       }
     `,
     solidity: `
       contract Lens {
-          function run(uint256 limit) external pure returns (uint256) {
+          function run(uint256 limit) external view returns (uint256) {
               return limit + 3;
           }
       }
@@ -224,10 +250,10 @@ describePairs("a parameter and a local hide a module-level name inside a lens, a
 });
 
 describe("a local is not read before it is declared", () => {
-  const lens = (body: string) => `import { assembly, contract, pure, uint256 } from "${PACKAGE}";
+  const lens = (body: string) => `import { assembly, lens, uint256 } from "${PACKAGE}";
 import { add } from "${PACKAGE}/yul";
-export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).implementation({
-  read(x) {
+export const Lens = lens({
+  read(x: uint256): uint256 {
     ${body}
   },
 });
@@ -274,10 +300,10 @@ export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).i
 describePairs("an outer local is read where no nearer one is declared", {
   "a block that reads the function's local, and an assembly block that reads and declares its own": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "${PACKAGE}";
+      import { assembly, lens, uint256 } from "${PACKAGE}";
       import { add } from "${PACKAGE}/yul";
-      export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).implementation({
-        read(x) {
+      export const Lens = lens({
+        read(x: uint256): uint256 {
           const count = 7n;
           {
             const seen = count;
@@ -293,7 +319,7 @@ describePairs("an outer local is read where no nearer one is declared", {
     `,
     solidity: `
       contract Lens {
-          function read(uint256 x) external pure returns (uint256) {
+          function read(uint256 x) external view returns (uint256) {
               uint256 count = 7;
               {
                   uint256 seen = count;
@@ -313,13 +339,13 @@ describePairs("an outer local is read where no nearer one is declared", {
 });
 
 describe("a binding of the same name that is not in scope where a lens is written does not hide it", () => {
-  const LENS = 'contract("Lens", { run: pure().returns(uint256) }).implementation({ run: () => 3n })';
+  const LENS = "(() => {\n    const Lens = lens({ run(): uint256 { return 3n; } });\n    return Lens;\n  })()";
   it.each([
     [
       "the default of a parameter, beside a var of the function's body",
-      `export function make(lens = ${LENS}) {
-  var contract = 1;
-  return [lens, contract];
+      `export function make(made = ${LENS}) {
+  var lens = 1;
+  return [made, lens];
 }
 `,
     ],
@@ -328,10 +354,11 @@ describe("a binding of the same name that is not in scope where a lens is writte
       `export function make() {
   class Inner {
     static {
-      var contract = 1;
+      var lens = 1;
     }
   }
-  return [Inner, ${LENS}];
+  const Lens = lens({ run(): uint256 { return 3n; } });
+  return [Inner, Lens];
 }
 `,
     ],
@@ -342,14 +369,14 @@ describe("a binding of the same name that is not in scope where a lens is writte
     case "":
       return 0;
     default:
-      const contract = 1;
-      return contract;
+      const lens = 1;
+      return lens;
   }
 }
 `,
     ],
   ])("finds a lens written in %s", async (_where, rest) => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";\n${rest}`;
+    const code = `import { lens, uint256 } from "${PACKAGE}";\n${rest}`;
     expect(find(parseModule(FILE, code)).map((site) => site.name)).toEqual(["Lens"]);
     expect(await lensesOf(code)).toEqual(["Lens"]);
   });
@@ -357,40 +384,50 @@ describe("a binding of the same name that is not in scope where a lens is writte
 
 describe("a module-level binding the transform does not read is not taken for a global", () => {
   const UNREAD = (name: string) => `"${name}" is a module-level binding a lens cannot read`;
-  const lens = (declaration: string, body: string) => `import { contract, pure, uint256 } from "${PACKAGE}";
+  const lens = (declaration: string, body: string) => `import { lens, uint256 } from "${PACKAGE}";
 ${declaration}
-export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({
-  run: (x) => ${body},
+export const Lens = lens({
+  run(x: uint256): uint256 {
+    return ${body};
+  },
 });
 `;
-  const cases = [
+  /** The same declaration and body in a helper of a JavaScript module, which keeps no annotation a lens method needs. */
+  const helper = (declaration: string, body: string) => `import { internal, pure, uint256 } from "${PACKAGE}";
+${declaration}
+export const run = internal(pure(uint256).returns(uint256), (x) => ${body});
+`;
+  const written = [
     [
       "a conversion named by destructuring",
-      lens("const { Number } = { Number: (x) => x + 8n };", "Number(x)"),
+      "const { Number } = { Number: (x) => x + 8n };",
+      "Number(x)",
       "Number(x)",
       UNREAD("Number"),
     ],
     [
       "a conversion named by a var inside a block",
-      lens("if (true) {\n  var Number = (x) => x + 8n;\n}", "Number(x)"),
+      "if (true) {\n  var Number = (x) => x + 8n;\n}",
+      "Number(x)",
       "Number(x)",
       UNREAD("Number"),
     ],
-    [
-      "a name declared by destructuring an array",
-      lens("const [LIMIT] = [8n];", "x + LIMIT"),
-      "LIMIT,",
-      UNREAD("LIMIT"),
-    ],
-    ["a name declared twice", lens("var LIMIT = 8n;\nvar LIMIT = 9n;", "x + LIMIT"), "LIMIT,", UNREAD("LIMIT")],
-    ["an enum", lens("enum Side {\n  Left,\n}", "x + Side.Left"), "Side.Left", UNREAD("Side")],
+    ["a name declared by destructuring an array", "const [LIMIT] = [8n];", "x + LIMIT", "LIMIT;", UNREAD("LIMIT")],
+    ["a name declared twice", "var LIMIT = 8n;\nvar LIMIT = 9n;", "x + LIMIT", "LIMIT;", UNREAD("LIMIT")],
+    ["an enum", "enum Side {\n  Left,\n}", "x + Side.Left", "Side.Left", UNREAD("Side")],
   ] as const;
-  refuses(cases);
+  refuses(written.map(([name, declaration, body, at, message]) => [name, lens(declaration, body), at, message]));
 
-  it.each(cases.slice(0, 2))(
-    "refuses %s in the JavaScript a compiler makes of the module",
-    async (_name, code, at, message) => {
-      await expectRejection({ "lens.js": code }, { message, ...positionIn(code, at), source: "transform" });
-    },
-  );
+  it.each(
+    written.slice(0, 2).map(([name, declaration, body, at, message]) => [name, helper(declaration, body), at, message]),
+  )("refuses %s in the JavaScript a compiler makes of the module", async (_name, code, at, message) => {
+    const caller = `import { lens, uint256 } from "${PACKAGE}";
+import { run } from "./helper.js";
+export const Lens = lens({ f(x: uint256): uint256 { return run(x); } });
+`;
+    await expectRejection(
+      { "lens.ts": caller, "helper.js": code },
+      { message, file: "helper.js", ...positionIn(code, at), source: "transform" },
+    );
+  });
 });

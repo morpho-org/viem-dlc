@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 import { describePairs } from "./helpers/core.js";
 import { buildSnippet, expectRejection, positionIn } from "./helpers/harness.js";
 
-const lens = (members: string) => `import { contract, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
+const lens = (members: string) => `import { lens, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
 class Item extends Struct({ count: uint256 }) {${members}}
-export const Lens = contract("Lens", { run: pure(Item).returns(uint256) }).implementation({
-  run(item) { return item.count; },
+export const Lens = lens({
+  run(item: Item): uint256 { return item.count; },
 });
 `;
 
@@ -21,7 +21,7 @@ const solidity = `
   }
 
   contract Lens {
-      function run(Item calldata item) external pure returns (uint256) {
+      function run(Item calldata item) external view returns (uint256) {
           return item.count;
       }
   }
@@ -60,15 +60,13 @@ describe("a struct class with a member that is there when the module runs", () =
 // A struct class goes from the module with the lens once nothing else reads it. A decorator is code that
 // runs when the class is declared, and would go with it.
 describe("a struct class with a decorator", () => {
-  const registered = (
-    declaration: string,
-  ) => `import { contract, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
+  const registered = (declaration: string) => `import { lens, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
 let registrations = 0;
 function register(_value: unknown) { registrations++; }
 ${declaration} {}
 export const observed = () => registrations;
-export const Lens = contract("Lens", { run: pure(Item).returns(uint256) }).implementation({
-  run(item) { return item.count; },
+export const Lens = lens({
+  run(item: Item): uint256 { return item.count; },
 });
 `;
 

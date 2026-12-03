@@ -3,9 +3,9 @@ import {
   abi,
   address,
   bytes32,
-  contract,
   iface,
   keccak256,
+  lens,
   library,
   pure,
   require,
@@ -33,10 +33,8 @@ const Units = library("Units", {
   scaled: (x) => x * 2n,
 });
 
-export const VaultLens = contract("VaultLens", {
-  positionOf: view(address, address).returns(Position),
-}).implementation({
-  positionOf(vault, owner) {
+export const VaultLens = lens({
+  positionOf(vault: address, owner: address): Position {
     require(vault !== address(0), "no vault");
     const position = new Position();
     position.shares = IERC20(vault).balanceOf(owner);

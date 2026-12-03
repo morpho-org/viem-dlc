@@ -22,16 +22,16 @@ import { withConstructorArgs } from "./helpers/mocks.js";
 
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
 const IMPORTS = `import {
-  address, array, assembly, block, bytes, bytes32, contract, gasleft, iface, immutable, internal, keccak256, library,
+  address, array, assembly, block, bytes, bytes32, gasleft, iface, immutable, internal, keccak256, lens, library,
   pure, Struct, uint256, view,
 } from "${PACKAGE}";
 import { add } from "${PACKAGE}/yul";`;
 
-/** A lens whose one function has this body, after this module-level code. */
+/** A lens whose method has this body, after this module-level code. */
 const lens = (body: string, head = "") => `${IMPORTS}
 ${head}
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     ${body}
   },
 });
@@ -71,26 +71,26 @@ describe("a name that is not a Solidity name is refused where it is written", ()
     [
       "an entry point whose quoted key holds a space",
       `${IMPORTS}
-export const Lens = contract("Lens", { "quote ": pure().returns(uint256) }).implementation({
-  "quote "() { return 7n; },
+export const Lens = lens({
+  "quote "(): uint256 { return 7n; },
 });`,
-      '"quote ": pure()',
+      '"quote "()',
       `"quote " ${IDENTIFIER}`,
     ],
     [
       "an entry point named with a reserved word",
       `${IMPORTS}
-export const Lens = contract("Lens", { delete: pure().returns(uint256) }).implementation({
-  delete() { return 7n; },
+export const Lens = lens({
+  delete(): uint256 { return 7n; },
 });`,
-      "delete: pure()",
+      "delete()",
       `"delete" ${RESERVED}`,
     ],
     [
       "a lens named with a reserved word",
       `${IMPORTS}
-export const Lens = contract("mapping", { f: pure().returns(uint256) }).implementation({ f: () => 7n });`,
-      '"mapping"',
+export const mapping = lens({ f(): uint256 { return 7n; } });`,
+      "mapping = lens",
       `"mapping" ${RESERVED}`,
     ],
     [
@@ -166,17 +166,15 @@ export const Lens = contract("mapping", { f: pure().returns(uint256) }).implemen
       "an immutable named with a reserved word",
       `${IMPORTS}
 const weeks = immutable(uint256);
-export const Lens = contract("Lens", { f: view().returns(uint256) }, { immutables: { weeks } }).implementation({
-  f: () => weeks,
-});`,
+export const Lens = lens({ weeks }, { f(): uint256 { return weeks; } });`,
       "weeks = immutable",
       `"weeks" ${RESERVED}`,
     ],
     [
       "a parameter named with a reserved word",
       `${IMPORTS}
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({ f: (hours) => hours });`,
-      "hours) =>",
+export const Lens = lens({ f(hours: uint256): uint256 { return hours; } });`,
+      "hours: uint256",
       `"hours" ${RESERVED}`,
     ],
     [
@@ -221,7 +219,7 @@ describePairs("names that are names in both languages", {
     ts: lens("const uint7 = x;\n    const int264 = uint7;\n    const bytes33 = int264;\n    return bytes33 + 1n;"),
     solidity: `
       contract Lens {
-          function f(uint256 x) external pure returns (uint256) {
+          function f(uint256 x) external view returns (uint256) {
               uint256 uint7 = x;
               uint256 int264 = uint7;
               uint256 bytes33 = int264;
@@ -235,8 +233,8 @@ describePairs("names that are names in both languages", {
     ts: `${IMPORTS}
       class Note extends Struct({ msg: uint256, block: uint256, $value: uint256 }) {}
       const _twice$ = internal(pure(uint256).returns(uint256), (_x1) => _x1 * 2n);
-      export const Notes = contract("Notes", { read: pure(Note).returns(uint256) }).implementation({
-        read(note) {
+      export const Notes = lens({
+        read(note: Note): uint256 {
           const $sum = uint256(note.msg + note.block);
           return _twice$($sum) + note.$value;
         },
@@ -250,7 +248,7 @@ describePairs("names that are names in both languages", {
       }
 
       contract Notes {
-          function read(Note calldata note) external pure returns (uint256) {
+          function read(Note calldata note) external view returns (uint256) {
               uint256 $sum = uint256(note.msg + note.block);
               return _twice$($sum) + note.$value;
           }
@@ -298,8 +296,8 @@ describe("a printed name reaches the declaration the TypeScript names", () => {
       {
         "lens.ts": `${IMPORTS}
 import { r as total } from "./values.js";
-export const Lens = contract("Lens", { run: view(uint256).returns(uint256) }, { immutables: { total } }).implementation({
-  run(r) { return total + r; },
+export const Lens = lens({ total }, {
+  run(r: uint256): uint256 { return total + r; },
 });`,
         "values.ts": `import { immutable, uint256 } from "${PACKAGE}";\nexport const r = immutable(uint256);\n`,
       },
@@ -311,8 +309,8 @@ export const Lens = contract("Lens", { run: view(uint256).returns(uint256) }, { 
       {
         "lens.ts": `${IMPORTS}
 import { r as total } from "./values.js";
-export const Lens = contract("Lens", { run: view(uint256).returns(uint256) }, { immutables: { total } }).implementation({
-  run(x) {
+export const Lens = lens({ total }, {
+  run(x: uint256): uint256 {
     const r = x;
     return total + r;
   },
@@ -323,30 +321,34 @@ export const Lens = contract("Lens", { run: view(uint256).returns(uint256) }, { 
       'this is "r" in Solidity, the name it is declared with, and a parameter or local named "r" hides it here',
     ],
     [
-      "a helper with the name of an entry point, which is given no second name",
+      "a helper with the name of the entry point, which is given no second name",
       `${IMPORTS}
 const read = internal(pure().returns(uint256), () => 4n);
-export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).implementation({
-  read(read_2) { return read() + read_2; },
+export const Lens = lens({
+  read(read_2: uint256): uint256 { return read() + read_2; },
 });`,
       "internal(pure().returns(uint256), () => 4n)",
-      `"read" is also the name of an entry point. ${ONE_NAME}`,
+      `"read" is also the name of the entry point. ${ONE_NAME}`,
     ],
     [
       "a struct with the name of the contract",
-      `${IMPORTS}
-class Naming extends Struct({ a: uint256 }) {}
-export const Lens = contract("Naming", { f: pure(Naming).returns(uint256) }).implementation({ f: (o) => o.a });`,
+      {
+        "lens.ts": `${IMPORTS}
+import { Naming as Shape } from "./shape.js";
+export const Naming = lens({ f(o: Shape): uint256 { return o.a; } });`,
+        "shape.ts": `import { Struct, uint256 } from "${PACKAGE}";\nexport class Naming extends Struct({ a: uint256 }) {}\n`,
+      },
       "class Naming",
       `"Naming" is also the name of contract Naming. ${ONE_NAME}`,
+      "shape.ts",
     ],
     [
       "an interface with the name of a struct",
-      `import { address, contract, iface, Struct, uint256, view } from "${PACKAGE}";
+      `import { address, iface, lens, Struct, uint256, view } from "${PACKAGE}";
 import { Feed as IFeed } from "./feed.js";
 class Feed extends Struct({ at: address }) {}
-export const Lens = contract("Lens", { run: view(Feed).returns(uint256) }).implementation({
-  run(feed) { return IFeed(feed.at).price(); },
+export const Lens = lens({
+  run(feed: Feed): uint256 { return IFeed(feed.at).price(); },
 });`,
       "class Feed",
       `"Feed" is also the name of an interface. ${ONE_NAME}`,
@@ -362,8 +364,8 @@ class Pair extends Struct({ a: uint256, b: uint256 }) {}
 const Pairs = library("Pairs", { Pair: pure(uint256).returns(Pair) }).implementation({
   Pair: (a) => new Pair({ a, b: a + 1n }),
 });
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) { return Pairs.Pair(x).a; },
+export const Lens = lens({
+  f(x: uint256): uint256 { return Pairs.Pair(x).a; },
 });`,
       "(a) => new Pair",
       `"Pair" is also the name of a struct. ${ONE_NAME}`,
@@ -373,29 +375,29 @@ export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).impl
       `${IMPORTS}
 const Halves = library("Halves", { half: pure(uint256).returns(uint256) }).implementation({ half: (a) => a / 2n });
 const half = internal(pure(uint256).returns(uint256), (a) => Halves.half(a));
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) { return half(x); },
+export const Lens = lens({
+  f(x: uint256): uint256 { return half(x); },
 });`,
       "internal(pure(uint256).returns(uint256), (a) => Halves",
       `"half" is also the name of a function of library Halves. ${ONE_NAME}`,
     ],
     [
       "a parameter named block, where block is imported under another name",
-      `import { contract, Struct, uint256, view, block as chain } from "${PACKAGE}";
+      `import { lens, Struct, uint256, block as chain } from "${PACKAGE}";
 class Counter extends Struct({ number: uint256 }) {}
-export const Lens = contract("Lens", { run: view(Counter).returns(uint256) }).implementation({
-  run(block) { return chain.number; },
+export const Lens = lens({
+  run(block: Counter): uint256 { return chain.number; },
 });`,
-      "block) {",
+      "block: Counter",
       BUILTIN("block"),
     ],
     ["a local named after a built-in", lens("const msg = x;\n    return msg;"), "msg = x", BUILTIN("msg")],
     [
       "a helper named gasleft",
-      `import { contract, gasleft as gasRemaining, internal, pure, uint256, view } from "${PACKAGE}";
+      `import { gasleft as gasRemaining, internal, lens, pure, uint256 } from "${PACKAGE}";
 const gasleft = internal(pure().returns(uint256), () => 7n);
-export const Lens = contract("Lens", { read: view().returns(uint256) }).implementation({
-  read() { return gasRemaining() > 100n ? gasleft() : 0n; },
+export const Lens = lens({
+  read(): uint256 { return gasRemaining() > 100n ? gasleft() : 0n; },
 });`,
       "gasleft = internal",
       BUILTIN("gasleft"),
@@ -403,10 +405,10 @@ export const Lens = contract("Lens", { read: view().returns(uint256) }).implemen
     [
       "a helper of another module named keccak256",
       {
-        "lens.ts": `import { bytes, bytes32, contract, keccak256 as digest, pure } from "${PACKAGE}";
+        "lens.ts": `import { bytes, bytes32, keccak256 as digest, lens } from "${PACKAGE}";
 import { keccak256 as fakeHash } from "./helper.js";
-export const Lens = contract("Lens", { run: pure(bytes).returns(bytes32, bytes32) }).implementation({
-  run(data) { return [digest(data), fakeHash(data)]; },
+export const Lens = lens({
+  run(data: bytes): [bytes32, bytes32] { return [digest(data), fakeHash(data)]; },
 });`,
         "helper.ts": `import { bytes, bytes32, internal, pure } from "${PACKAGE}";
 export const keccak256 = internal(pure(bytes).returns(bytes32), (_data) => bytes32(0n));
@@ -419,8 +421,8 @@ export const keccak256 = internal(pure(bytes).returns(bytes32), (_data) => bytes
     [
       "an entry point named after a built-in",
       `${IMPORTS}
-export const Lens = contract("Lens", { tx: pure().returns(uint256) }).implementation({ tx: () => 7n });`,
-      "tx: pure()",
+export const Lens = lens({ tx(): uint256 { return 7n; } });`,
+      "tx()",
       BUILTIN("tx"),
     ],
     [
@@ -464,10 +466,10 @@ export const Lens = contract("Lens", { tx: pure().returns(uint256) }).implementa
 describePairs("built-ins and declarations under other names", {
   "block imported under another name, beside a struct with a field named number": {
     ts: `
-      import { contract, Struct, uint256, view, block as chain } from "${PACKAGE}";
+      import { lens, Struct, uint256, block as chain } from "${PACKAGE}";
       class Counter extends Struct({ number: uint256 }) {}
-      export const Blocks = contract("Blocks", { run: view(Counter).returns(uint256, uint256) }).implementation({
-        run(counter) { return [chain.number, counter.number]; },
+      export const Blocks = lens({
+        run(counter: Counter): [uint256, uint256] { return [chain.number, counter.number]; },
       });
     `,
     solidity: `
@@ -485,10 +487,10 @@ describePairs("built-ins and declarations under other names", {
   },
   "gasleft imported under another name, beside a helper": {
     ts: `
-      import { contract, gasleft as gasRemaining, internal, pure, uint256, view } from "${PACKAGE}";
+      import { gasleft as gasRemaining, internal, lens, pure, uint256 } from "${PACKAGE}";
       const localGas = internal(pure().returns(uint256), () => 7n);
-      export const Gas = contract("Gas", { read: view().returns(uint256) }).implementation({
-        read() { return gasRemaining() > 100n ? localGas() : 0n; },
+      export const Gas = lens({
+        read(): uint256 { return gasRemaining() > 100n ? localGas() : 0n; },
       });
     `,
     solidity: `
@@ -507,10 +509,10 @@ describePairs("built-ins and declarations under other names", {
   "keccak256 imported under another name, beside a helper imported under another name": {
     ts: {
       "lens.ts": `
-        import { bytes, bytes32, contract, keccak256 as digest, pure } from "${PACKAGE}";
+        import { bytes, bytes32, keccak256 as digest, lens } from "${PACKAGE}";
         import { syntheticHash as fakeHash } from "./helper.js";
-        export const Hashes = contract("Hashes", { run: pure(bytes).returns(bytes32, bytes32) }).implementation({
-          run(data) { return [digest(data), fakeHash(data)]; },
+        export const Hashes = lens({
+          run(data: bytes): [bytes32, bytes32] { return [digest(data), fakeHash(data)]; },
         });
       `,
       "helper.ts": `
@@ -520,7 +522,7 @@ describePairs("built-ins and declarations under other names", {
     },
     solidity: `
       contract Hashes {
-          function run(bytes calldata data) external pure returns (bytes32, bytes32) {
+          function run(bytes calldata data) external view returns (bytes32, bytes32) {
               return (keccak256(data), syntheticHash(data));
           }
 
@@ -539,8 +541,8 @@ describe("an immutable imported under another name", () => {
     ts: {
       "lens.ts": `${IMPORTS}
         import { r as total } from "./values.js";
-        export const Totals = contract("Totals", { run: view(uint256).returns(uint256, uint256) }, { immutables: { total } }).implementation({
-          run(x) { return [total, x]; },
+        export const Totals = lens({ total }, {
+          run(x: uint256): [uint256, uint256] { return [total, x]; },
         });
       `,
       "values.ts": `import { immutable, uint256 } from "${PACKAGE}";\nexport const r = immutable(uint256);\n`,
@@ -581,21 +583,18 @@ describe("the value a try returns, beside an assigned target that names an immut
     ts: {
       "lens.ts": `${IMPORTS}
         import { r as index } from "./slot.js";
-        export const Slots = contract(
-          "Slots",
-          { one: pure().returns(uint256), read: view().returns(uint256) },
-          { immutables: { index } },
-        ).implementation({
-          one() { return 1n; },
-          read() {
+        const one = lens({ one(): uint256 { return 1n; } });
+        export const Slots = lens({ index }, {
+          read(): uint256 {
             const slots = array(uint256, 2n);
-            try { slots[Number(index)] = this.one(); } catch {}
+            try { slots[Number(index)] = one(); } catch {}
             return slots[0];
           },
         });
       `,
       "slot.ts": `import { immutable, uint256 } from "${PACKAGE}";\nexport const r = immutable(uint256);\n`,
     },
+    lens: "Slots",
     solidity: `
       contract Slots {
           uint256 immutable r;
@@ -604,16 +603,16 @@ describe("the value a try returns, beside an assigned target that names an immut
               r = r_;
           }
 
-          function one() external pure returns (uint256) {
-              return 1;
-          }
-
           function read() external view returns (uint256) {
               uint256[] memory slots = new uint256[](2);
               try this.one() returns (uint256 r_) {
                   slots[r] = r_;
               } catch {}
               return slots[0];
+          }
+
+          function one() public view returns (uint256) {
+              return 1;
           }
       }
     `,
