@@ -575,7 +575,7 @@ describe("a use of lens that is not a call in place is refused where it is writt
 
 describe("a signature that cannot be read from the method is refused where it is written", () => {
   const ANNOTATED =
-    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, a struct class, or array<T> for an array of T, and several return values with a tuple of them, such as [uint256, bool]";
+    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, a struct class, or array<T> for an array of T, several return values with a tuple of them, such as [uint256, bool], and none with void";
   const AS_WRITTEN =
     "The entry point's signature is read from the method as it is written, before a compiler erases its types.";
   const NO_TYPE = `this annotation names no type a lens method can declare. ${ANNOTATED}`;
@@ -613,7 +613,7 @@ describe("a signature that cannot be read from the method is refused where it is
     ],
     ["a bigint parameter", member("f(x: bigint): uint256 { return x; },"), "bigint", NO_WIDTH("bigint")],
     ["a number returned", member("f(x: uint8): number { return Number(x); },"), "number", NO_WIDTH("number")],
-    ["nothing returned", member("f(x: uint8): void {},"), "void", NO_TYPE],
+    ["a void parameter", member("f(x: void): uint8 { return uint8(1n); },"), "void", NO_TYPE],
     [
       "an array type",
       member("f(xs: uint8[]): uint8 { return xs[0]!; },"),

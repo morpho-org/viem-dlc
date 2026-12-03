@@ -3,7 +3,7 @@
  * return values, and a try around a call of another lens.
  *
  * - `array<T>` annotates an array of T, the type `array(T, n)` makes. A JavaScript array type is refused.
- * - A tuple return type, `[T, U]`, is several return values, and `return [a, b]` returns them.
+ * - A tuple return type, `[T, U]`, is several return values, and `return [a, b]` returns them; `void` is none.
  * - `try { … }` around a call of another lens is an external self-call, `try this.f(…)`, and the method
  *   of that lens is a public function of the caller.
  */
@@ -30,6 +30,13 @@ const POSITIVE = `export const positive = lens({
   positive(x: uint256): uint256 {
     require(x > 0n, "zero");
     return x;
+  },
+});
+`;
+
+const VALIDATE = `export const validate = lens({
+  validate(x: uint256): void {
+    require(x > 0n, "zero");
   },
 });
 `;
@@ -162,6 +169,56 @@ export const Checked = lens({
       { functionName: "checked", args: [4n] },
       { functionName: "checked", args: [0n] },
       { functionName: "positive", args: [0n], reverts: true },
+    ],
+  },
+  "a lens that returns nothing, and another that calls it in a try and outside one": {
+    ts: `${HEAD}${VALIDATE}
+export const Valid = lens({
+  valid(x: uint256): bool {
+    try {
+      validate(x);
+    } catch {
+      return false;
+    }
+    validate(x + 1n);
+    return true;
+  },
+});
+`,
+    lens: "Valid",
+    solidity: `
+      contract Valid {
+          function valid(uint256 x) external view returns (bool) {
+              try this.validate(x) {} catch {
+                  return false;
+              }
+              validate(x + 1);
+              return true;
+          }
+
+          function validate(uint256 x) public view {
+              require(x > 0, "zero");
+          }
+      }
+    `,
+    calls: [
+      { functionName: "valid", args: [3n] },
+      { functionName: "valid", args: [0n] },
+      { functionName: "validate", args: [0n], reverts: true },
+    ],
+  },
+  "a lens that returns nothing, read on its own": {
+    ts: `${HEAD}${VALIDATE}`,
+    solidity: `
+      contract validateLens {
+          function validate(uint256 x) external view {
+              require(x > 0, "zero");
+          }
+      }
+    `,
+    calls: [
+      { functionName: "validate", args: [1n] },
+      { functionName: "validate", args: [0n], reverts: true },
     ],
   },
 });

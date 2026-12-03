@@ -513,8 +513,9 @@ export type Declared<B> = [B] extends [never]
                 : readonly [Declared<E>]
               : never;
 type DeclaredArgs<A extends readonly unknown[]> = { readonly [I in keyof A]: Declared<A[I]> };
-/** The return values a method declares: each of a tuple, or the one value. */
-type DeclaredReturn<R> = R extends readonly unknown[] ? DeclaredArgs<R> : [Declared<R>];
+/** The return values a method declares: none for void, each of a tuple, or the one value. */
+// biome-ignore lint/suspicious/noConfusingVoidType: the return type of a method that returns nothing
+type DeclaredReturn<R> = [R] extends [void] ? [] : R extends readonly unknown[] ? DeclaredArgs<R> : [Declared<R>];
 /** The signature of a method as it is written: its parameters' types and its return types. It is `view`. */
 export type MethodSig<M> = M extends (...args: infer A) => infer R
   ? DeclaredArgs<A> extends infer I extends readonly SolType[]
@@ -526,19 +527,22 @@ export type MethodSig<M> = M extends (...args: infer A) => infer R
 export type MethodSigs<M> = { readonly [K in keyof M & string]: MethodSig<M[K]> };
 /**
  * What `lens({ … })` takes: a method whose parameters and return value each name a Solidity type, and
- * whose several return values, if it has them, are a tuple of such types.
+ * whose several return values, if it has them, are a tuple of such types. A method that returns nothing is void.
  */
 export type LensMethods<M> = {
   readonly [K in keyof M]: M[K] extends (...args: infer A) => infer R
     ? (
         ...args: { [I in keyof A]: [Declared<A[I]>] extends [never] ? "a parameter names a Solidity type" : A[I] }
-      ) => R extends readonly unknown[]
-        ? R extends readonly [unknown, unknown, ...unknown[]]
-          ? { [I in keyof R]: [Declared<R[I]>] extends [never] ? "a return value names a Solidity type" : R[I] }
-          : "several return values are a tuple of two or more"
-        : [Declared<R>] extends [never]
-          ? "the return type names a Solidity type"
-          : R
+      ) => // biome-ignore lint/suspicious/noConfusingVoidType: the return type of a method that returns nothing
+      [R] extends [void]
+        ? R
+        : R extends readonly unknown[]
+          ? R extends readonly [unknown, unknown, ...unknown[]]
+            ? { [I in keyof R]: [Declared<R[I]>] extends [never] ? "a return value names a Solidity type" : R[I] }
+            : "several return values are a tuple of two or more"
+          : [Declared<R>] extends [never]
+            ? "the return type names a Solidity type"
+            : R
     : never;
 };
 

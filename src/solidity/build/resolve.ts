@@ -164,7 +164,7 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
 
   // ---- the signature a method is written with ------------------------------------------------------------
   const ANNOTATED =
-    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, a struct class, or array<T> for an array of T, and several return values with a tuple of them, such as [uint256, bool]";
+    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, a struct class, or array<T> for an array of T, several return values with a tuple of them, such as [uint256, bool], and none with void";
 
   /**
    * The type an annotation names. It is read as a name and never as a TypeScript type: no alias is
@@ -245,7 +245,9 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
         returned as AnyNode,
         "several return values are annotated as a tuple of two or more, such as [uint256, bool]; one value is annotated without the brackets",
       );
-    const outputs = (tuple ?? [returned as AnyNode]).map((type) => annotatedType(m, type, dependencies));
+    const outputs = is(returned, "TSVoidKeyword")
+      ? []
+      : (tuple ?? [returned as AnyNode]).map((type) => annotatedType(m, type, dependencies));
     walk(fn, (node) => {
       if (is(node, "ThisExpression"))
         error(

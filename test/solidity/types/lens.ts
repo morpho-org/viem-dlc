@@ -357,3 +357,14 @@ lens({
     return pair[0];
   },
 });
+
+// ---- a method that returns nothing ----------------------------------------------------------------------------
+export const validated = lens({
+  validate(x: uint256): void {
+    require(x > 0n, "zero");
+  },
+});
+type Validated = typeof validated.abi;
+expectTrue<Equal<ContractFunctionName<Validated, "view">, "validate">>();
+expectTrue<Equal<ContractFunctionArgs<Validated, "view", "validate">, readonly [bigint]>>();
+expectTrue<Equal<ContractFunctionReturnType<Validated, "view", "validate">, void>>();

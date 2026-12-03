@@ -766,7 +766,7 @@ The method is the lens's entry point, and what is written is what is compiled:
   return value is annotated with a type of the package (`uint8` to `uint256`, `int8` to `int256`,
   `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`), with a `Struct` class, or
   with `array<T>` for an array of any of these. Several return values are a tuple of them, such as
-  `[uint256, bool]`. The annotation is read as a name, by the import that brings it: `bigint`,
+  `[uint256, bool]`, and a method that returns nothing is annotated `void`. The annotation is read as a name, by the import that brings it: `bigint`,
   `number`, a type alias and a JavaScript array type such as `uint8[]` are refused where they are
   written.
 - The method is `view`.
