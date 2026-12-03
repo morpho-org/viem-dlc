@@ -103,6 +103,14 @@ describe("no-js-call-in-lens, in oxlint", () => {
     expect(of("plain-direct.ts")).toEqual([plain("plain-direct.ts", "mulWadPlain", "mulWadPlain(shares, price)")]);
   });
 
+  it("in the method of a lens written with lens({ … }), a plain function is reported at the call", () => {
+    expect(of("lens-plain.ts")).toEqual([plain("lens-plain.ts", "mulWadPlain", "mulWadPlain(shares, price)")]);
+  });
+
+  it("in the method of a lens written with lens({ … }), an aliased internal(…) helper is not reported", () => {
+    expect(of("lens-helper-alias.ts")).toEqual([]);
+  });
+
   it("the same function through export { … } from is reported, under the name the lens calls it by", () => {
     expect(of("plain-reexport-named.ts")).toEqual([plain("plain-reexport-named.ts", "scale", "scale(shares, price)")]);
   });
@@ -148,6 +156,7 @@ describe("no-js-call-in-lens, in oxlint", () => {
 
   it("nothing else is reported: the helper modules hold no lens", () => {
     expect([...reported.keys()].sort()).toEqual([
+      "lens-plain.ts",
       "plain-direct.ts",
       "plain-local.ts",
       "plain-reexport-named.ts",
@@ -167,7 +176,7 @@ describe("no-js-call-in-lens, in oxlint", () => {
     expect(run.stderr.trim().split("\n").sort()).toEqual(
       [
         // A function of another module is refused where it is declared, once for each lens that calls it.
-        ...["plain-direct.ts", "plain-reexport-named.ts", "plain-reexport-star.ts"].map(
+        ...["lens-plain.ts", "plain-direct.ts", "plain-reexport-named.ts", "plain-reexport-star.ts"].map(
           () => `${FIXTURES}/math.ts:${declared.line}:${declared.column} - error: ${refusal}`,
         ),
         `${FIXTURES}/plain-local.ts:${at("plain-local.ts", "function double").line}:1 - error: "double" is a plain function; wrap it in internal(…) to call it from a lens`,
@@ -177,7 +186,8 @@ describe("no-js-call-in-lens, in oxlint", () => {
     expect(run.stdout).toMatch(/^ok {2}ShareLens {2}test\/solidity\/oxlint\/helper-alias\.ts {2}\d+ bytes$/m);
     expect(run.stdout).toMatch(/^ok {2}ShareLens {2}test\/solidity\/oxlint\/plain-outside\.ts {2}\d+ bytes$/m);
     expect(run.stdout).toMatch(/^ok {2}VaultLens {2}test\/solidity\/oxlint\/allowed\.ts {2}\d+ bytes$/m);
-    expect(run.stdout).toMatch(/3 lenses compiled, 5 files failed/);
+    expect(run.stdout).toMatch(/^ok {2}assetsOf {2}test\/solidity\/oxlint\/lens-helper-alias\.ts {2}\d+ bytes$/m);
+    expect(run.stdout).toMatch(/4 lenses compiled, 6 files failed/);
     expect(run.status).toBe(1);
   }, 120_000);
 });
