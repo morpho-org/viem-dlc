@@ -2,10 +2,10 @@
  * The vertical slice: a lens written inline in this ordinary test file goes find -> resolve -> print ->
  * compile -> rewrite through the Vite plugin (see vitest.config.ts), and is then executed.
  *
- * By the time this module runs, `contract(…).implementation(…)` below has been replaced by its
- * compiled lens, and the helper, the constant and the imports only the body used are gone.
+ * By the time this module runs, `lens({ … })` below has been replaced by its compiled lens, and the
+ * helper, the constant and the imports only the body used are gone.
  */
-import { contract, internal, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
+import { internal, lens, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type Evm, requireAnvil, startAnvil } from "./helpers/anvil.js";
@@ -16,10 +16,8 @@ class Quote extends Struct({ gross: uint256, fee: uint256, net: uint256 }) {}
 
 const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => (x * y) / d);
 
-const QuoteLens = contract("QuoteLens", {
-  quote: pure(uint256, uint256, uint256).returns(Quote),
-}).implementation({
-  quote(assets, price, feeRate) {
+const QuoteLens = lens({
+  quote(assets: uint256, price: uint256, feeRate: uint256): Quote {
     const o = new Quote();
     o.gross = mulDivDown(assets, price, WAD);
     o.fee = mulDivDown(o.gross, feeRate, WAD);
@@ -36,7 +34,7 @@ describe("an inline lens, through the Vite plugin", () => {
       {
         type: "function",
         name: "quote",
-        stateMutability: "pure",
+        stateMutability: "view",
         inputs: [
           { name: "assets", type: "uint256", internalType: "uint256" },
           { name: "price", type: "uint256", internalType: "uint256" },

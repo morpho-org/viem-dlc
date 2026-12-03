@@ -2,10 +2,12 @@
  * Captures, composition and each(): a lens that lists its immutables, calls another lens, and reads
  * itself for many elements in one call.
  *
- * - lens({ vault }, { … }) lists the immutables the method uses. They are the constructor arguments
- *   contract(…)'s immutables are, printed the same way.
+ * - lens({ vault }, { … }) lists the immutables the method uses. They are the constructor arguments of
+ *   the contract, in the order written.
  * - A lens called in the body of another is an internal function of the caller: no second contract, no
  *   second call, and the caller's ABI is its own method alone.
+ * - A lens called inside a try is an external call of the caller to itself, `try this.f(…)`: the called
+ *   method is a public function of the caller, and is in its ABI.
  * - each(client, args, options) reads the method once for each element, through the lens reader.
  */
 import path from "node:path";
@@ -39,7 +41,15 @@ import { type DeploylessConfig, deployless } from "../../src/transports/deployle
 
 import { requireAnvil } from "./helpers/anvil.js";
 import { useEvm } from "./helpers/core.js";
-import { buildSnippet, compileSolidity, expectRejection, positionIn, type Snippet } from "./helpers/harness.js";
+import {
+  buildSnippet,
+  compilePair,
+  compileSolidity,
+  expectRejection,
+  expectSameAst,
+  positionIn,
+  type Snippet,
+} from "./helpers/harness.js";
 
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
 const FILE = path.join(import.meta.dirname, "__fixtures__", "lens.ts");
@@ -83,7 +93,7 @@ const positionInline = lens(
 );
 
 // ---- the same module as text, for what the build prints -------------------------------------------------------
-const HEAD = `import { address, contract, iface, immutable, internal, lens, pure, Struct, uint256, view } from "${PACKAGE}";
+const HEAD = `import { address, iface, immutable, internal, lens, pure, Struct, uint256, view } from "${PACKAGE}";
 
 export const IERC4626 = iface({ balanceOf: view(address).returns(uint256), convertToAssets: view(uint256).returns(uint256) });
 const vault = immutable(IERC4626);
@@ -101,6 +111,49 @@ const POSITION = `export const positionOf = lens({ vault }, {
 });
 `;
 const PORTFOLIO = `${HEAD}${SHARES}${POSITION}`;
+/** A lens that reads sharesOf inside a try, and reads zero where it reverts. */
+const SHARES_OR_ZERO = `${HEAD}${SHARES}export const sharesOrZero = lens({ vault }, {
+  sharesOrZeroOf(owner: address): uint256 {
+    let shares = 0n;
+    try {
+      shares = sharesOf(owner);
+    } catch {
+      shares = 0n;
+    }
+    return shares;
+  },
+});
+`;
+const IERC4626_SOLIDITY = `
+interface IERC4626 {
+    function balanceOf(address) external view returns (uint256);
+    function convertToAssets(uint256) external view returns (uint256);
+}
+`;
+/** The Solidity a person writes for sharesOrZero. */
+const SHARES_OR_ZERO_SOLIDITY = `${IERC4626_SOLIDITY}
+contract sharesOrZero {
+    IERC4626 immutable vault;
+
+    constructor(IERC4626 vault_) {
+        vault = vault_;
+    }
+
+    function sharesOrZeroOf(address owner) external view returns (uint256) {
+        uint256 shares = 0;
+        try this.sharesOf(owner) returns (uint256 r) {
+            shares = r;
+        } catch {
+            shares = 0;
+        }
+        return shares;
+    }
+
+    function sharesOf(address owner) public view returns (uint256) {
+        return vault.balanceOf(owner);
+    }
+}
+`;
 
 const functionsOf = (abi: readonly unknown[]) =>
   (abi as readonly AbiFunction[]).filter((entry) => entry.type === "function");
@@ -144,23 +197,31 @@ const positionAt = (index: number, rate: bigint) => ({
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 
 describe("a lens with captures", () => {
-  it("prints the Solidity that contract(…) prints with the same immutables", async () => {
-    const written = await lensNamed(
-      `${HEAD}export const shares = lens({ vault }, {
+  it("prints the Solidity written by hand with the same immutables", async () => {
+    const ts = `${HEAD}export const shares = lens({ vault }, {
   sharesOf(owner: address): uint256 { return vault.balanceOf(owner); },
-});`,
-      "shares",
-    );
-    const declared = await lensNamed(
-      `${HEAD}export const shares = contract("shares", { sharesOf: view(address).returns(uint256) }, { immutables: { vault } }).implementation({
-  sharesOf(owner) { return vault.balanceOf(owner); },
-});`,
-      "shares",
-    );
-    expect(written.printed.solidity).toBe(declared.printed.solidity);
+});`;
+    const written = await lensNamed(ts, "shares");
+    const pair = await compilePair({
+      ts,
+      solidity: `${IERC4626_SOLIDITY}
+contract shares {
+    IERC4626 immutable vault;
+
+    constructor(IERC4626 vault_) {
+        vault = vault_;
+    }
+
+    function sharesOf(address owner) external view returns (uint256) {
+        return vault.balanceOf(owner);
+    }
+}
+`,
+    });
+    expectSameAst(pair);
     expect(written.printed.solidity).toContain("IERC4626 immutable vault;");
     expect(written.printed.solidity).toContain("constructor(IERC4626 vault_)");
-    expect(written.artifact).toEqual(declared.artifact);
+    expect(written.artifact.abi).toEqual(pair.handwritten.abi);
     expect(written.resolved.immutables.map((captured) => captured.key)).toEqual(["vault"]);
   });
 
@@ -213,7 +274,7 @@ describe("a lens that calls another lens", () => {
     expect(printed.solidity).toContain("function sharesOf(address owner) internal view returns (uint256)");
     expect(printed.solidity).toContain("uint256 shares = sharesOf(owner);");
     expect(printed.solidity.match(/\bcontract \w+/g)).toEqual(["contract positionOfLens"]);
-    expect(resolved.entries.map((entry) => entry.name)).toEqual(["positionOf"]);
+    expect(resolved.entry.name).toBe("positionOf");
     // One immutable and one constructor argument, for the vault both methods read.
     expect(resolved.immutables.map((captured) => captured.key)).toEqual(["vault"]);
     expect(printed.solidity.match(/immutable vault;/g)).toHaveLength(1);
@@ -257,6 +318,16 @@ export const quoteOf = lens({ vault }, {
     expect(functionsOf(built.artifact.abi).map((fn) => fn.name)).toEqual(["totalOf"]);
     expect(built.resolved.immutables.map((captured) => captured.key)).toEqual(["source"]);
     expect(built.resolved.files.some((file) => file.endsWith("quote.ts"))).toBe(true);
+  });
+
+  it("calls a lens inside a try as an external call of itself, so the called method is public", async () => {
+    const pair = await compilePair({ ts: SHARES_OR_ZERO, lens: "sharesOrZero", solidity: SHARES_OR_ZERO_SOLIDITY });
+    expectSameAst(pair);
+    expect(pair.printed).toContain("try this.sharesOf(owner) returns (uint256 r) {");
+    expect(pair.printed).toContain("function sharesOf(address owner) public view returns (uint256)");
+    const { artifact } = await lensNamed(SHARES_OR_ZERO, "sharesOrZero");
+    expect(artifact.abi).toEqual(pair.handwritten.abi);
+    expect(functionsOf(artifact.abi).map((fn) => fn.name)).toEqual(["sharesOf", "sharesOrZeroOf"]);
   });
 
   it("holds a lens two of its lenses call once", async () => {
@@ -318,6 +389,42 @@ describe.skipIf(!requireAnvil())("read on a node", () => {
     expect(own.data).toBe(encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [70n, 210n]));
     const called = await evm().call(lensAddress, `${toFunctionSelector("sharesOf(address)")}${argument}`);
     expect(called).toEqual({ status: "revert", data: "0x" });
+  });
+
+  it("a try around a call of another lens catches its revert, as the Solidity written by hand does", async () => {
+    const pair = await compilePair({ ts: SHARES_OR_ZERO, lens: "sharesOrZero", solidity: SHARES_OR_ZERO_SOLIDITY });
+    const argument = encodeAbiParameters([{ type: "address" }], [await vaultOf(3n)]).slice(2);
+    const [ported, handwritten] = [
+      await evm().deploy(`${pair.ported.bytecode}${argument}`),
+      await evm().deploy(`${pair.handwritten.bytecode}${argument}`),
+    ];
+    const call = (target: Address, selector: string, held: Address) =>
+      evm().call(
+        target,
+        `${toFunctionSelector(selector)}${encodeAbiParameters([{ type: "address" }], [held]).slice(2)}`,
+      );
+    for (const [selector, held, expected] of [
+      [
+        "sharesOrZeroOf(address)",
+        owner(7),
+        { status: "success", data: encodeAbiParameters([{ type: "uint256" }], [70n]) },
+      ],
+      // The vault reverts for the zero address, and the try reads zero instead.
+      [
+        "sharesOrZeroOf(address)",
+        zeroAddress,
+        { status: "success", data: encodeAbiParameters([{ type: "uint256" }], [0n]) },
+      ],
+      // The called method answers on its own selector, and reverts as the vault does.
+      ["sharesOf(address)", owner(7), { status: "success", data: encodeAbiParameters([{ type: "uint256" }], [70n]) }],
+    ] as const) {
+      const outcome = await call(ported, selector, held);
+      expect(outcome, `${selector} ${held}`).toEqual(await call(handwritten, selector, held));
+      expect(outcome, `${selector} ${held}`).toEqual(expected);
+    }
+    const reverted = await call(ported, "sharesOf(address)", zeroAddress);
+    expect(reverted.status).toBe("revert");
+    expect(reverted).toEqual(await call(handwritten, "sharesOf(address)", zeroAddress));
   });
 
   it("two bindings of one lens share its bytecode, differ in constructor arguments, and each reads its vault", async () => {
@@ -460,7 +567,7 @@ describe("captures that are not a list of the immutables the lens uses are refus
       "an immutable captured twice",
       `${HEAD}export const made = lens({ vault, again: vault }, ${READS});\n`,
       "vault }, {",
-      '"again" lists an immutable the contract already lists',
+      '"again" lists an immutable the lens already captures',
     ],
     [
       "a name captured twice",
@@ -526,7 +633,7 @@ describe("a call of another lens that cannot be one function of the caller is re
       "a called lens whose method is named like the caller's",
       `${HEAD}${SHARES}export const more = lens({ vault }, { sharesOf(owner: address): uint256 { return sharesOf(owner) + 1n; } });\n`,
       "(owner: address): uint256 { return vault",
-      SHARED("an entry point"),
+      SHARED("the entry point"),
     ],
     [
       "a called lens whose method is named like a helper of the caller",
@@ -570,13 +677,6 @@ export const second = lens({ g(x: uint256): uint256 { return first(x); } });\n`,
       `${HEAD}${SHARES}export const made = lens({ vault }, { f(owner: address): uint256 { return sharesOf.abi ? 1n : sharesOf(owner); } });\n`,
       "sharesOf.abi",
       '"sharesOf" is a helper and cannot be used as a value here',
-    ],
-    [
-      "a lens written contract(…).implementation(…) called by another",
-      `${HEAD}const old = contract("old", { f: view(uint256).returns(uint256) }).implementation({ f: (x) => x });
-export const made = lens({ g(x: uint256): uint256 { return old.f(x); } });\n`,
-      "old = contract",
-      "a lens cannot be used inside another lens",
     ],
   ]);
 });

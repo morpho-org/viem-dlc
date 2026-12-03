@@ -27,9 +27,9 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
 
   it("reports what solc refuses at its line and column", async () => {
     const code = module(
-      'import { contract, pure, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";',
-      'export const Lens = contract("Lens", { read: pure(uint256).returns(uint128) }).implementation({',
-      "  read(input) {",
+      'import { lens, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";',
+      "export const Lens = lens({",
+      "  read(input: uint256): uint128 {",
       "    return input;",
       "  },",
       "});",
@@ -44,10 +44,10 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
 
   it("reports what the transform refuses at its line and column", async () => {
     const code = module(
-      'import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";',
+      'import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";',
       "",
-      'export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).implementation({',
-      "  read(input) {",
+      "export const Lens = lens({",
+      "  read(input: uint256): uint256 {",
       "    const doubled = uint256(input * 2n);",
       "    return doubled ?? input;",
       "  },",
@@ -58,9 +58,9 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
 
   it("reports a module that does not parse at its line and column", async () => {
     const code = module(
-      'import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";',
-      'export const Lens = contract("Lens", { read: pure(uint256).returns(uint256) }).implementation({',
-      "  read(input) {",
+      'import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";',
+      "export const Lens = lens({",
+      "  read(input: uint256): uint256 {",
       "    return input +;",
       "  },",
       "});",
@@ -71,8 +71,8 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
   it("is rewritten with every line on the line it had", async () => {
     const code = module(
       "import {",
-      "  contract,",
       "  internal,",
+      "  lens,",
       "  pure,",
       "  uint256,",
       '} from "@morpho-org/viem-dlc/solidity";',
@@ -83,10 +83,10 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
       "  (x) => x * 2n,",
       ");",
       'export const BETWEEN = "between";',
-      'export const Lens = contract("Lens", {',
-      "  read: pure(uint256).returns(uint256),",
-      "}).implementation({",
-      "  read(input) {",
+      "export const Lens = lens({",
+      "  read(",
+      "    input: uint256,",
+      "  ): uint256 {",
       "    return double(input);",
       "  },",
       "});",
@@ -115,12 +115,12 @@ describe.each(TERMINATORS)("a module whose lines end in %s", (_, terminator) => 
 describe("a module that mixes line terminators", () => {
   it("counts each terminator once, and a carriage return with its line feed as one", async () => {
     const code = [
-      'import { contract, pure, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";\r\n',
+      'import { lens, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";\r\n',
       "// a comment line\r",
       "// another\u2028",
       "// another\u2029",
-      'export const Lens = contract("Lens", { read: pure(uint256).returns(uint128) }).implementation({\n',
-      "  read(input) {\r\n",
+      "export const Lens = lens({\n",
+      "  read(input: uint256): uint128 {\r\n",
       "    return input;\r\n",
       "  },\r\n",
       "});\r\n",

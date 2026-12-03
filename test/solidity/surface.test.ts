@@ -33,5 +33,8 @@ describe("the type fixture", () => {
     for (const declaration of ["struct Board", "interface IPriceFeed", "library FixedPoint", "contract PriceBoard"])
       expect(lens?.printed.solidity).toContain(declaration);
     expect(lens?.printed.solidity).toContain('assembly ("memory-safe")');
+    expect(lens?.printed.solidity).toContain("try this.holdingOf(");
+    expect(lens?.printed.solidity).toContain("function holdingOf(");
+    expect(lens?.printed.solidity).toMatch(/function priceOf\([^)]*\) internal view/);
   });
 });

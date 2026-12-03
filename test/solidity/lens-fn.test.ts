@@ -2,9 +2,8 @@
  * A lens written as one method: const name = lens({ method(x: uint128): uint256 { … } }).
  *
  * The const names the contract, and the method's name, parameters and return type are the entry point's,
- * read from the method as it is written. It is lowered into the resolved lens the
- * contract(…).implementation(…) form gives, so everything here is proven against that form: the same
- * ABI, the same bytes returned and the same bytes reverted with.
+ * read from the method as it is written. What it prints is proven against Solidity written by hand: the
+ * same AST, the same ABI, the same bytes returned and the same bytes reverted with.
  */
 import path from "node:path";
 
@@ -16,7 +15,14 @@ import { build, type LensDiagnostic, transformSync } from "../../src/solidity/bu
 
 import { type Evm, requireAnvil, startAnvil } from "./helpers/anvil.js";
 import { emitJavaScript } from "./helpers/emit.js";
-import { buildSnippet, expectRejection, positionIn, type Snippet } from "./helpers/harness.js";
+import {
+  buildSnippet,
+  compilePair,
+  expectRejection,
+  expectSameAst,
+  positionIn,
+  type Snippet,
+} from "./helpers/harness.js";
 
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
 const FILE = path.join(import.meta.dirname, "__fixtures__", "lens.ts");
@@ -90,15 +96,7 @@ contract doubled {
     ]);
   });
 
-  it("is rewritten to the runtime value the contract(…).implementation(…) form is rewritten to", () => {
-    const OLD = `import { contract, uint128, uint256, view } from "${PACKAGE}";
-
-export const doubled = contract("doubled", { double: view(uint128).returns(uint256) }).implementation({
-  double(x) {
-    return uint256(x) * 2n;
-  },
-});
-`;
+  it("is rewritten to its compiled lens: the build's artifact, and the method's name", async () => {
     const compiled = (code: string) => {
       const result = transformSync(code, FILE, HOST, { cache: false });
       if (!result) throw new Error("the module holds a lens");
@@ -107,8 +105,15 @@ export const doubled = contract("doubled", { double: view(uint128).returns(uint2
       return { code: result.code, value: JSON.parse(call[1]) as Record<string, unknown> };
     };
     const written = compiled(SLICE);
-    // The one thing more is the method's name, which each() reads.
-    expect(written.value).toEqual({ ...compiled(OLD).value, method: "double" });
+    const { artifact } = await one(SLICE);
+    // Beside what the build compiled, the method's name, which each() reads.
+    expect(written.value).toEqual({
+      name: "doubled",
+      abi: artifact.abi,
+      bytecode: artifact.bytecode,
+      immutables: [],
+      method: "double",
+    });
     expect(Object.keys(written.value)).toEqual(["name", "abi", "bytecode", "immutables", "method"]);
     expect(written.value).toMatchObject({ name: "doubled", immutables: [] });
     // Nothing of the lens is left but its compiled value, and every line is on its line.
@@ -119,8 +124,8 @@ export const doubled = contract("doubled", { double: view(uint128).returns(uint2
   });
 });
 
-describe("the same lens in both forms", () => {
-  const IMPORTS = `import { address, contract, iface, internal, lens, pure, require, Struct, uint8, uint256, view } from "${PACKAGE}";`;
+describe("the same lens in TypeScript and in Solidity written by hand", () => {
+  const IMPORTS = `import { address, iface, internal, lens, pure, require, Struct, uint8, uint256, view } from "${PACKAGE}";`;
   const DECLARATIONS = `${IMPORTS}
 
 const WAD = 10n ** 18n;
@@ -130,10 +135,19 @@ class Quote extends Struct({ decimals: uint8, price: uint256, feed: address }) {
 const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => (x * y) / d);
 `;
 
+  const QUOTE = `
+struct Quote {
+    uint8 decimals;
+    uint256 price;
+    address feed;
+}
+`;
+
   interface Case {
     functionName: string;
     written: string;
-    declared: string;
+    /** The Solidity a person writes for `written`. */
+    solidity: string;
     calls: readonly { args: readonly unknown[]; reverts?: boolean }[];
   }
   const FEED = "0x52908400098527886E0F7030069857D2E4169EE7";
@@ -147,13 +161,14 @@ export const scaled = lens({
     return x * y;
   },
 });`,
-      declared: `${DECLARATIONS}
-export const scaled = contract("scaled", { scale: view(uint256, uint256).returns(uint256) }).implementation({
-  scale(x, y) {
-    require(y != 0n, "zero");
-    return x * y;
-  },
-});`,
+      solidity: `
+contract scaled {
+    function scale(uint256 x, uint256 y) external view returns (uint256) {
+        require(y != 0, "zero");
+        return x * y;
+    }
+}
+`,
       calls: [
         { args: [3n, 7n] },
         { args: [0n, 1n] },
@@ -169,12 +184,13 @@ export const stepped = lens({
     return x + 1n;
   },
 });`,
-      declared: `${DECLARATIONS}
-export const stepped = contract("stepped", { next: view(uint8).returns(uint8) }).implementation({
-  next(x) {
-    return x + 1n;
-  },
-});`,
+      solidity: `
+contract stepped {
+    function next(uint8 x) external view returns (uint8) {
+        return x + 1;
+    }
+}
+`,
       calls: [{ args: [0] }, { args: [254] }, { args: [255], reverts: true }],
     },
     "a struct returned, through a helper and a module constant": {
@@ -189,16 +205,21 @@ export const quoted = lens({
     return o;
   },
 });`,
-      declared: `${DECLARATIONS}
-export const quoted = contract("quoted", { quote: view(uint8, uint256, uint256, address).returns(Quote) }).implementation({
-  quote(decimals, assets, price, feed) {
-    const o = new Quote();
-    o.decimals = decimals + 1n;
-    o.price = mulDivDown(assets, price, WAD);
-    o.feed = feed;
-    return o;
-  },
-});`,
+      solidity: `${QUOTE}
+contract quoted {
+    function quote(uint8 decimals, uint256 assets, uint256 price, address feed) external view returns (Quote memory) {
+        Quote memory o;
+        o.decimals = decimals + 1;
+        o.price = mulDivDown(assets, price, 10 ** 18);
+        o.feed = feed;
+        return o;
+    }
+
+    function mulDivDown(uint256 x, uint256 y, uint256 d) internal pure returns (uint256) {
+        return (x * y) / d;
+    }
+}
+`,
       calls: [
         { args: [17, 3n * 10n ** 18n, 2000n * 10n ** 18n, FEED] },
         { args: [255, 1n, 1n, FEED], reverts: true },
@@ -215,37 +236,40 @@ export const balances = lens({
     return IERC20(q.feed).balanceOf(holder) + q.price;
   },
 });`,
-      declared: `${DECLARATIONS}
-const IERC20 = iface({ balanceOf: view(address).returns(uint256) });
+      solidity: `${QUOTE}
+interface IERC20 {
+    function balanceOf(address) external view returns (uint256);
+}
 
-export const balances = contract("balances", { balance: view(Quote, address).returns(uint256) }).implementation({
-  balance(q, holder) {
-    return IERC20(q.feed).balanceOf(holder) + q.price;
-  },
-});`,
+contract balances {
+    function balance(Quote calldata q, address holder) external view returns (uint256) {
+        return IERC20(q.feed).balanceOf(holder) + q.price;
+    }
+}
+`,
       // No token is deployed at the feed, so the call reverts as Solidity reverts a call to no code.
       calls: [{ args: [{ decimals: 6, price: 1n, feed: FEED }, FEED], reverts: true }],
     },
   };
 
-  for (const [name, { functionName, written, declared, calls }] of Object.entries(cases)) {
+  for (const [name, { functionName, written, solidity, calls }] of Object.entries(cases)) {
     it(`${name}: the same Solidity and the same ABI function entries`, async () => {
-      const [fromMethod, fromDeclaration] = [await one(written), await one(declared)];
-      expect(functionsOf(fromMethod.artifact.abi)).toEqual(functionsOf(fromDeclaration.artifact.abi));
+      const [fromMethod, pair] = [await one(written), await compilePair({ ts: written, solidity })];
+      expect(functionsOf(fromMethod.artifact.abi)).toEqual(functionsOf(pair.handwritten.abi));
       expect(functionsOf(fromMethod.artifact.abi).map((entry) => entry.name)).toEqual([functionName]);
-      expect(fromMethod.printed.solidity).toBe(fromDeclaration.printed.solidity);
+      expectSameAst(pair);
     });
 
     it.skipIf(!requireAnvil())(`${name}: the same bytes returned, and the same bytes reverted with`, async () => {
-      const [fromMethod, fromDeclaration] = [await one(written), await one(declared)];
-      const [method, declaration] = [
+      const [fromMethod, pair] = [await one(written), await compilePair({ ts: written, solidity })];
+      const [method, handwritten] = [
         await evm().deploy(fromMethod.artifact.bytecode),
-        await evm().deploy(fromDeclaration.artifact.bytecode),
+        await evm().deploy(pair.handwritten.bytecode),
       ];
       for (const call of calls) {
-        const data = encodeFunctionData({ abi: fromDeclaration.artifact.abi, functionName, args: call.args });
+        const data = encodeFunctionData({ abi: pair.handwritten.abi, functionName, args: call.args });
         const outcome = await evm().call(method, data);
-        expect(outcome, String(call.args)).toEqual(await evm().call(declaration, data));
+        expect(outcome, String(call.args)).toEqual(await evm().call(handwritten, data));
         expect(outcome.status, String(call.args)).toBe(call.reverts ? "revert" : "success");
       }
     });
@@ -350,12 +374,6 @@ export const call = (lens: (methods: object) => unknown) => {
         `import { lens, uint256 } from "${PACKAGE}";\nexport const same = lens({\n  id(x: uint256): uint256 ${body},\n});`,
       ),
     ).toEqual(["Unused local variable."]);
-    // The other form can say pure, so there the advice stands.
-    expect(
-      await warned(
-        `import { contract, uint256, view } from "${PACKAGE}";\nexport const same = contract("same", { id: view(uint256).returns(uint256) }).implementation({\n  id(x) ${body},\n});`,
-      ),
-    ).toEqual(["Function state mutability can be restricted to pure", "Unused local variable."]);
   });
 });
 
@@ -557,7 +575,7 @@ describe("a use of lens that is not a call in place is refused where it is writt
 
 describe("a signature that cannot be read from the method is refused where it is written", () => {
   const ANNOTATED =
-    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, or with a struct class";
+    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, a struct class, or array<T> for an array of T, and several return values with a tuple of them, such as [uint256, bool]";
   const AS_WRITTEN =
     "The entry point's signature is read from the method as it is written, before a compiler erases its types.";
   const NO_TYPE = `this annotation names no type a lens method can declare. ${ANNOTATED}`;
@@ -596,8 +614,18 @@ describe("a signature that cannot be read from the method is refused where it is
     ["a bigint parameter", member("f(x: bigint): uint256 { return x; },"), "bigint", NO_WIDTH("bigint")],
     ["a number returned", member("f(x: uint8): number { return Number(x); },"), "number", NO_WIDTH("number")],
     ["nothing returned", member("f(x: uint8): void {},"), "void", NO_TYPE],
-    ["an array type", member("f(xs: uint8[]): uint8 { return xs[0]!; },"), "uint8[]", NO_TYPE],
-    ["several values returned", member("f(x: uint8): [uint8, uint8] { return [x, x]; },"), "[uint8, uint8]", NO_TYPE],
+    [
+      "an array type",
+      member("f(xs: uint8[]): uint8 { return xs[0]!; },"),
+      "uint8[]",
+      `uint8[] is a JavaScript array, which a lens has none of: an array of T is annotated array<T>, the type array(T, n) makes. ${ANNOTATED}`,
+    ],
+    [
+      "one value returned as a tuple",
+      member("f(x: uint8): [uint8] { return [x]; },"),
+      "[uint8]",
+      "several return values are annotated as a tuple of two or more, such as [uint256, bool]; one value is annotated without the brackets",
+    ],
     ["a type with a type argument", member("f(x: Array<uint8>): uint8 { return x[0]!; },"), "Array<uint8>", NO_TYPE],
     ["a union", member("f(x: uint8 | uint256): uint256 { return x; },"), "uint8 | uint256", NO_TYPE],
     [
@@ -653,7 +681,7 @@ describe("a signature that cannot be read from the method is refused where it is
       "this",
       member("f(x: uint8): uint8 { return this.f(x); },"),
       "this.f",
-      "the method of a lens cannot use this: a lens has one entry point, and nothing else to reach through it",
+      "the method of a lens cannot use this: a lens calls another by its name, and a try around that call makes it external",
     ],
   ]);
 

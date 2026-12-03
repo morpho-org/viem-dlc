@@ -2,7 +2,7 @@
  * The runtime entry as production sees it: stubs that do nothing, and the compiled-lens wrapper.
  *
  * This file names the package only through its source path, so the build integration leaves it alone:
- * the `contract(…)` below runs uncompiled, as it would in a tool with no integration.
+ * the `lens(…)` calls below run uncompiled, as they would in a tool with no integration.
  */
 import { getContractAddress, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
@@ -10,8 +10,7 @@ import { describe, expect, it } from "vitest";
 import * as solidity from "../../src/solidity/index.js";
 import * as yul from "../../src/solidity/yul.js";
 
-const { address, compiledLens, contract, iface, immutable, internal, lens, library, pure, Struct, uint256, view } =
-  solidity;
+const { address, compiledLens, iface, immutable, internal, lens, library, pure, Struct, uint256, view } = solidity;
 
 describe("declarations", () => {
   it("are inert: declaring a lens module's parts runs nothing and throws nothing", () => {
@@ -47,12 +46,20 @@ describe("declarations", () => {
 });
 
 describe("a lens no build integration compiled", () => {
-  const Lens = contract("Uncompiled", { f: pure(uint256).returns(uint256) }).implementation({ f: (x) => x });
+  const Uncompiled = lens({
+    f(x: solidity.uint256): solidity.uint256 {
+      return x;
+    },
+  });
 
   it("throws on first use and names the integrations", () => {
-    expect(Lens.name).toBe("Uncompiled");
-    for (const use of [() => Lens.abi, () => Lens.bytecode, () => Lens.with()]) {
-      expect(use).toThrow(/the lens Uncompiled was not compiled/);
+    for (const use of [
+      () => Uncompiled.name,
+      () => Uncompiled.abi,
+      () => Uncompiled.bytecode,
+      () => Uncompiled.with(),
+    ]) {
+      expect(use).toThrow(/the lens written as lens\(\{ f\(…\) \{ … \} \}\) was not compiled/);
       expect(use).toThrow(/solidity\/vite.*solidity\/next.*solidity\/register/);
       // The two places a lens can be, and what repairs each.
       expect(use).toThrow(/in your own source, add the build integration of the tool that loads it/);
@@ -127,21 +134,14 @@ describe("compiledLens, for a lens written lens({ … })", () => {
     expect(bind({ FEED: { address: feed, abi: [] } })).toEqual(bind({ FEED: feed }));
     expect(bind({ FEED: feed }).factoryData.endsWith("aa")).toBe(true);
   });
-
-  it("a lens written contract(…) is an object, with no each and nothing to call", () => {
-    const declared = compiledLens({ name: "L", abi, bytecode: "0x600a600c", immutables: ["FEED"] });
-    expect(typeof declared).toBe("object");
-    expect(Object.keys(declared)).toEqual(["name", "abi", "bytecode", "with"]);
-    expect(declared.with).toBeTypeOf("function");
-  });
 });
 
 describe("compiledLens", () => {
   const abi = parseAbi(["constructor(address feed, uint256 scale)", "function f(uint256) view returns (uint256)"]);
-  const lens = compiledLens({ name: "L", abi, bytecode: "0x600a600c", immutables: ["FEED", "SCALE"] });
+  const lens = compiledLens({ name: "L", abi, bytecode: "0x600a600c", immutables: ["FEED", "SCALE"], method: "f" });
 
   it("exposes the name, the ABI and the bytecode", () => {
-    expect(lens).toMatchObject({ name: "L", abi, bytecode: "0x600a600c" });
+    expect({ ...lens }).toMatchObject({ name: "L", abi, bytecode: "0x600a600c" });
   });
 
   it("with() gives viem's deployless descriptor, constructor arguments in declared order", () => {
@@ -167,6 +167,7 @@ describe("compiledLens", () => {
       abi: parseAbi(["constructor(uint8 decimals, uint48 expiry)"]),
       bytecode: "0x600a",
       immutables: ["DECIMALS", "EXPIRY"],
+      method: "f",
     });
     const call = (small.with as (immutables: object) => ReturnType<typeof small.with>)({
       DECIMALS: 18,
@@ -182,7 +183,7 @@ describe("compiledLens", () => {
   });
 
   it("a lens without immutables is its bytecode", () => {
-    const plain = compiledLens({ name: "P", abi: [], bytecode: "0x00", immutables: [] });
+    const plain = compiledLens({ name: "P", abi: [], bytecode: "0x00", immutables: [], method: "f" });
     expect(plain.with().factoryData.endsWith("51A1E51A1E51A1E51A1E51A100")).toBe(true);
   });
 });

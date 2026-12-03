@@ -11,11 +11,15 @@ import type { ModuleLoader, ResolvedLens, SourceModule } from "../../src/solidit
 import { find, LensError, lookupPosition, parseModule, resolve } from "../../src/solidity/build/index.js";
 import { mapSolcDiagnostics } from "../../src/solidity/build/solc-errors.js";
 
-import { IMPORTS } from "./helpers/core.js";
 import { buildSnippet, expectRejection, positionIn, type Snippet } from "./helpers/harness.js";
 
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
 const ROOT = "/fixtures";
+/** The usual imports of a snippet, so a fixture shows only what it is about. */
+const IMPORTS = `import {
+  address, array, bool, bytes, bytes4, bytes32, int256, internal, lens, pure, require, revert, string, Struct,
+  uint8, uint64, uint128, uint160, uint256, view,
+} from "${PACKAGE}";`;
 
 /** Parses, finds and resolves the one lens of a snippet, with modules that exist only in memory. */
 function resolveSnippet(snippet: Snippet): ResolvedLens {
@@ -184,103 +188,85 @@ export default class DefaultClass {}
 });
 
 describe("find", () => {
-  const body = `{ f: pure(uint256).returns(uint256) }).implementation({ f: (x) => x })`;
+  const method = "{ f(x: uint256): uint256 { return x; } }";
 
   it("finds a lens at any depth, and one made through a namespace import of the package", async () => {
     const built = await buildSnippet(`
       import * as sol from "${PACKAGE}";
-      import { contract, pure, uint256 } from "${PACKAGE}";
+      import { lens, uint256 } from "${PACKAGE}";
 
-      export const lenses = {
-        nested: [contract("Nested", ${body}],
-        viaNamespace: sol.contract("ViaNamespace", { f: sol.pure(sol.uint256).returns(sol.uint256) }).implementation({
-          f: (x) => sol.uint256(x),
-        }),
-      };
+      export function make() {
+        const Nested = lens(${method});
+        const ViaNamespace = sol.lens({
+          f(x: sol.uint256): sol.uint256 {
+            return sol.uint256(x);
+          },
+        });
+        return [Nested, ViaNamespace];
+      }
     `);
     expect(built.lenses.map((lens) => lens.resolved.name)).toEqual(["Nested", "ViaNamespace"]);
     expect(built.lenses[1]?.printed.solidity).toContain("return uint256(x);");
   });
 
-  it("takes only the package's own contract for a lens", () => {
+  it("takes only the package's own lens for a lens", () => {
     const module = parseModule(
       "/fixtures/lens.ts",
       `
         import * as sol from "${PACKAGE}";
-        import { pure, uint256 } from "${PACKAGE}";
+        import { uint256 } from "${PACKAGE}";
         import * as other from "./other.js";
-        import { contract } from "./other.js";
+        import { lens } from "./other.js";
 
-        const local = { contract };
-        // A contract from another module, by name and off a namespace.
-        contract("A", ${body};
-        other.contract("B", ${body};
+        const local = { lens };
+        // A lens from another module, by name and off a namespace.
+        const A = lens(${method});
+        const B = other.lens(${method});
         // Off an object that is not a namespace import, and off one that is not a name.
-        local.contract("C", ${body};
-        local.nested.contract("D", ${body};
+        const C = local.lens(${method});
+        const D = local.nested.lens(${method});
         // Something else off the package's namespace.
-        sol.library("E", ${body};
-        // A call of a call, and .implementation on something that is not a call.
-        local.contract()("G", ${body};
-        local.implementation({});
+        const E = sol.library("E", {}).implementation({});
+        // A call of a call.
+        const G = local.lens()(${method});
       `,
     );
     expect(find(module)).toEqual([]);
   });
 
   const rejections: [string, string, string, string][] = [
+    ["no arguments", "lens()", "lens(…) takes an object literal written in place, with one method", "lens()"],
+    ["a name that is not an identifier", `lens(${method})`, '"Léns" is not a Solidity identifier', "Léns"],
     [
-      "a name that is not a string literal",
-      `contract(name, ${body}`,
-      "the first argument of contract(…) must be a string literal",
-      "name,",
-    ],
-    [
-      "no arguments",
-      `contract().implementation({})`,
-      "the first argument of contract(…) must be a string literal",
-      "contract()",
-    ],
-    [
-      "a name that is not an identifier",
-      `contract("My Lens", ${body}`,
-      '"My Lens" is not a Solidity identifier',
-      '"My Lens"',
-    ],
-    [
-      "signatures that are not an object literal",
-      `contract("Lens", signatures).implementation({})`,
-      "the second argument of contract(…) must be an object literal",
+      "a method that is not an object literal",
+      "lens(signatures)",
+      "lens(…) takes an object literal written in place, with one method",
       "signatures)",
     ],
+    ["no method", "lens({})", "a lens has exactly one method, written as a method", "{})"],
     [
-      "no signatures",
-      `contract("Lens").implementation({})`,
-      "the second argument of contract(…) must be an object literal",
-      'contract("Lens")',
+      "captures that are not an object literal",
+      `lens(captures, ${method})`,
+      "the captures of a lens are an object literal written in place, which lists its immutables",
+      "captures,",
     ],
     [
-      "options that are not an object literal",
-      `contract("Lens", {}, options).implementation({})`,
-      "the third argument of contract(…) must be an object literal",
-      "options)",
-    ],
-    [
-      "an implementation that is not an object literal",
-      `contract("Lens", {}).implementation(functions)`,
-      ".implementation(…) takes an object literal written in place",
+      "a method that is not an object literal, after the captures",
+      "lens({}, functions)",
+      "lens(…) takes an object literal written in place, with one method",
       "functions)",
     ],
     [
-      "no implementation",
-      `contract("Lens", {}).implementation()`,
-      ".implementation(…) takes an object literal written in place",
-      'contract("Lens", {})',
+      "captures and no method",
+      "lens({ vault })",
+      "the method of a lens is written as a method, name(x: uint256): uint256 { … }",
+      "vault })",
     ],
   ];
   for (const [what, expression, message, needle] of rejections)
     it(`refuses ${what}`, async () => {
-      const code = `import { contract, pure, uint256 } from "${PACKAGE}";\nexport const Lens = ${expression};\n`;
+      const name = what === "a name that is not an identifier" ? "Léns" : "Lens";
+      const code = `import { lens, uint256 } from "${PACKAGE}";\nexport const ${name} = ${expression};\n`;
       await expectRejection(code, { message, ...positionIn(code, needle), source: "transform" });
     });
 });
@@ -297,8 +283,10 @@ describe("resolve: names", () => {
         // A namespace inside a namespace is read where a constant is declared.
         const DOUBLE = all.units.SCALE * 2n;
 
-        export const Lens = contract("Lens", { f: pure(word).returns(uint256) }).implementation({
-          f: (x) => half(x) * UNIT + DOUBLE + all.LIMIT + mload(x),
+        export const Lens = lens({
+          f(x: word): uint256 {
+            return half(x) * UNIT + DOUBLE + all.LIMIT + mload(x);
+          },
         });
       `,
       "index.ts": `
@@ -337,10 +325,12 @@ describe("resolve: names", () => {
       import * as sol from "${PACKAGE}";
       import * as yul from "${PACKAGE}/yul";
       import { add } from "${PACKAGE}/yul";
-      import { contract } from "${PACKAGE}";
+      import { lens } from "${PACKAGE}";
 
-      export const Lens = contract("Lens", { f: sol.pure(sol.uint256).returns(sol.uint256) }).implementation({
-        f: (x) => sol.uint256(yul.mload(add(x, BigInt(0)))),
+      export const Lens = lens({
+        f(x: sol.uint256): sol.uint256 {
+          return sol.uint256(yul.mload(add(x, BigInt(0))));
+        },
       });
     `);
     expect(referenced(lens)).toEqual(new Set(["solidity:uint256", "yul:mload", "yul:add", "global:BigInt"]));
@@ -354,8 +344,10 @@ describe("resolve: names", () => {
         class Lens_ extends Struct({ x: uint256 }) {}
         const g = internal(pure(uint256).returns(uint256), (x) => x);
 
-        export const Lens = contract("Lens", { f: pure(Pair, Other, Lens_).returns(uint256) }).implementation({
-          f: (p, q, r) => g(first(p) + second(q)),
+        export const Lens = lens({
+          f(p: Pair, q: Other, r: Lens_): uint256 {
+            return g(first(p) + second(q));
+          },
         });
       `,
     "a.ts": `${IMPORTS}
@@ -402,15 +394,11 @@ describe("resolve: names", () => {
       const Maths = library("Maths", { scaled: pure(uint256).returns(uint256), twice: pure(uint256).returns(uint256) })
         .implementation({ scaled: (x) => scale(x), twice: (x) => scale(x) * 2n });
 
-      export const Lens = contract(
-        "Lens",
-        { price: view(address, IFeed).returns(uint256) },
-        { immutables: { FEED, decimals: DECIMALS } },
-      ).implementation({
-        price: function named(token, feed) {
+      export const Lens = lens({ FEED, decimals: DECIMALS }, {
+        price(token: address, feed: address): uint256 {
           let price = 0n;
           try {
-            price = feed.latest(token);
+            price = IFeed(feed).latest(token);
           } catch (reason) {
             const fallback = FEED.latest(token);
             price = fallback;
@@ -418,7 +406,7 @@ describe("resolve: names", () => {
           try {
             price = Maths.scaled(price);
           } catch {
-            const shift = (y) => y + named.length;
+            const shift = (y) => y + uint256(DECIMALS) + token.length;
             price = shift(price);
           }
           return price;
@@ -445,8 +433,9 @@ describe("resolve: names", () => {
       [{ kind: "elementary", name: "uint256" }],
       [{ kind: "array", element: { kind: "elementary", name: "address" } }],
     ]);
-    expect(lens.entries[0]?.signature.inputs[1]).toMatchObject({ kind: "interface" });
-    // The names of the function itself, of a catch parameter and of a nested function are locals.
+    // A lens method takes an interface as its address, and converts it in the body.
+    expect(lens.entry.signature.inputs[1]).toEqual({ kind: "elementary", name: "address" });
+    // The names of a parameter, of a catch parameter and of a nested function are locals.
     expect(referenced(lens)).toEqual(
       new Set([
         "solidity:address",
@@ -464,10 +453,10 @@ describe("resolve: names", () => {
 });
 
 describe("resolve: rejections", () => {
-  const lens = (body: string, head = "", signature = "pure(uint256).returns(uint256)") => `${IMPORTS}
+  const lens = (body: string, head = "") => `${IMPORTS}
 ${head}
-export const Lens = contract("Lens", { f: ${signature} }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     ${body}
   },
 });
@@ -743,10 +732,10 @@ export const Lens = contract("Lens", { f: ${signature} }).implementation({
     ],
     [
       "a lens inside a lens",
-      'const Inner = contract("Inner", { g: pure() }).implementation({ g() {} });',
+      "const Inner = lens({ g(): uint256 { return 1n; } });",
       "return x + Inner;",
-      "a lens cannot be used inside another lens",
-      "Inner = contract",
+      '"g" is a helper and cannot be used as a value here',
+      "Inner;",
     ],
   ];
   for (const [what, head, body, message, needle] of names)
@@ -755,91 +744,73 @@ export const Lens = contract("Lens", { f: ${signature} }).implementation({
       await expectRejection(code, { message, ...positionIn(code, needle), source: "transform" });
     });
 
-  // The same for the shape of a lens: the signatures, the implementation and the options.
+  // The same for the shape of a lens: its one method and its captures.
   const shapes: [string, string, string, string][] = [
     [
-      "a signature under a computed key",
-      'contract("Lens", { ["f"]: pure() }).implementation({ f() {} })',
-      "the declaration of contract Lens can only have signatures under plain keys",
-      '["f"]: pure()',
+      "a method under a computed key",
+      'lens({ ["f"](): uint256 { return 1n; } })',
+      "the method of a lens has a plain name, not a computed key: the name is the entry point's",
+      '"f"](): uint256',
     ],
     [
-      "a signature written as a method",
-      'contract("Lens", { f() {} }).implementation({ f() {} })',
-      "the declaration of contract Lens can only have signatures under plain keys",
-      "f() {} }).",
-    ],
-    [
-      "signatures that spread",
-      'contract("Lens", { ...more }).implementation({ f() {} })',
-      "the declaration of contract Lens can only have signatures under plain keys",
+      "a method that spreads",
+      "lens({ ...more })",
+      "a lens cannot spread another object into its methods: its one method is written in place",
       "...more }",
     ],
     [
-      "an implementation under a computed key",
-      'contract("Lens", { f: pure() }).implementation({ ["f"]() {} })',
-      "the implementation of contract Lens can only have plain functions under plain keys",
-      '["f"]() {}',
+      "a method under a computed name",
+      "lens({ [ONE](): uint256 { return 1n; } })",
+      "the method of a lens has a plain name, not a computed key: the name is the entry point's",
+      "ONE](): uint256",
     ],
     [
-      "an implementation that is a getter",
-      'contract("Lens", { f: pure() }).implementation({ get f() { return 1n; } })',
-      "the implementation of contract Lens can only have plain functions under plain keys",
+      "a method that is a getter",
+      "lens({ get f(): uint256 { return 1n; } })",
+      "the method of a lens is a method, not a getter or a setter",
       "get f()",
     ],
     [
-      "an implementation that spreads",
-      'contract("Lens", { f: pure() }).implementation({ ...more })',
-      "the implementation of contract Lens can only have plain functions under plain keys",
-      "...more }",
+      "a method that spreads an object written in place",
+      "lens({ ...{ f(): uint256 { return 1n; } } })",
+      "a lens cannot spread another object into its methods: its one method is written in place",
+      "...{ f()",
     ],
     [
-      "an implementation that is not a function",
-      'contract("Lens", { f: pure() }).implementation({ f: 1n })',
-      'the implementation of "f" must be a function written in place',
-      "1n }",
+      "a method that is not a function",
+      "lens({ f: 1n })",
+      "the method of a lens is written as a method, name(x: uint256): uint256 { … }",
+      "f: 1n",
     ],
     [
-      "an entry point declared and not implemented",
-      'contract("Lens", { f: pure(), g: pure() }).implementation({ f() {} })',
-      'contract Lens declares "g" and does not implement it',
-      "g: pure()",
+      "a second method",
+      "lens({ f(): uint256 { return 1n; }, g(): uint256 { return 2n; } })",
+      "a lens has exactly one method, written as a method",
+      "g(): uint256",
     ],
     [
-      "an entry point implemented and not declared",
-      'contract("Lens", { f: pure() }).implementation({ f() {}, g() {} })',
-      'contract Lens implements "g" and does not declare its signature',
-      "g() {}",
-    ],
-    [
-      "an option contract does not have",
-      'contract("Lens", { f: pure() }, { salt: 1n }).implementation({ f() {} })',
-      'contract(…) has no option "salt"',
-      "1n }",
-    ],
-    [
-      "options under a computed key",
-      'contract("Lens", { f: pure() }, { ["immutables"]: {} }).implementation({ f() {} })',
-      "the options of contract(…) can only have plain keys",
+      "captures under a computed key",
+      'lens({ ["immutables"]: {} }, { f(): uint256 { return 1n; } })',
+      "the captures of a lens can only have plain keys",
       '["immutables"]',
     ],
     [
-      "immutables that are not an object literal",
-      'contract("Lens", { f: pure() }, { immutables: more }).implementation({ f() {} })',
-      "the immutables of a contract must be an object literal written in place",
-      "more }",
+      "captures that are not an object literal",
+      "lens(more, { f(): uint256 { return 1n; } })",
+      "the captures of a lens are an object literal written in place, which lists its immutables",
+      "more, {",
     ],
     [
-      "an immutable that is not declared with immutable(…)",
-      'contract("Lens", { f: pure() }, { immutables: { ONE } }).implementation({ f() {} })',
+      "a capture that is not declared with immutable(…)",
+      "lens({ ONE }, { f(): uint256 { return ONE; } })",
       '"ONE" must name a module-level immutable(…)',
-      "ONE }",
+      "ONE }, {",
     ],
     [
-      "an immutable that is not a name",
-      'contract("Lens", { f: pure() }, { immutables: { ONE: 1n } }).implementation({ f() {} })',
+      "a capture that is not a name",
+      "lens({ ONE: 1n }, { f(): uint256 { return 1n; } })",
       '"ONE" must name a module-level immutable(…)',
-      "1n } }",
+      "1n }, {",
     ],
   ];
   for (const [what, expression, message, needle] of shapes)
@@ -919,7 +890,7 @@ import { iface, immutable, library } from "${PACKAGE}";
 const more = {};
 const ONE = 1n;
 ${declaration}
-export const Lens = contract("Lens", { f: pure().returns(uint256) }).implementation({ f: () => uint256(I) });
+export const Lens = lens({ f(): uint256 { return uint256(I); } });
 `;
       await expectRejection(code, { message, ...positionIn(code, needle), source: "transform" });
     });
@@ -992,12 +963,13 @@ describe("solc's errors, pointed at the TypeScript", () => {
   });
 
   it("an error with no location is reported against the lens, and a warning stays a warning", () => {
-    const lens = resolveSnippet(`${IMPORTS}
+    const code = `${IMPORTS}
 
-      export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({ f: (x) => x });
-    `);
+      export const Lens = lens({ f(x: uint256): uint256 { return x; } });
+    `;
+    const lens = resolveSnippet(code);
     const printed = { solidity: "contract Lens {}", map: { entries: [] } };
-    const at = { file: "/fixtures/lens.ts", line: 6, column: 27, source: "solc", lens: "Lens" };
+    const at = { file: "/fixtures/lens.ts", ...positionIn(code, "lens({ f"), source: "solc", lens: "Lens" };
     expect(
       mapSolcDiagnostics(
         [

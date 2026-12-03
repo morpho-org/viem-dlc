@@ -1,5 +1,5 @@
 /**
- * Discovery: every use of the package's contract is a lens, or is refused. A use the transform would pass
+ * Discovery: every use of the package's lens is a lens, or is refused. A use the transform would pass
  * over is one that reaches production uncompiled, and throws on first use.
  */
 import path from "node:path";
@@ -14,102 +14,117 @@ import { expectRejection, positionIn } from "./helpers/harness.js";
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
 const FILE = path.join(import.meta.dirname, "__fixtures__", "lens.ts");
 const HOST = { resolve: () => undefined, addDependency: () => {} };
-const SHAPE = "contract is written in one expression with its implementation";
+const SHAPE = "lens is called in place with its one method";
+const LITERAL = "lens(…) takes an object literal written in place, with one method";
+const DIRECT = "lens(…) is the direct initializer of a const, whose name is the contract's";
+/** A method, written in place. */
+const METHOD = "{ read(): uint256 { return 1n; } }";
 
 /** [what is refused, the module, where the error points, the module's file when it is not lens.ts] */
 type Case = readonly [name: string, code: string, at: string, file?: string];
 
-describe("a use of contract that is not a lens is refused where it is written", () => {
-  const cases: readonly Case[] = [
+describe("a use of lens that is not a lens is refused where it is written", () => {
+  const cases: readonly (readonly [name: string, code: string, at: string, message: string])[] = [
     [
-      "a declaration and its implementation in two statements",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
-const spec = contract("Split", { read: pure().returns(uint256) });
-export const Split = spec.implementation({ read() { return 1n; } });
+      "a method and the lens in two statements",
+      `import { lens, uint256 } from "${PACKAGE}";
+const spec = ${METHOD};
+export const Split = lens(spec);
 `,
-      'contract("Split"',
+      "spec);",
+      LITERAL,
     ],
     [
-      "a declaration and its implementation in two statements, off a namespace",
+      "a method and the lens in two statements, off a namespace",
       `import * as sol from "${PACKAGE}";
-const spec = sol.contract("Split", { read: sol.pure().returns(sol.uint256) });
-export const Split = spec.implementation({ read() { return 1n; } });
+const spec = { read(): sol.uint256 { return 1n; } };
+export const Split = sol.lens(spec);
 `,
-      'sol.contract("Split"',
+      "spec);",
+      LITERAL,
     ],
     [
-      "a declaration that is not followed by its implementation",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
-export const name = contract("Bare", { read: pure().returns(uint256) }).name;
+      "a lens that is not the initializer of a const",
+      `import { lens, uint256 } from "${PACKAGE}";
+export const name = lens(${METHOD}).name;
 `,
-      'contract("Bare"',
+      "lens({",
+      DIRECT,
     ],
     [
-      "contract under another name",
-      `import { contract, pure, uint256 } from "${PACKAGE}";
-const make = contract;
-export const Aliased = make("Aliased", { read: pure().returns(uint256) }).implementation({ read: () => 1n });
+      "lens under another name",
+      `import { lens, uint256 } from "${PACKAGE}";
+const make = lens;
+export const Aliased = make(${METHOD});
 `,
-      "contract;",
+      "lens;",
+      SHAPE,
     ],
     [
-      "contract passed to a function",
-      `import { contract } from "${PACKAGE}";
-export const made = [1, 2].map(contract);
+      "lens passed to a function",
+      `import { lens } from "${PACKAGE}";
+export const made = [1, 2].map(lens);
 `,
-      "contract);",
+      "lens);",
+      SHAPE,
     ],
     [
-      "contract kept in an object",
-      `import { contract } from "${PACKAGE}";
-export const tools = { contract };
+      "lens kept in an object",
+      `import { lens } from "${PACKAGE}";
+export const tools = { lens };
 `,
-      "contract };",
+      "lens };",
+      SHAPE,
     ],
     [
-      "contract exported, for another module to make a lens with",
-      `import { contract } from "${PACKAGE}";
-export { contract };
+      "lens exported, for another module to make a lens with",
+      `import { lens } from "${PACKAGE}";
+export { lens };
 `,
-      "contract };",
+      "lens };",
+      SHAPE,
     ],
     [
-      "contract exported under another name",
-      `import { contract } from "${PACKAGE}";
-export { contract as make };
+      "lens exported under another name",
+      `import { lens } from "${PACKAGE}";
+export { lens as make };
 `,
-      "contract as make",
+      "lens as make",
+      SHAPE,
     ],
     [
-      "contract exported straight from the package",
-      `export { pure, contract } from "${PACKAGE}";
+      "lens exported straight from the package",
+      `export { uint256, lens } from "${PACKAGE}";
 `,
-      "contract }",
+      "lens }",
+      SHAPE,
     ],
     [
-      "contract exported straight from the package under another name",
-      `export { contract as make } from "${PACKAGE}";
+      "lens exported straight from the package under another name",
+      `export { lens as make } from "${PACKAGE}";
 `,
-      "contract as make",
+      "lens as make",
+      SHAPE,
     ],
     [
-      "contract as the default export",
-      `import { contract } from "${PACKAGE}";
-export default contract;
+      "lens as the default export",
+      `import { lens } from "${PACKAGE}";
+export default lens;
 `,
-      "contract;",
+      "lens;",
+      SHAPE,
     ],
   ];
-  for (const [name, code, at] of cases)
+  for (const [name, code, at, message] of cases)
     it(`refuses ${name}`, async () => {
-      await expectRejection(code, { message: SHAPE, ...positionIn(code, at), source: "transform" });
+      await expectRejection(code, { message, ...positionIn(code, at), source: "transform" });
       // The same refusal where no host awaits: what the check command and the Node hook run.
       expect(() => transformSync(code, FILE, HOST, { cache: false })).toThrow(LensError);
     });
 });
 
-describe("an export * of the package is refused, so contract is only ever imported from the package", () => {
-  const STAR = `export * from "${PACKAGE}" passes contract on to every module that imports from this one`;
+describe("an export * of the package is refused, so lens is only ever imported from the package", () => {
+  const STAR = `export * from "${PACKAGE}" passes lens on to every module that imports from this one`;
   const stars = [
     ["every name of the package", `export * from "${PACKAGE}";\n`],
     ["the package as a namespace", `export * as dsl from "${PACKAGE}";\n`],
@@ -121,9 +136,9 @@ describe("an export * of the package is refused, so contract is only ever import
   });
 
   it.each(stars)("refuses it where a lens reads a name through a module that exports %s", async (_what, barrel) => {
-    const lens = `import { contract, pure } from "${PACKAGE}";
+    const lens = `import { lens } from "${PACKAGE}";
 import * as names from "./barrel.js";
-export const Lens = contract("Lens", { run: pure().returns(names.uint256) }).implementation({ run: () => 3n });
+export const Lens = lens({ run(): names.uint256 { return 3n; } });
 `;
     await expectRejection(
       { "lens.ts": lens, "barrel.ts": barrel },
@@ -137,37 +152,37 @@ export const Lens = contract("Lens", { run: pure().returns(names.uint256) }).imp
   });
 });
 
-describe("the package's namespace is only read as namespace.name, so no contract leaves it unseen", () => {
+describe("the package's namespace is only read as namespace.name, so no lens leaves it unseen", () => {
   const NAMESPACE = "a namespace import of the package is only read as namespace.name";
   const cases: readonly Case[] = [
     [
-      "contract read by a computed name, and implemented in another statement",
+      "lens read by a computed name, and called in another statement",
       `import * as s from "${PACKAGE}";
-const spec = s["contract"]("Split", { read: s.pure().returns(s.uint256) });
-export const Split = spec.implementation({ read: () => 3n });
+const make = s["lens"];
+export const Split = make({ read(): s.uint256 { return 3n; } });
 `,
-      's["contract"]',
+      's["lens"]',
     ],
     [
-      "contract read by a computed name, in one expression with its implementation",
+      "lens read by a computed name, and called in place",
       `import * as s from "${PACKAGE}";
-export const Computed = s["contract"]("Computed", { read: s.pure().returns(s.uint256) }).implementation({ read: () => 3n });
+export const Computed = s["lens"]({ read(): s.uint256 { return 3n; } });
 `,
-      's["contract"]',
+      's["lens"]',
     ],
     [
       "a name read by a name that is computed",
       `import * as s from "${PACKAGE}";
-const name = "contract";
+const name = "lens";
 export const made = s[name];
 `,
       "s[name]",
     ],
     [
-      "contract taken out by destructuring",
+      "lens taken out by destructuring",
       `import * as s from "${PACKAGE}";
-const { contract: make } = s;
-export const Lens = make("Lens", { read: s.pure().returns(s.uint256) }).implementation({ read: () => 3n });
+const { lens: make } = s;
+export const Lens = make({ read(): s.uint256 { return 3n; } });
 `,
       "s;",
     ],
@@ -175,7 +190,7 @@ export const Lens = make("Lens", { read: s.pure().returns(s.uint256) }).implemen
       "the namespace under another name",
       `import * as s from "${PACKAGE}";
 const dsl = s;
-export const Lens = dsl.contract("Lens", { read: s.pure().returns(s.uint256) }).implementation({ read: () => 3n });
+export const Lens = dsl.lens({ read(): s.uint256 { return 3n; } });
 `,
       "s;",
     ],
@@ -196,9 +211,9 @@ export { s };
     [
       "the namespace as the element of a tag",
       `import * as s from "${PACKAGE}";
-export const element = <s.contract />;
+export const element = <s.lens />;
 `,
-      "s.contract />",
+      "s.lens />",
       "lens.tsx",
     ],
   ];
@@ -210,84 +225,89 @@ export const element = <s.contract />;
 });
 
 describe("what only shares the name is left as it is", () => {
-  it("builds the lens beside a property, a key and a type named contract", async () => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";
+  it("builds the lens beside a property, a key and a type named lens", async () => {
+    const code = `import { lens, uint256 } from "${PACKAGE}";
 import * as sol from "${PACKAGE}";
-export type { contract as Contract } from "${PACKAGE}";
-interface Options { contract: string; sol: typeof sol; made: (typeof sol)["contract"] }
-type Factory = typeof contract;
-const options = { contract: "by key", nested: { contract: () => "a method" } };
-export const viaProperty = options.nested.contract();
+export type { lens as Lens } from "${PACKAGE}";
+interface Options { lens: string; sol: typeof sol; made: (typeof sol)["lens"] }
+type Factory = typeof lens;
+const options = { lens: "by key", nested: { lens: () => "a method" } };
+export const viaProperty = options.nested.lens();
 export const viaOther = sol.pure;
 export function annotated(make: Factory, given: Options): string {
-  return given.contract;
+  return given.lens;
 }
-export const Real = contract("Real", { f: pure().returns(uint256) }).implementation({ f: () => 1n });
+export const Real = lens({ f(): uint256 { return 1n; } });
 `;
     const built = await build(code, FILE, HOST, { cache: false });
     expect(built?.lenses.map((lens) => lens.resolved.name)).toEqual(["Real"]);
   });
 });
 
-describe("a declaration of the same name that a compiler erases does not hide the package's contract", () => {
+describe("a declaration of the same name that a compiler erases does not hide the package's lens", () => {
   const lensesOf = async (code: string, file = FILE) =>
     (await build(code, file, HOST, { cache: false }))?.lenses.map((lens) => lens.resolved.name) ?? null;
-  const BODY = '("Lens", { run: pure().returns(uint256) }).implementation({ run: () => 29n })';
+  const BODY = "({ run(): uint256 { return 29n; } })";
 
   it.each([
     [
-      "a type alias named like contract",
-      `import { contract as make, pure, uint256 } from "${PACKAGE}";
+      "a type alias named like lens",
+      `import { lens as make, uint256 } from "${PACKAGE}";
 type make = typeof make;
 export const Lens = make${BODY};
 `,
     ],
     [
-      "an interface named like contract",
-      `import { contract as make, pure, uint256 } from "${PACKAGE}";
+      "an interface named like lens",
+      `import { lens as make, uint256 } from "${PACKAGE}";
 interface make { tag: string }
 export const Lens = make${BODY};
 `,
     ],
     [
-      "a namespace declared for its types, named like contract",
-      `import { contract as make, pure, uint256 } from "${PACKAGE}";
+      "a namespace declared for its types, named like lens",
+      `import { lens as make, uint256 } from "${PACKAGE}";
 declare namespace make { type Tag = string }
 export const Lens = make${BODY};
 `,
     ],
     [
-      "a type alias named like the namespace contract is read off",
+      "a type alias named like the namespace lens is read off",
       `import * as dsl from "${PACKAGE}";
+import { uint256 } from "${PACKAGE}";
 type dsl = typeof dsl;
-export const Lens = dsl.contract("Lens", { run: dsl.pure().returns(dsl.uint256) }).implementation({ run: () => 29n });
+export const Lens = dsl.lens({ run(): uint256 { return 29n; } });
 `,
     ],
   ])("finds the lens beside %s, in the module and in the JavaScript a compiler makes of it", async (_what, code) => {
     expect(find(parseModule(FILE, code)).map((site) => site.name)).toEqual(["Lens"]);
     expect(await lensesOf(code)).toEqual(["Lens"]);
+    // The JavaScript has no annotation left to read the method's signature from, so its lens is found and
+    // then refused for that, never passed over.
     const { lens } = emitJavaScript({ lens: code });
-    expect(await lensesOf(lens, FILE.replace(/\.ts$/, ".js"))).toEqual(["Lens"]);
+    const emitted = FILE.replace(/\.ts$/, ".js");
+    expect(find(parseModule(emitted, lens)).map((site) => site.name)).toEqual(["Lens"]);
+    await expect(lensesOf(lens, emitted)).rejects.toThrow('the method "run" has no return type annotation');
   });
 
   // A namespace is a value when it holds one, and a compiler erases it when it holds only types. Which
   // of the two a use names is not read off the tree, so the use is refused rather than passed over.
   it.each([
     [
-      "contract",
-      `import { contract as make, pure, uint256 } from "${PACKAGE}";
+      "lens",
+      `import { lens as make, uint256 } from "${PACKAGE}";
 namespace make { export type Tag = string }
 export const Lens = make${BODY};
 `,
-      'make("Lens"',
+      "make({",
     ],
     [
-      "the namespace contract is read off",
+      "the namespace lens is read off",
       `import * as dsl from "${PACKAGE}";
 namespace dsl { export type Tag = string }
-export const Lens = dsl.contract("Lens", { run: dsl.pure().returns(dsl.uint256) }).implementation({ run: () => 29n });
+export const Lens = dsl.lens({ run(): dsl.uint256 { return 29n; } });
 `,
-      'dsl.contract("Lens"',
+      "dsl.lens({",
     ],
   ])("refuses a use of %s under a name a namespace of the module declares again", async (_what, code, at) => {
     await expectRejection(code, {
@@ -300,8 +320,8 @@ export const Lens = dsl.contract("Lens", { run: dsl.pure().returns(dsl.uint256) 
 });
 
 describe("the package is the package however a module spells its specifier", () => {
-  const lens = (specifier: string) => `import { contract, pure, uint256 } from "${specifier}";
-export const Lens = contract("Lens", { run: pure().returns(uint256) }).implementation({ run: () => 17n });
+  const lens = (specifier: string) => `import { lens, uint256 } from "${specifier}";
+export const Lens = lens({ run(): uint256 { return 17n; } });
 `;
   const escaped = (character: string) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
 
@@ -326,9 +346,9 @@ export const Lens = contract("Lens", { run: pure().returns(uint256) }).implement
     );
   });
 
-  it("refuses a use of contract that is not a lens the same way", async () => {
-    const code = `export { contract } from "@morpho-org/viem-dlc/solidi\\u0074y";\n`;
-    await expectRejection(code, { message: SHAPE, ...positionIn(code, "contract }"), source: "transform" });
+  it("refuses a use of lens that is not a lens the same way", async () => {
+    const code = `export { lens } from "@morpho-org/viem-dlc/solidi\\u0074y";\n`;
+    await expectRejection(code, { message: SHAPE, ...positionIn(code, "lens }"), source: "transform" });
   });
 
   it("leaves a module that names another package alone", async () => {
@@ -337,28 +357,28 @@ export const Lens = contract("Lens", { run: pure().returns(uint256) }).implement
   });
 });
 
-describe("the package is loaded by an import declaration, and in no way that hides its contract", () => {
+describe("the package is loaded by an import declaration, and in no way that hides its lens", () => {
   const LOADED = "loads the package when the module runs";
-  const BODY = '("Lens", { run: pure().returns(uint256) }).implementation({ run: () => 17n })';
+  const BODY = "({ run(): uint256 { return 17n; } })";
   const cases: readonly Case[] = [
     [
       "a dynamic import",
-      `const { contract, pure, uint256 } = await import("${PACKAGE}");
-export const Lens = contract${BODY};
+      `const { lens, uint256 } = await import("${PACKAGE}");
+export const Lens = lens${BODY};
 `,
       'import("',
     ],
     [
       "a dynamic import whose specifier is a template",
-      `const { contract, pure, uint256 } = await import(\`${PACKAGE}\`);
-export const Lens = contract${BODY};
+      `const { lens, uint256 } = await import(\`${PACKAGE}\`);
+export const Lens = lens${BODY};
 `,
       "import(`",
     ],
     [
       "a dynamic import whose specifier is spelled with an escape",
-      `const { contract, pure, uint256 } = await import("@morpho-org/viem-dlc/solidi\\u0074y");
-export const Lens = contract${BODY};
+      `const { lens, uint256 } = await import("@morpho-org/viem-dlc/solidi\\u0074y");
+export const Lens = lens${BODY};
 `,
       'import("',
     ],
@@ -370,15 +390,15 @@ export const Lens = contract${BODY};
     ],
     [
       "a require",
-      `const { contract, pure, uint256 } = require("${PACKAGE}");
-export const Lens = contract${BODY};
+      `const { lens, uint256 } = require("${PACKAGE}");
+export const Lens = lens${BODY};
 `,
       'require("',
     ],
     [
       "an import that is assigned a require",
       `import dsl = require("${PACKAGE}");
-export const Lens = dsl.contract("Lens", { run: dsl.pure().returns(dsl.uint256) }).implementation({ run: () => 17n });
+export const Lens = dsl.lens({ run(): dsl.uint256 { return 17n; } });
 `,
       'require("',
     ],
@@ -390,14 +410,14 @@ export const Lens = dsl.contract("Lens", { run: dsl.pure().returns(dsl.uint256) 
     });
 
   it("leaves another module loaded that way, and the package named as a type, as they are", async () => {
-    const code = `import { contract, pure, uint256 } from "${PACKAGE}";
+    const code = `import { lens, uint256 } from "${PACKAGE}";
 type Dsl = typeof import("${PACKAGE}");
 export const other = import("./other.js");
 export const named = (name: string) => import(name);
 export const joined = import(\`${PACKAGE}/\${"yul"}\`);
 export const required = [require("node:fs"), require(), (0, eval)("require")("${PACKAGE}")];
-export const made = (make: Dsl["contract"]) => make;
-export const Lens = contract${BODY};
+export const made = (make: Dsl["lens"]) => make;
+export const Lens = lens${BODY};
 `;
     const built = await build(code, FILE, HOST, { cache: false });
     expect(built?.lenses.map((lens) => lens.resolved.name)).toEqual(["Lens"]);

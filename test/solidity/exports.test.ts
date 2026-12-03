@@ -10,16 +10,16 @@ import { describePairs } from "./helpers/core.js";
 import { expectRejection, positionIn, type Snippet } from "./helpers/harness.js";
 
 const PACKAGE = "@morpho-org/viem-dlc/solidity";
-const IMPORTS = `import { contract, pure, uint256 } from "${PACKAGE}";`;
+const IMPORTS = `import { lens, uint256 } from "${PACKAGE}";`;
 const reads = (imports: string, value: string) => `${IMPORTS}
 ${imports}
-export const Lens = contract("Lens", { run: pure().returns(uint256) }).implementation({
-  run() { return ${value}; },
+export const Lens = lens({
+  run(): uint256 { return ${value}; },
 });
 `;
 const RUN = `
   contract Lens {
-      function run() external pure returns (uint256) {
+      function run() external view returns (uint256) {
           return VALUE;
       }
   }
@@ -171,20 +171,20 @@ describe("a name that more than one export * offers is refused", () => {
     });
 
   it("refuses the package's names through two modules that each export them", async () => {
-    const lens = `import { contract } from "${PACKAGE}";
+    const lens = `import { lens } from "${PACKAGE}";
 import * as dsl from "./barrel.js";
-export const Lens = contract("Lens", { run: dsl.pure().returns(dsl.uint256) }).implementation({
-  run() { return dsl.uint256(31n); },
+export const Lens = lens({
+  run(): dsl.uint256 { return dsl.uint256(31n); },
 });
 `;
     await expectRejection(
       {
         "lens.ts": lens,
         "barrel.ts": BARREL,
-        "left.ts": `export { pure, uint256 } from "${PACKAGE}";\n`,
-        "right.ts": `export { pure, uint256 } from "${PACKAGE}";\n`,
+        "left.ts": `export { uint256 } from "${PACKAGE}";\n`,
+        "right.ts": `export { uint256 } from "${PACKAGE}";\n`,
       },
-      { message: TWICE("pure"), ...positionIn(lens, "dsl.pure"), source: "transform" },
+      { message: TWICE("uint256"), ...positionIn(lens, "dsl.uint256"), source: "transform" },
     );
   });
 
@@ -319,23 +319,23 @@ describePairs("names that export * does give", {
   },
   "the package's names, exported by name, through a module of export *": {
     ts: {
-      "lens.ts": `import { contract } from "${PACKAGE}";
+      "lens.ts": `import { lens } from "${PACKAGE}";
         import * as dsl from "./top.js";
         import { add } from "./yul.js";
-        export const Lens = contract("Lens", { run: dsl.pure().returns(dsl.uint256) }).implementation({
-          run() {
+        export const Lens = lens({
+          run(): dsl.uint256 {
             const sum = dsl.assembly("memory-safe", () => add(30n, 1n));
             return dsl.uint256(sum);
           },
         });
       `,
       "top.ts": 'export * from "./middle.js";\n',
-      "middle.ts": `export { assembly, pure, uint256 } from "${PACKAGE}";\n`,
+      "middle.ts": `export { assembly, uint256 } from "${PACKAGE}";\n`,
       "yul.ts": `export * from "${PACKAGE}/yul";\n`,
     },
     solidity: `
       contract Lens {
-          function run() external pure returns (uint256) {
+          function run() external view returns (uint256) {
               uint256 sum;
               assembly ("memory-safe") {
                   sum := add(30, 1)
