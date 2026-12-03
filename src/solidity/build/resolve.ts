@@ -18,7 +18,7 @@
  */
 import type { Span } from "oxc-parser";
 
-import { type AnyNode, children, is, keyName, unwrap } from "./ast.js";
+import { type AnyNode, children, is, isThisParameter, keyName, unwrap, walk } from "./ast.js";
 import {
   BODY_BUILTINS,
   DECLARATION_BUILTINS,
@@ -30,7 +30,7 @@ import {
 import { fail, failOnExtraArgument } from "./errors.js";
 import { refusedName } from "./names.js";
 import { YUL_OPCODES } from "./print-yul.js";
-import { boundTo } from "./scopes.js";
+import { boundTo, typeDeclaredBy } from "./scopes.js";
 import type {
   ConstantDeclaration,
   FunctionBody,
@@ -318,6 +318,106 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
     };
   };
 
+  // ---- the signature a method is written with ------------------------------------------------------------
+  const ANNOTATED =
+    "A parameter and the return value of a lens method are each annotated with an elementary type of the package, such as uint256, or with a struct class";
+
+  /** What a name written as a type names, without being evaluated: a name, or `namespace.name`. */
+  const typeValue = (m: SourceModule, name: AnyNode): Value | undefined => {
+    if (is(name, "TSQualifiedName")) {
+      const base = typeValue(m, name.left as unknown as AnyNode);
+      if (base?.kind === "namespace") return exportedValue(base.module, name.right.name, m, name);
+      if (base?.kind === "package") return packageExport(base.module, name.right.name, m, name);
+      return undefined;
+    }
+    const declared = typeDeclaredBy(m, name);
+    if (!declared) return undefined;
+    return "binding" in declared
+      ? valueOfBinding(m, declared.binding)
+      : importedValue(m, declared.source, declared.imported, m, name);
+  };
+
+  /**
+   * The type an annotation names. It is read as a name and never as a TypeScript type: no alias is
+   * followed, and a type with no Solidity name, such as bigint, is refused where it is written.
+   */
+  const annotatedType = (m: SourceModule, annotation: AnyNode, uses: Uses): TypeRef => {
+    if (is(annotation, "TSBooleanKeyword")) return { kind: "elementary", name: "bool" };
+    if (is(annotation, "TSStringKeyword")) return { kind: "elementary", name: "string" };
+    if (is(annotation, "TSBigIntKeyword") || is(annotation, "TSNumberKeyword"))
+      return error(
+        m,
+        annotation,
+        `${m.code.slice(annotation.start, annotation.end)} has no width, so it names no Solidity type. Name the type, such as uint256. ${ANNOTATED}`,
+      );
+    const value =
+      is(annotation, "TSTypeReference") && !annotation.typeArguments
+        ? typeValue(m, annotation.typeName as unknown as AnyNode)
+        : undefined;
+    if (value?.kind === "builtin" && value.module === "solidity" && isElementaryTypeName(value.name)) {
+      use(uses, value, annotation);
+      return { kind: "elementary", name: value.name };
+    }
+    if (value?.kind === "declaration" && value.declaration.kind === "struct") {
+      use(uses, value, annotation);
+      return { kind: "struct", declaration: value.declaration };
+    }
+    return error(m, annotation, `this annotation names no type a lens method can declare. ${ANNOTATED}`);
+  };
+
+  /** The entry point of a lens written `lens({ … })`: its signature is the method's, as it is written. */
+  const methodEntry = (m: SourceModule, method: NonNullable<LensSite["method"]>): ResolvedFunction => {
+    const { name, key } = method;
+    const fn = method.function as unknown as AnyNode;
+    named(m, key, name);
+    if (name === lens)
+      error(
+        m,
+        key,
+        `the method "${name}" is named like the const, which names the contract, and Solidity gives no function the name of its contract: rename one of them`,
+      );
+    if (fn.typeParameters) error(m, fn.typeParameters as Span, "the method of a lens takes no type parameter");
+    const dependencies: Uses = [];
+    const inputs = (fn.params as AnyNode[]).map((parameter) => {
+      if (parameter.type !== "Identifier" || isThisParameter(parameter))
+        return error(m, parameter, "a parameter of a lens method is a plain name with its type, as in x: uint256");
+      if (parameter.optional) return error(m, parameter, `the parameter "${parameter.name}" cannot be optional`);
+      const annotation = (parameter.typeAnnotation as AnyNode | null)?.typeAnnotation;
+      if (!annotation)
+        return error(
+          m,
+          parameter,
+          `the parameter "${parameter.name}" has no type annotation. The entry point's signature is read from the method as it is written, before a compiler erases its types. ${ANNOTATED}`,
+        );
+      return annotatedType(m, annotation as unknown as AnyNode, dependencies);
+    });
+    const returned = (fn.returnType as AnyNode | null)?.typeAnnotation as AnyNode | undefined;
+    if (!returned)
+      error(
+        m,
+        key,
+        `the method "${name}" has no return type annotation. The entry point's signature is read from the method as it is written, before a compiler erases its types. ${ANNOTATED}`,
+      );
+    const outputs = [annotatedType(m, returned as AnyNode, dependencies)];
+    walk(fn, (node) => {
+      if (is(node, "ThisExpression"))
+        error(
+          m,
+          node,
+          "the method of a lens cannot use this: a lens has one entry point, and nothing else to reach through it",
+        );
+    });
+    const body = method.function;
+    scanFunction(m, body, dependencies);
+    return {
+      name,
+      signature: { mutability: "view", inputs, outputs, origin: { module: m, node: body } },
+      body,
+      module: m,
+      dependencies,
+    };
+  };
+
   // ---- bodies ----------------------------------------------------------------------------------------------
   const functionLiteral = (m: SourceModule, raw: Span | undefined, at: Span, what: string): FunctionBody => {
     const node = raw && unwrap(raw);
@@ -537,6 +637,7 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
       const called = staticValue(m, callee);
       if (isBuiltin(called, "internal") || isBuiltin(called, "iface") || isBuiltin(called, "immutable"))
         named(m, binding.node.id, binding.name);
+      if (isBuiltin(called, "lens")) return error(m, key, "a lens cannot be used inside another lens");
       if (isBuiltin(called, "internal")) {
         takes(m, init, 2, "internal(…)");
         const helper = register<Mutable<HelperDeclaration>>(m, key, {
@@ -622,12 +723,14 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
   };
 
   // ---- the lens ------------------------------------------------------------------------------------------------------
-  const entries = functionsOf(
-    module,
-    site.functions as unknown as AnyNode,
-    site.implementation as unknown as AnyNode,
-    `contract ${lens}`,
-  );
+  const entries = site.method
+    ? [methodEntry(module, site.method)]
+    : functionsOf(
+        module,
+        site.functions as unknown as AnyNode,
+        site.implementation as unknown as AnyNode,
+        `contract ${lens}`,
+      );
 
   const immutables: { key: string; declaration: ImmutableDeclaration }[] = [];
   if (site.options) {

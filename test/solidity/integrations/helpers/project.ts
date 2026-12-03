@@ -166,9 +166,37 @@ export async function waitFor<T>(
 
 const BYTECODE = /"?bytecode"?:\s*"(0x[0-9a-f]+)"/g;
 
-/** The one lens bytecode a text holds, or undefined when it holds none or several different ones. */
+/**
+ * The fixture's lens written with lens({ … }), as a text holds it compiled: in the call a build
+ * integration writes in its place, or in the line a fixture prints of it. A minifier may drop the quotes
+ * of a key.
+ */
+const STEP = /"?name"?:\s*"step",\s*"?abi"?:\s*(\[.*?\]),\s*"?bytecode"?:\s*"(0x[0-9a-f]+)"/gs;
+const RETURNED = /"?outputs"?:\s*\[\{[^}]*?"?type"?:\s*"(\w+)"/;
+
+/** What a host serves of the lens written with lens({ … }). */
+export interface ServedStep {
+  /** The type its one function returns, by its ABI. */
+  returns: string | undefined;
+  /** Its bytecode, where the host serves one. */
+  bytecode?: string;
+}
+
+/** The lens written with lens({ … }) that a text holds, or undefined when it holds none or several different ones. */
+export const stepIn = (text: string): ServedStep | undefined => {
+  const found = new Map(
+    [...text.matchAll(STEP)].map((match) => [match[2] as string, RETURNED.exec(match[1] as string)?.[1]]),
+  );
+  const [only] = found;
+  return only && found.size === 1 ? { bytecode: only[0], returns: only[1] } : undefined;
+};
+
+/**
+ * The one bytecode of the fixture's first lens a text holds, or undefined when it holds none or several
+ * different ones. The lens written with lens({ … }) is read by {@link stepIn}, and is not counted here.
+ */
 export const bytecodeIn = (text: string): string | undefined => {
-  const found = new Set([...text.matchAll(BYTECODE)].map((match) => match[1] as string));
+  const found = new Set([...text.replace(STEP, "").matchAll(BYTECODE)].map((match) => match[1] as string));
   return found.size === 1 ? [...found][0] : undefined;
 };
 
@@ -284,19 +312,28 @@ export class Project {
       .map((file) => path.relative(this.dir, file));
   }
 
-  /** The one lens bytecode the files under a directory hold. */
-  bytecodeUnder(directory: string, skip: readonly string[] = []): string | undefined {
+  /** The text of every file under a directory, or undefined while a watcher is rewriting it. */
+  private textUnder(directory: string, skip: readonly string[]): string | undefined {
     if (!fs.existsSync(this.file(directory))) return undefined;
     try {
-      return bytecodeIn(
-        this.files([directory], skip)
-          .map((file) => fs.readFileSync(file, "latin1"))
-          .join("\n"),
-      );
+      return this.files([directory], skip)
+        .map((file) => fs.readFileSync(file, "latin1"))
+        .join("\n");
     } catch {
-      // A watcher is rewriting the directory.
       return undefined;
     }
+  }
+
+  /** The one bytecode of the fixture's first lens that the files under a directory hold. */
+  bytecodeUnder(directory: string, skip: readonly string[] = []): string | undefined {
+    const text = this.textUnder(directory, skip);
+    return text === undefined ? undefined : bytecodeIn(text);
+  }
+
+  /** The lens written with lens({ … }) that the files under a directory hold. */
+  stepUnder(directory: string, skip: readonly string[] = []): ServedStep | undefined {
+    const text = this.textUnder(directory, skip);
+    return text === undefined ? undefined : stepIn(text);
   }
 
   private spawn(args: readonly string[], env: NodeJS.ProcessEnv, detached: boolean): ChildProcess {

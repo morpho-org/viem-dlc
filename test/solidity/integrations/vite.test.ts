@@ -27,6 +27,7 @@ describeHost({
   template: "app",
   run: (project) => project.run([bin("vite"), "build"]),
   served: (project) => project.bytecodeUnder("dist"),
+  step: (project) => project.stepUnder("dist"),
   output: { directories: ["dist"] },
   async watch(project) {
     const port = await freePort();

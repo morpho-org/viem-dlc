@@ -10,7 +10,8 @@ import { describe, expect, it } from "vitest";
 import * as solidity from "../../src/solidity/index.js";
 import * as yul from "../../src/solidity/yul.js";
 
-const { address, compiledLens, contract, iface, immutable, internal, library, pure, Struct, uint256, view } = solidity;
+const { address, compiledLens, contract, iface, immutable, internal, lens, library, pure, Struct, uint256, view } =
+  solidity;
 
 describe("declarations", () => {
   it("are inert: declaring a lens module's parts runs nothing and throws nothing", () => {
@@ -56,6 +57,27 @@ describe("a lens no build integration compiled", () => {
       // The two places a lens can be, and what repairs each.
       expect(use).toThrow(/in your own source, add the build integration of the tool that loads it/);
       expect(use).toThrow(/from an installed package, that package has to ship it compiled/);
+    }
+  });
+});
+
+describe("a lens({ … }) no build integration compiled", () => {
+  const uncompiled = lens({
+    double(x: solidity.uint256): solidity.uint256 {
+      return x * 2n;
+    },
+  });
+
+  it("throws on first use, names its method and names the integrations", () => {
+    for (const use of [
+      () => uncompiled.name,
+      () => uncompiled.abi,
+      () => uncompiled.bytecode,
+      () => uncompiled.with(),
+    ]) {
+      expect(use).toThrow(/the lens written as lens\(\{ double\(…\) \{ … \} \}\) was not compiled/);
+      expect(use).toThrow(/solidity\/vite.*solidity\/next.*solidity\/register/);
+      expect(use).toThrow(/in your own source, add the build integration of the tool that loads it/);
     }
   });
 });

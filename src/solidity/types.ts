@@ -485,6 +485,51 @@ export interface Lens<N extends string, F extends Record<string, Sig>, Im> {
   ): DeploylessCall<AbiOf<F, Im>>;
 }
 
+// ---- a lens written as one method ----------------------------------------------------------------------
+/** The set of types that convert to the integer type K: its tag in the width lattice. */
+type WidthOf<K extends IntegerName> = NonNullable<IntegerBodies[K][typeof WIDTH]>;
+/** The integer type whose tag is exactly X. A plain `bigint` carries no tag, and names none. */
+type IntegerOf<X> = {
+  [K in IntegerName]: [X] extends [WidthOf<K>] ? ([WidthOf<K>] extends [X] ? K : never) : never;
+}[IntegerName];
+/**
+ * The declared type of a value a body holds: the inverse of {@link Out}, for what a method of
+ * `lens({ … })` can annotate. A type with no Solidity name, such as `bigint` or `number`, gives `never`.
+ */
+export type Declared<B> = [B] extends [never]
+  ? never
+  : [B] extends [bigint]
+    ? B extends { readonly [WIDTH]?: infer X }
+      ? IntegerOf<X> extends infer K extends IntegerName
+        ? Token<K>
+        : never
+      : never
+    : [B] extends [boolean]
+      ? Token<"bool">
+      : [B] extends [string]
+        ? Token<"string">
+        : B extends { readonly [NOMINAL]: infer S extends Elementary }
+          ? Token<S>
+          : B extends { readonly [FIELDS]: infer F extends StructFields }
+            ? StructClass<F>
+            : never;
+type DeclaredArgs<A extends readonly unknown[]> = { readonly [I in keyof A]: Declared<A[I]> };
+/** The signature of a method as it is written: its parameters' types and its return type. It is `view`. */
+export type MethodSig<M> = M extends (...args: infer A) => infer R
+  ? DeclaredArgs<A> extends infer I extends readonly SolType[]
+    ? Sig<I, [Declared<R>], "view">
+    : never
+  : never;
+export type MethodSigs<M> = { readonly [K in keyof M & string]: MethodSig<M[K]> };
+/** What `lens({ … })` takes: a method whose parameters and return value each name a Solidity type. */
+export type LensMethods<M> = {
+  readonly [K in keyof M]: M[K] extends (...args: infer A) => infer R
+    ? (
+        ...args: { [I in keyof A]: [Declared<A[I]>] extends [never] ? "a parameter names a Solidity type" : A[I] }
+      ) => [Declared<R>] extends [never] ? "the return type names a Solidity type" : R
+    : never;
+};
+
 // ---- typed Yul ---------------------------------------------------------------------------------------------
 /** Inside assembly every value is one 256-bit word. */
 export type Word = bigint | number | boolean | address | bytes32 | bytes4 | bytes | string;

@@ -56,6 +56,9 @@ class PendingResolution extends Error {
   }
 }
 
+/** solc's warning that a function's state mutability can be restricted to pure. */
+const RESTRICT_TO_PURE = "2018";
+
 type Resolver = (specifier: string, importer: string) => string | undefined;
 
 /** Reports each file a build of the module `id` reads to the host, once, the moment it is read. */
@@ -156,7 +159,12 @@ const buildOnce = (
       if (cause instanceof ConfigError) refuse(cause.message);
       throw cause;
     }
-    for (const warning of mapSolcDiagnostics(result.warnings, printed, resolved)) host.warn?.(warning);
+    // The method of lens({ … }) is view, and has no way to say pure: solc's advice to restrict it to pure
+    // asks for what cannot be written there, so it is not passed on.
+    const warnings = site.method
+      ? result.warnings.filter((warning) => warning.errorCode !== RESTRICT_TO_PURE)
+      : result.warnings;
+    for (const warning of mapSolcDiagnostics(warnings, printed, resolved)) host.warn?.(warning);
     if (!result.ok) throw new LensError(mapSolcDiagnostics(result.errors, printed, resolved));
     lenses.push({ resolved, printed, artifact: result.artifact });
   }

@@ -12,7 +12,7 @@ import { type Evm, requireAnvil, startAnvil } from "../helpers/anvil.js";
 import { positionIn } from "../helpers/harness.js";
 
 import { describeHost } from "./helpers/host-suite.js";
-import { lastPrintedBytecode, Project, waitFor } from "./helpers/project.js";
+import { lastPrintedBytecode, Project, stepIn, waitFor } from "./helpers/project.js";
 import {
   expectHostResolution,
   REFUSED,
@@ -31,6 +31,7 @@ describeHost({
   template: "app",
   run: (project) => project.run(HOOK),
   served: (_project, run) => lastPrintedBytecode(run.output),
+  step: (_project, run) => stepIn(run.output),
   async watch(project) {
     const watcher = project.start(["--watch", ...HOOK]);
     return { served: () => lastPrintedBytecode(watcher.output()), output: watcher.output, stop: watcher.stop };
@@ -43,8 +44,19 @@ describeHost({
   run: (project) => project.run([project.file(CLI), "check", "--print"]),
   // The command serves no bytecode: it prints each lens's size and, with --print, its Solidity.
   served(_project, run) {
-    const printed = /^ok {2}QuoteLens {2}src\/lens\.ts {2}(\d+) bytes\n([\s\S]*?)\n\d+ files scanned/m.exec(run.output);
+    const printed = /^ok {2}QuoteLens {2}src\/lens\.ts {2}(\d+) bytes\n([\s\S]*?)\n(?:ok {2}|\d+ files scanned)/m.exec(
+      run.output,
+    );
     return printed ? `${printed[1]} bytes\n${printed[2]}` : undefined;
+  },
+  // What the command prints of the lens written with lens({ … }): the Solidity its annotations gave.
+  step(_project, run) {
+    const printed = /^ok {2}step {2}src\/step\.ts {2}\d+ bytes\n([\s\S]*?)\n(?:ok {2}|\d+ files scanned)/m.exec(
+      run.output,
+    );
+    return printed
+      ? { returns: /function next\(uint8 x\) external view returns \((\w+)\)/.exec(printed[1] as string)?.[1] }
+      : undefined;
   },
   expected: (lens) => `${lens.bytecode.length / 2 - 1} bytes\n${lens.solidity}`,
 });

@@ -41,6 +41,7 @@ export const DECLARATION_BUILTINS: ReadonlySet<string> = new Set([
   "immutable",
   "library",
   "contract",
+  "lens",
 ]);
 
 /** Exports a body can name, besides the elementary types. */

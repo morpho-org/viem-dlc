@@ -20,6 +20,7 @@ describeHost({
   template: "app",
   run: (project) => project.run([bin("tsdown")]),
   served: (project) => project.bytecodeUnder("dist"),
+  step: (project) => project.stepUnder("dist"),
   output: { directories: ["dist"] },
   async watch(project) {
     const watcher = project.start([bin("tsdown"), "--watch"]);

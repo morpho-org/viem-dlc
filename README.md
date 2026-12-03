@@ -742,6 +742,57 @@ A lens can be written inline, in any `.ts` or `.tsx` file, in TypeScript syntax 
 meaning. A build integration compiles it with solc when the file is built or tested and puts its ABI
 and bytecode in its place, so production code holds no compiler, no parser and no lens source.
 
+A lens is written with `lens({ … })`: one method, in a const.
+
+```ts
+import { lens, uint128, uint256 } from '@morpho-org/viem-dlc/solidity'
+
+export const doubled = lens({
+  double(x: uint128): uint256 {
+    return uint256(x) * 2n
+  },
+})
+
+// doubled.abi, doubled.bytecode, and the descriptor viem's deployless calls take.
+const result = await client.readContract({ ...doubled.with(), functionName: 'double', args: [21n] })
+```
+
+The method is the lens's entry point, and what is written is what is compiled:
+
+- The const's name is the contract's name (`doubled`), so `lens({ … })` is the direct initializer of a
+  `const`.
+- The method's name, its parameters and its return type are the entry point's. Each parameter and the
+  return value is annotated with a type of the package (`uint8` to `uint256`, `int8` to `int256`,
+  `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`) or with a `Struct` class. The
+  annotation is read as a name, by the import that brings it: `bigint`, `number`, a type alias, an array
+  type and a tuple are refused where they are written.
+- The method is `view`.
+- The body can use everything described below: helpers, module constants, structs, interfaces, the
+  built-ins and `assembly`.
+
+The editor's types come from the method alone, with no plugin and no generated file. viem reads them
+off `doubled.abi`: `functionName` is `'double'`, the argument is a `bigint` and so is the result. A
+`uint8` is a `number` to viem, as it decodes one, and a struct class is an object of its fields.
+
+```ts
+export const stepped = lens({
+  next(x: uint8): uint8 {
+    return x + 1n // Solidity's uint8: reverts at 255
+  },
+})
+
+const next = await client.readContract({ ...stepped.with(), functionName: 'next', args: [254] }) // 255, a number
+```
+
+Anything else stops the build where it is written: no method or more than one, a getter, a setter, an
+async or generator method, an arrow function or a function expression under a key, a computed key, a
+spread, a missing annotation, `this`, and any use of `lens` other than the call in place. The build
+integration reads the module before its types are erased, so a lens module is built from source, as
+every integration here does.
+
+The earlier form, `contract(…).implementation(…)`, declares the signatures apart from the bodies. It
+takes several entry points and immutables, which `lens({ … })` does not take yet.
+
 ```ts
 import { contract, internal, pure, Struct, uint256 } from '@morpho-org/viem-dlc/solidity'
 
@@ -798,7 +849,7 @@ at the second. A constant is printed in place, so its name is free.
 
 | Import | What it is | Needs |
 | --- | --- | --- |
-| `@morpho-org/viem-dlc/solidity` | What a lens module imports: the types, `Struct`, `view`, `pure`, `iface`, `internal`, `immutable`, `library`, `contract`, and what a body can call | `viem` |
+| `@morpho-org/viem-dlc/solidity` | What a lens module imports: `lens`, the types, `Struct`, `view`, `pure`, `iface`, `internal`, `immutable`, `library`, `contract`, and what a body can call | `viem` |
 | `@morpho-org/viem-dlc/solidity/yul` | The opcodes of an `assembly` block | nothing |
 | `@morpho-org/viem-dlc/solidity/vite` | The plugin for Vite, Vitest, Rolldown and tsdown | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
 | `@morpho-org/viem-dlc/solidity/next` | `withSolidity`, for Next with Turbopack | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |

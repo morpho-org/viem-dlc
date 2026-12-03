@@ -27,7 +27,9 @@ import type {
   Impl,
   Internal,
   Lens,
+  LensMethods,
   Library,
+  MethodSigs,
   Mutability,
   Out,
   Sig,
@@ -289,6 +291,36 @@ export const contract = <
     };
   },
 });
+
+/**
+ * A lens written as one method: `const doubled = lens({ double(x: uint128): uint256 { … } })`.
+ *
+ * The method's name, its parameters and its return type are the entry point's, read from the method as
+ * it is written; the method is `view`, and the const names the contract. A build integration replaces
+ * the whole call with the compiled lens. Reached at run time, it means no integration ran, and the lens
+ * throws on first use.
+ */
+export const lens = <M extends Record<string, (...args: never[]) => unknown>>(
+  method: M & LensMethods<M> & ThisType<never>,
+): Lens<string, MethodSigs<M>, Record<never, never>> => {
+  const uncompiled = (): never => {
+    throw new Error(
+      `@morpho-org/viem-dlc/solidity: the lens written as lens({ ${Object.keys(method).join(", ")}(…) { … } }) was not compiled. lens({ … }) is replaced with bytecode at build time. ${REPAIR}`,
+    );
+  };
+  return {
+    get name() {
+      return uncompiled();
+    },
+    get abi() {
+      return uncompiled();
+    },
+    get bytecode() {
+      return uncompiled();
+    },
+    with: uncompiled,
+  };
+};
 
 // ---- the compiled lens ---------------------------------------------------------------------------------------
 /** The deterministic deployment proxy, present on every chain a lens is read on. */

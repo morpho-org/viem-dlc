@@ -19,6 +19,11 @@ export interface DiagnosticCase {
   /** The file the diagnostic is reported in, and the text it is reported at. */
   file: string;
   at: string;
+  /**
+   * Where else it is reported, when what fails is not in one lens: a host stops at the first lens module
+   * that fails, whichever it reaches first.
+   */
+  alsoAt?: readonly { file: string; at: string }[];
 }
 
 const LENS = "src/lens.ts";
@@ -128,6 +133,7 @@ export const QuoteLens = contract("QuoteLens", {
     message: "Invalid EVM version requested.",
     file: LENS,
     at: 'contract("QuoteLens"',
+    alsoAt: [{ file: "src/step.ts", at: "lens({" }],
   },
 ];
 

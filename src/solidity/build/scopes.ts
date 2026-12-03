@@ -14,7 +14,7 @@
 import { analyze, type Variable } from "@typescript-eslint/scope-manager";
 import type { Span } from "oxc-parser";
 
-import { isErased } from "./ast.js";
+import { type AnyNode, isErased, keyName } from "./ast.js";
 import { LensError } from "./errors.js";
 import type { ModuleBinding, SourceModule } from "./types.js";
 
@@ -111,6 +111,37 @@ export const usesModuleName = (module: SourceModule, identifier: Span): boolean 
   const analysis = analysisOf(module);
   const variable = analysis.uses.get(identifier)?.variable;
   return !!variable && analysis.moduleScope.get(variable.name) === variable;
+};
+
+/**
+ * What declares the name `identifier` uses as a type, when one declaration of the module's own scope
+ * does and nothing else can: an import, by its specifier and the name it imports (`"*"` for a namespace
+ * import, type-only imports included), or a binding of the module. Undefined for a name a type alias, an
+ * interface, a type parameter or an enum declares, for one declared more than once, and for a global.
+ */
+export const typeDeclaredBy = (
+  module: SourceModule,
+  identifier: Span,
+): { readonly source: string; readonly imported: string } | { readonly binding: ModuleBinding } | undefined => {
+  const analysis = analysisOf(module);
+  const variable = analysis.uses.get(identifier)?.variable;
+  if (!variable || analysis.moduleScope.get(variable.name) !== variable) return undefined;
+  const [def, ...others] = variable.defs;
+  if (!def || others.length) return undefined;
+  if (def.type === "ImportBinding") {
+    const specifier = def.node as unknown as AnyNode;
+    const imported =
+      specifier.type === "ImportDefaultSpecifier"
+        ? "default"
+        : specifier.type === "ImportNamespaceSpecifier"
+          ? "*"
+          : keyName(specifier.imported as Span);
+    /* v8 ignore next -- @preserve: an imported name is an identifier or a string, so the check is there for the type checker */
+    if (imported === undefined) return undefined;
+    return { source: (def.parent as unknown as { source: { value: string } }).source.value, imported };
+  }
+  const binding = module.bindings.get(variable.name);
+  return binding && binding.node === (def.node as unknown) ? { binding } : undefined;
 };
 
 /**
