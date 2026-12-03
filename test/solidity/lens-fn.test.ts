@@ -10,12 +10,11 @@ import path from "node:path";
 
 import { lens, type uint8, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { type AbiFunction, encodeFunctionData } from "viem";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { build, type LensDiagnostic, transformSync } from "../../src/solidity/build/index.js";
 
-import { requireAnvil } from "./helpers/anvil.js";
-import { useEvm } from "./helpers/core.js";
+import { type Evm, requireAnvil, startAnvil } from "./helpers/anvil.js";
 import { emitJavaScript } from "./helpers/emit.js";
 import { buildSnippet, expectRejection, positionIn, type Snippet } from "./helpers/harness.js";
 
@@ -36,6 +35,17 @@ const widened = lens({
     return wide + 1n;
   },
 });
+
+/** One Anvil for the whole file. Absent where Anvil is not installed and the run is not CI. */
+let node: Evm | undefined;
+beforeAll(async () => {
+  if (requireAnvil()) node = await startAnvil();
+});
+afterAll(() => node?.stop());
+const evm = (): Evm => {
+  if (!node) throw new Error("anvil is not running");
+  return node;
+};
 
 const functionsOf = (abi: readonly unknown[]) =>
   (abi as readonly AbiFunction[]).filter((entry) => entry.type === "function");
@@ -217,7 +227,6 @@ export const balances = contract("balances", { balance: view(Quote, address).ret
     },
   };
 
-  const evm = useEvm();
   for (const [name, { functionName, written, declared, calls }] of Object.entries(cases)) {
     it(`${name}: the same Solidity and the same ABI function entries`, async () => {
       const [fromMethod, fromDeclaration] = [await one(written), await one(declared)];
@@ -350,7 +359,6 @@ export const call = (lens: (methods: object) => unknown) => {
 });
 
 describe("the integer-width trap", () => {
-  const evm = useEvm();
   const trap = (body: string) => `import { lens, uint8, uint256 } from "${PACKAGE}";
 
 export const widened = lens({
@@ -379,8 +387,6 @@ export const widened = lens({
 });
 
 describe("a lens written in this file, compiled by the Vite plugin and read through viem", () => {
-  const evm = useEvm();
-
   it("is its compiled lens: named like its const, with the ABI its annotations declare", () => {
     expect(stepped.name).toBe("stepped");
     expect(stepped.bytecode).toMatch(/^0x60[0-9a-f]+$/);
