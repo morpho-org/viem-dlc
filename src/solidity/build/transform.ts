@@ -56,6 +56,9 @@ class PendingResolution extends Error {
   }
 }
 
+/** solc's warning that a function's state mutability can be restricted to pure. */
+const RESTRICT_TO_PURE = "2018";
+
 type Resolver = (specifier: string, importer: string) => string | undefined;
 
 /** Reports each file a build of the module `id` reads to the host, once, the moment it is read. */
@@ -78,6 +81,47 @@ const specifierNode = (module: SourceModule, specifier: string): Span => {
   return module.program;
 };
 
+/**
+ * How the stages reach other files: the host's resolver, with every answer checked before a module is
+ * read through it, and one parse of each file. The build and the lint rule read modules through the same one.
+ */
+export const moduleLoader = (options: {
+  resolveImport: Resolver;
+  readFile(file: string): string;
+  /** Every module parsed so far, by file. A stage asks about the imports of a module it has loaded. */
+  parsed: Map<string, SourceModule>;
+  /** Called with a file the moment it is read. */
+  onLoad(file: string): void;
+  /** Called with each manifest an import was decided by. */
+  onManifest(file: string): void;
+  /** The lens being built, for an error at an import. */
+  lens(): string | undefined;
+}): ModuleLoader => {
+  const { resolveImport, readFile, parsed, onLoad, onManifest, lens } = options;
+  return {
+    resolve(specifier, importer) {
+      try {
+        const file = resolveImport(specifier, importer);
+        if (file !== undefined) checkImport(specifier, importer, file, onManifest);
+        return file;
+      } catch (cause) {
+        if (!(cause instanceof ImportRefused)) throw cause;
+        const importing = parsed.get(importer) as SourceModule;
+        throw new LensError([diagnosticAt(importing, specifierNode(importing, specifier), cause.message, lens())]);
+      }
+    },
+    load(file) {
+      let module = parsed.get(file);
+      if (!module) {
+        onLoad(file);
+        module = parseModule(file, readFile(file));
+        parsed.set(file, module);
+      }
+      return module;
+    },
+  };
+};
+
 const buildOnce = (
   code: string,
   id: string,
@@ -92,33 +136,17 @@ const buildOnce = (
   const dependencies = new Set<string>();
   /** The lens being built, for an error at an import. */
   let lens: string | undefined;
-  const loader: ModuleLoader = {
-    resolve(specifier, importer) {
-      try {
-        const file = resolveImport(specifier, importer);
-        if (file !== undefined)
-          checkImport(specifier, importer, file, (manifest) => {
-            report(manifest);
-            dependencies.add(manifest);
-          });
-        return file;
-      } catch (cause) {
-        if (!(cause instanceof ImportRefused)) throw cause;
-        // A stage asks about the imports of a module it has loaded.
-        const importing = parsed.get(importer) as SourceModule;
-        throw new LensError([diagnosticAt(importing, specifierNode(importing, specifier), cause.message, lens)]);
-      }
+  const loader = moduleLoader({
+    resolveImport,
+    readFile,
+    parsed,
+    onLoad: report,
+    onManifest(manifest) {
+      report(manifest);
+      dependencies.add(manifest);
     },
-    load(file) {
-      let module = parsed.get(file);
-      if (!module) {
-        report(file);
-        module = parseModule(file, readFile(file));
-        parsed.set(file, module);
-      }
-      return module;
-    },
-  };
+    lens: () => lens,
+  });
   let module = parsed.get(id);
   if (!module || module.code !== code) {
     module = parseModule(id, code);
@@ -156,7 +184,12 @@ const buildOnce = (
       if (cause instanceof ConfigError) refuse(cause.message);
       throw cause;
     }
-    for (const warning of mapSolcDiagnostics(result.warnings, printed, resolved)) host.warn?.(warning);
+    // The method of lens({ … }) is view, and has no way to say pure: solc's advice to restrict it to pure
+    // asks for what cannot be written there, so it is not passed on.
+    const warnings = site.method
+      ? result.warnings.filter((warning) => warning.errorCode !== RESTRICT_TO_PURE)
+      : result.warnings;
+    for (const warning of mapSolcDiagnostics(warnings, printed, resolved)) host.warn?.(warning);
     if (!result.ok) throw new LensError(mapSolcDiagnostics(result.errors, printed, resolved));
     lenses.push({ resolved, printed, artifact: result.artifact });
   }

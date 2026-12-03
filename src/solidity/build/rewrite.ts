@@ -2,9 +2,9 @@
  * Rewrite: the module as production gets it.
  *
  * Each lens expression becomes a call to the runtime entry's `compiledLens` with the lens's name, ABI
- * and bytecode. What only the removed bodies used goes too: the lens's own declarations that nothing
- * else in the module reads, and the import specifiers that are then unused. An exported declaration
- * stays, because another module may read it.
+ * and bytecode, and the name of its method where it is written `lens(…)`. What only the removed bodies
+ * used goes too: the lens's own declarations that nothing else in the module reads, and the import
+ * specifiers that are then unused. An exported declaration stays, because another module may read it.
  *
  * "Reads" is decided by binding, not by spelling: the scope analysis says which identifiers use a
  * module-level binding, as a value or as a type. A property key, a label, or a parameter or local of the
@@ -66,6 +66,7 @@ export function rewrite(module: SourceModule, lenses: readonly BuiltLens[]): str
       abi: artifact.abi,
       bytecode: artifact.bytecode,
       immutables: resolved.immutables.map((immutable) => immutable.key),
+      method: resolved.site.method?.name,
     };
     edits.push([node.start, node.end, `/*#__PURE__*/ ${wrapper}(${JSON.stringify(compiled)})`]);
     removed.push([node.start, node.end]);

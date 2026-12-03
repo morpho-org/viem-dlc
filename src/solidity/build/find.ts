@@ -23,6 +23,9 @@
  * declaration of the same name that may be a value, such as a namespace, leaves a use the scope analysis
  * cannot tell from the package's: that use is a located error too.
  */
+
+import type { Span } from "oxc-parser";
+
 import { type AnyNode, is, keyName, unwrap, walk } from "./ast.js";
 import { MENTIONS_PACKAGE, SOLIDITY_SPECIFIER } from "./builtins.js";
 import { fail, failOnExtraArgument } from "./errors.js";
@@ -35,6 +38,12 @@ export const mentionsPackage = (code: string): boolean => MENTIONS_PACKAGE.test(
 
 const NOT_A_LENS =
   "contract is written in one expression with its implementation, as contract(name, functions).implementation({ … }): used in any other way, a lens is not compiled";
+
+const NOT_A_LENS_CALL =
+  "lens is called in place with its one method, as const name = lens({ method(x: uint256): uint256 { … } }): used in any other way, a lens is not compiled";
+
+const ONE_METHOD =
+  "a lens has exactly one method, written as a method: const name = lens({ method(x: uint256): uint256 { … } })";
 
 const LOADED_AT_RUN_TIME = `this loads the package when the module runs, where a contract taken from it is not seen, and a lens written with it is not compiled. Import the package's names with an import declaration, as import { contract } from "${SOLIDITY_SPECIFIER}"`;
 
@@ -57,6 +66,70 @@ const loadedAtRunTime = (node: AnyNode): string | undefined => {
     ? specifier.quasis.map((quasi) => quasi.value.cooked).join("\0")
     : keyName(specifier);
 };
+
+/**
+ * The site of the call lens(…) that initializes the const `name`: its one method is the entry point, and
+ * the object given before it, when there is one, lists the immutables the lens captures. The const names
+ * the contract. Solidity gives no function the name of its contract, so where the method is named like
+ * the const, the contract is the const's name followed by `Lens`.
+ */
+export function lensCall(
+  module: SourceModule,
+  node: Span & { readonly arguments: readonly Span[] },
+  name: string,
+): LensSite {
+  const written = node.arguments.map(unwrap);
+  const [captures, literal] = written.length > 1 ? written : [undefined, written[0]];
+  if (captures && !is(captures, "ObjectExpression"))
+    return fail(
+      module,
+      captures,
+      "the captures of a lens are an object literal written in place, which lists its immutables: lens({ vault }, { … })",
+      name,
+    );
+  if (!is(literal, "ObjectExpression"))
+    return fail(module, literal ?? node, "lens(…) takes an object literal written in place, with one method", name);
+  failOnExtraArgument(module, node, 2, "lens(…)", name);
+  const [property, second] = literal.properties;
+  if (!property || second) return fail(module, second ?? literal, ONE_METHOD, name);
+  if (is(property, "SpreadElement"))
+    return fail(
+      module,
+      property,
+      "a lens cannot spread another object into its methods: its one method is written in place",
+      name,
+    );
+  if (property.computed)
+    return fail(
+      module,
+      property.key,
+      "the method of a lens has a plain name, not a computed key: the name is the entry point's",
+      name,
+    );
+  if (property.kind !== "init")
+    return fail(module, property, "the method of a lens is a method, not a getter or a setter", name);
+  const fn = property.value as unknown as AnyNode;
+  if (!property.method || !is(fn, "FunctionExpression"))
+    return fail(
+      module,
+      property,
+      "the method of a lens is written as a method, name(x: uint256): uint256 { … }, not as an arrow function, a function expression or another value under a key",
+      name,
+    );
+  if (fn.async || fn.generator)
+    return fail(module, property, "the method of a lens cannot be async or a generator", name);
+  const key = keyName(property.key);
+  if (key === undefined) return fail(module, property.key, "the method of a lens has a plain name", name);
+  return {
+    node: node as never,
+    declaration: node as never,
+    name: key === name ? `${name}Lens` : name,
+    functions: literal,
+    options: undefined,
+    implementation: literal,
+    method: { name: key, key: property.key, function: fn, captures },
+  };
+}
 
 export function find(module: SourceModule): LensSite[] {
   const sites: LensSite[] = [];
@@ -84,11 +157,40 @@ export function find(module: SourceModule): LensSite[] {
     return imported(object) === "*" ? object : undefined;
   };
 
-  /** The uses of `contract` that are the start of a lens. */
+  /** What each initializer initializes: the declarator, and the kind of its declaration. */
+  const initializes = new Map<AnyNode, { readonly id: AnyNode; readonly kind: string }>();
+  walk(program, (node) => {
+    if (!is(node, "VariableDeclaration")) return;
+    for (const declarator of node.declarations)
+      if (declarator.init)
+        initializes.set(unwrap(declarator.init), { id: declarator.id as unknown as AnyNode, kind: node.kind });
+  });
+
+  /** The site of a call of `lens`, which is the direct initializer of a const. */
+  const lensSite = (node: AnyNode & { readonly arguments: readonly Span[] }): LensSite => {
+    const owner = initializes.get(node);
+    if (owner?.kind !== "const" || !is(owner.id, "Identifier"))
+      return fail(
+        module,
+        node,
+        "lens(…) is the direct initializer of a const, whose name is the contract's: const name = lens({ … })",
+      );
+    const name = owner.id.name;
+    const refused = refusedName(name);
+    if (refused) return fail(module, owner.id, refused);
+    return lensCall(module, node, name);
+  };
+
+  /** The uses of `contract` and of `lens` that are the start of a lens. */
   const used = new Set<AnyNode>();
   walk(program, (node) => {
     if (!is(node, "CallExpression")) return;
     const callee = unwrap(node.callee);
+    if (imported(callee) === "lens" || namespaceOf(callee, "lens")) {
+      used.add(callee);
+      sites.push(lensSite(node as never));
+      return;
+    }
     if (!is(callee, "MemberExpression") || callee.computed || callee.property.name !== "implementation") return;
     const declaration = unwrap(callee.object);
     if (!is(declaration, "CallExpression")) return;
@@ -138,13 +240,17 @@ export function find(module: SourceModule): LensSite[] {
       for (const specifier of node.specifiers)
         if (specifier.exportKind !== "type" && keyName(specifier.local) === "contract")
           fail(module, specifier, NOT_A_LENS);
+        else if (specifier.exportKind !== "type" && keyName(specifier.local) === "lens")
+          fail(module, specifier, NOT_A_LENS_CALL);
     const namespace = namespaceOf(node);
     if (namespace) {
       namespaceReads.add(namespace);
       if (namespaceOf(node, "contract") && !used.has(node)) fail(module, node, NOT_A_LENS);
+      if (namespaceOf(node, "lens") && !used.has(node)) fail(module, node, NOT_A_LENS_CALL);
     }
     const name = imported(node);
     if (name === "contract" && !used.has(node)) fail(module, node, NOT_A_LENS);
+    if (name === "lens" && !used.has(node)) fail(module, node, NOT_A_LENS_CALL);
     if (name === "*" && !namespaceReads.has(node))
       fail(
         module,

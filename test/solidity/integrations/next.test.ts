@@ -49,6 +49,7 @@ describeHost({
   run: (project) => project.run([bin("next"), "build"]),
   // The server bundles of the page and of the route handler both hold the lens.
   served: (project) => project.bytecodeUnder(".next/server"),
+  step: (project) => project.stepUnder(".next/server"),
   output: { directories: [".next"], caches: [".next/cache"] },
   watch: (project) => watchDev(project),
   // With server fast refresh, Next can keep serving a module whose loader once failed, after Turbopack
@@ -77,7 +78,7 @@ describe("Next with Turbopack, beyond the shared suite", { timeout: 240_000 }, (
     const { url: rpc } = (evm as Evm).client.transport as { url?: string };
     expect(rpc).toMatch(/^http:/);
     const response = await waitFor(
-      () => dev.get<{ quote: Record<string, string> }>(`/api/quote?rpc=${rpc}`),
+      () => dev.get<{ quote: Record<string, string>; next: unknown }>(`/api/quote?rpc=${rpc}`),
       "the route to answer",
       dev.server.output,
     );
@@ -87,6 +88,8 @@ describe("Next with Turbopack, beyond the shared suite", { timeout: 240_000 }, (
       fee: String(18n * 10n ** 18n),
       net: String(5982n * 10n ** 18n),
     });
+    // The lens written with lens({ … }): a uint8 result, which viem decodes as a number.
+    expect(response.next).toBe(255);
   });
 
   it("a webpack build stops at once, naming Turbopack", async () => {

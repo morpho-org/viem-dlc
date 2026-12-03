@@ -20,6 +20,7 @@ describeHost({
   template: "app",
   run: (project) => project.run([bin("tsdown")]),
   served: (project) => project.bytecodeUnder("dist"),
+  step: (project) => project.stepUnder("dist"),
   output: { directories: ["dist"] },
   async watch(project) {
     const watcher = project.start([bin("tsdown"), "--watch"]);
@@ -34,10 +35,14 @@ describe("a tsdown bundle, beyond the shared suite", { timeout: 120_000 }, () =>
       const built = await project.run([bin("tsdown"), "--sourcemap"]);
       expect(built.ok, built.output).toBe(true);
       expect(project.bytecodeUnder("dist", ["dist/index.mjs.map"])).toBe((await project.expectedLens()).bytecode);
-      expect(expectNoLensSourceInMaps(project, "dist")).toEqual({
-        external: ["dist/index.mjs.map"],
+      // The runtime entry reads lenses with viem's call, which viem splits in two chunks of its own. Each
+      // is named with a hash of what it holds.
+      const found = expectNoLensSourceInMaps(project, "dist");
+      const unhashed = (files: readonly string[]) => files.map((file) => file.replace(/-[\w-]{8}\.mjs/, "-*.mjs"));
+      expect({ ...found, external: unhashed(found.external), linked: unhashed(found.linked) }).toEqual({
+        external: ["dist/call-*.mjs.map", "dist/ccip-*.mjs.map", "dist/index.mjs.map"],
         inline: [],
-        linked: ["dist/index.mjs"],
+        linked: ["dist/call-*.mjs", "dist/ccip-*.mjs", "dist/index.mjs"],
       });
     } finally {
       project.remove();

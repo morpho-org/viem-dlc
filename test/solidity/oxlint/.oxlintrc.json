@@ -1,0 +1,5 @@
+{
+  "jsPlugins": ["../../../dist/solidity/build/adapters/oxlint.js"],
+  "categories": { "correctness": "off" },
+  "rules": { "viem-dlc/no-js-call-in-lens": "error" }
+}

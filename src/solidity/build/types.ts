@@ -101,9 +101,10 @@ export type ModuleExport =
 
 /**
  * One parsed file. Produced by `module.ts`, which is the only module that calls the TypeScript parser.
- * Type annotations, generics and `as` are part of the tree and are skipped by every later stage: the
- * transform reads no TypeScript type, so a module means the same read from `.ts` source and from a
- * package's built `.js`.
+ * Type annotations, generics and `as` are part of the tree and are skipped by every later stage, with
+ * one exception: the method of a lens written `lens({ … })` declares its signature in its annotations,
+ * which `resolve` reads as names, never as TypeScript types. Everything else means the same read from
+ * `.ts` source and from a package's built `.js`.
  */
 export interface SourceModule {
   /** Absolute path. */
@@ -152,16 +153,25 @@ export interface LensDiagnostic extends SourcePosition {
 // =====================================================================================================
 
 /**
- * One `contract(name, functions, options?).implementation({ … })` whose `contract` is imported from the
- * package directly. Found at any nesting depth. `find` checks the shape (lens parts are
- * literals written in place) and nothing else.
+ * One lens, in either of the two forms it is written in, where `lens` or `contract` is imported from
+ * the package directly. Found at any nesting depth. `find` checks the shape (lens parts are literals
+ * written in place) and nothing else.
+ *
+ * - `const name = lens({ method(x: uint256): uint256 { … } })`, or `lens({ vault }, { … })` with the
+ *   immutables it captures first: `method` is set. The call is both `node` and `declaration`, and
+ *   the object literal that holds the method is both `functions` and `implementation`.
+ * - `contract(name, functions, options?).implementation({ … })`: `method` is absent.
+ *
+ * Both are front ends to one {@link ResolvedLens}: no printer reads which form was written. After
+ * `resolve`, only two things do: the orchestrator's choice of which solc warnings to pass on, and the
+ * rewrite, which tells the runtime the method's name so that the compiled lens can read it in batches.
  */
 export interface LensSite {
   /** The whole expression, which `rewrite` replaces. */
   readonly node: CallExpression;
   /** The inner `contract(…)` call. */
   readonly declaration: CallExpression;
-  /** The contract's name, from the string literal given first. */
+  /** The contract's name: the string literal given first to `contract`, or the const a `lens(…)` initializes. */
   readonly name: string;
   /** The entry-point signatures: the object literal given second. */
   readonly functions: ObjectExpression;
@@ -169,6 +179,18 @@ export interface LensSite {
   readonly options: ObjectExpression | undefined;
   /** The object literal given to `.implementation`. */
   readonly implementation: ObjectExpression;
+  /**
+   * The one method of a lens written `lens({ … })`: its name, the key that names it, and the function.
+   * Its signature is read from the annotations of `function`, which is why a module holding this form
+   * is read before a compiler erases them. `captures` is the object literal given before the method, if
+   * any: it lists the lens's immutables, as `immutables` of `options` does for the other form.
+   */
+  readonly method?: {
+    readonly name: string;
+    readonly key: Span;
+    readonly function: FunctionNode;
+    readonly captures: ObjectExpression | undefined;
+  };
 }
 
 // =====================================================================================================

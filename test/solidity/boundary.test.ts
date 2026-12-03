@@ -1,10 +1,12 @@
 /**
  * The import boundaries of `src/solidity`.
  *
- * - The `solidity` subpath and the rest of the package do not import each other, so a user who only
- *   wants caching pays for nothing here.
- * - The runtime half (`src/solidity` without `build/`) imports only viem and itself: no parser, no
- *   compiler, no Node built-in, nothing from the build half.
+ * - The rest of the package does not import the `solidity` subpath, so a user who only wants caching
+ *   pays for nothing here.
+ * - The `solidity` subpath imports one module of the rest of the package: the lens reader, which the
+ *   runtime half reads a compiled lens in batches with. The build half imports none.
+ * - The runtime half (`src/solidity` without `build/`) imports only viem, the lens reader and itself: no
+ *   parser, no compiler, no Node built-in, nothing from the build half.
  * - Only the build half imports solc, the TypeScript parser, the resolver and the scope analyzer, which
  *   are optional peer dependencies, each pinned to one version for development.
  * - The parser and the scope analyzer are each called from one module.
@@ -83,6 +85,9 @@ const packageOf = (specifier: string) =>
     .slice(0, specifier.startsWith("@") ? 2 : 1)
     .join("/");
 
+/** The one module of the rest of the package that src/solidity imports. */
+const READ_LENS = path.join("actions", "read-lens.js");
+
 const BUILD_ONLY = ["solc", "oxc-parser", "oxc-resolver", "@typescript-eslint/scope-manager"];
 
 describe("src/solidity import boundaries", () => {
@@ -103,23 +108,30 @@ describe("src/solidity import boundaries", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("src/solidity imports nothing from the rest of the package", () => {
-    const offenders = imports
+  it("src/solidity imports one module of the rest of the package: its runtime half, the lens reader", () => {
+    const edges = imports
       .filter(({ file }) => inside(SOLIDITY, file))
       .flatMap(({ file, specifiers }) =>
         specifiers
           .filter(({ target }) => target && !inside(SOLIDITY, target))
-          .map(({ specifier }) => `${relative(file)} -> ${specifier}`),
+          .map(({ target }) => `${relative(file)} -> ${relative(target as string)}`),
       );
-    expect(offenders).toEqual([]);
+    // The runtime entry calls it, and the editor's types name its parameters and its result.
+    expect(edges.sort()).toEqual(
+      ["index.ts", "types.ts"].map((file) => `${path.join("solidity", file)} -> ${READ_LENS}`),
+    );
   });
 
-  it("the runtime half imports only viem and itself", () => {
+  it("the runtime half imports only viem, the lens reader and itself", () => {
     const offenders = imports
       .filter(({ file }) => inside(SOLIDITY, file) && !inside(BUILD, file))
       .flatMap(({ file, specifiers }) =>
         specifiers
-          .filter(({ specifier, target }) => (target ? inside(BUILD, target) : packageOf(specifier) !== "viem"))
+          .filter(({ specifier, target }) =>
+            target
+              ? inside(BUILD, target) || (!inside(SOLIDITY, target) && relative(target) !== READ_LENS)
+              : packageOf(specifier) !== "viem",
+          )
           .map(({ specifier }) => `${relative(file)} -> ${specifier}`),
       );
     expect(offenders).toEqual([]);

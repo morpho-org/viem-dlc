@@ -27,6 +27,7 @@ describeHost({
   template: "app",
   run: (project) => project.run([bin("vite"), "build"]),
   served: (project) => project.bytecodeUnder("dist"),
+  step: (project) => project.stepUnder("dist"),
   output: { directories: ["dist"] },
   async watch(project) {
     const port = await freePort();
@@ -60,9 +61,11 @@ describe("a Vite build, beyond the shared suite", { timeout: 120_000 }, () => {
 
   describe("with source maps", () => {
     it.each([
-      { sourcemap: "true", kind: "in files the scripts name", expected: { external: 1, inline: 0, linked: 1 } },
-      { sourcemap: "inline", kind: "inline in the scripts", expected: { external: 0, inline: 1, linked: 0 } },
-      { sourcemap: "hidden", kind: "in files no script names", expected: { external: 1, inline: 0, linked: 0 } },
+      // Two scripts: the application's, and the chunk viem loads on demand from its call, which the runtime
+      // entry reads lenses with.
+      { sourcemap: "true", kind: "in files the scripts name", expected: { external: 2, inline: 0, linked: 2 } },
+      { sourcemap: "inline", kind: "inline in the scripts", expected: { external: 0, inline: 2, linked: 0 } },
+      { sourcemap: "hidden", kind: "in files no script names", expected: { external: 2, inline: 0, linked: 0 } },
     ])("$kind, no map holds a lens body", async ({ sourcemap, expected }) => {
       project.clean();
       const run = await project.run([bin("vite"), "build", "--sourcemap", sourcemap]);

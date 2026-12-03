@@ -5,11 +5,14 @@
  * JavaScript, so the stubs carry types for the editor and do nothing at run time: a declaration
  * (`Struct`, `iface`, `view`, `internal`, `immutable`) returns an inert value, and anything that only
  * means something inside a body throws when called. The one part that runs is {@link compiledLens},
- * which the build integration puts in place of each `contract(…).implementation(…)`.
+ * which the build integration puts in place of each lens. A compiled lens reads itself in batches with
+ * the package's lens reader, which is the one thing this entry takes from the rest of the package.
  *
  * This entry holds no parser, no compiler and no implementation of any built-in.
  */
-import { encodeAbiParameters, getContractAddress, type Hex, type Abi as ViemAbi, zeroAddress } from "viem";
+import { type Client, encodeAbiParameters, getContractAddress, type Hex, type Abi as ViemAbi, zeroAddress } from "viem";
+
+import { readLens } from "../actions/read-lens.js";
 
 import type * as Types from "./types.js";
 import type {
@@ -18,6 +21,7 @@ import type {
   Block,
   CallOptions,
   DeploylessCall,
+  EachOptions,
   Handle,
   Iface,
   Immutable,
@@ -27,7 +31,9 @@ import type {
   Impl,
   Internal,
   Lens,
+  LensMethods,
   Library,
+  MethodLens,
   Mutability,
   Out,
   Sig,
@@ -290,21 +296,57 @@ export const contract = <
   },
 });
 
+/** The methods `lens` takes: one, whose name, parameters and return type are the entry point's. */
+type Methods = Record<string, (...args: never[]) => unknown>;
+
+/**
+ * A lens written as one method: `const doubled = lens({ double(x: uint128): uint256 { … } })`.
+ *
+ * The method's name, its parameters and its return type are the entry point's, read from the method as
+ * it is written; the method is `view`, and the const names the contract. The immutables the method uses
+ * are listed first: `lens({ vault }, { sharesOf(owner: address): uint256 { … } })`. A build integration
+ * replaces the whole call with the compiled lens. Reached at run time, it means no integration ran, and
+ * the lens throws on first use.
+ */
+export function lens<M extends Methods>(
+  method: M & LensMethods<M> & ThisType<never>,
+): MethodLens<M, Record<never, never>>;
+export function lens<C extends Immutables, M extends Methods>(
+  captures: C,
+  method: M & LensMethods<M> & ThisType<never>,
+): MethodLens<M, ImmutableTypes<C>>;
+export function lens(...written: readonly object[]): unknown {
+  const uncompiled = (): never => {
+    throw new Error(
+      `@morpho-org/viem-dlc/solidity: the lens written as lens({ ${Object.keys(written.at(-1) ?? {}).join(", ")}(…) { … } }) was not compiled. lens({ … }) is replaced with bytecode at build time. ${REPAIR}`,
+    );
+  };
+  return Object.defineProperties(uncompiled, {
+    name: { get: uncompiled },
+    abi: { get: uncompiled },
+    bytecode: { get: uncompiled },
+    with: { value: uncompiled },
+    each: { value: uncompiled },
+  });
+}
+
 // ---- the compiled lens ---------------------------------------------------------------------------------------
 /** The deterministic deployment proxy, present on every chain a lens is read on. */
 export const CREATE2_FACTORY = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
 /** The salt every lens is deployed under, so a lens has one counterfactual address per chain. */
 export const CREATE2_SALT: Hex = `${zeroAddress}51A1E51A1E51A1E51A1E51A1`;
 
-/** What a build integration writes in place of `contract(…).implementation(…)`. */
+/** What a build integration writes in place of a lens. */
 export interface CompiledLensArtifact {
   readonly name: string;
   /** solc's ABI, constructor included. */
   readonly abi: ViemAbi;
   /** Creation bytecode, without constructor arguments. */
   readonly bytecode: Hex;
-  /** The keys of `contract`'s `immutables`, in constructor order. */
+  /** The names `with({ … })` takes, in constructor order. */
   readonly immutables: readonly string[];
+  /** The one method of a lens written `lens({ … })`, which `each` reads. Absent for `contract(…)`. */
+  readonly method?: string;
 }
 
 /**
@@ -313,12 +355,14 @@ export interface CompiledLensArtifact {
  * @internal
  */
 export function compiledLens(artifact: CompiledLensArtifact): Lens<string, Record<string, Sig>, Record<string, never>> {
-  const { name, abi, bytecode, immutables } = artifact;
+  const { name, abi, bytecode, immutables, method } = artifact;
   const constructorInputs = abi.find((item) => item.type === "constructor")?.inputs ?? [];
   const withImmutables = (values: Readonly<Record<string, unknown>> = {}): DeploylessCall<ViemAbi> => {
     const args = immutables.map((key) => {
       if (!(key in values)) throw new Error(`@morpho-org/viem-dlc/solidity: ${name}.with(…) is missing "${key}".`);
-      return values[key];
+      const value = values[key];
+      // A contract as viem holds one stands for its address.
+      return typeof value === "object" && value !== null && "address" in value ? value.address : value;
     });
     const initcode: Hex = args.length
       ? `${bytecode}${encodeAbiParameters(constructorInputs, args).slice(2)}`
@@ -330,11 +374,28 @@ export function compiledLens(artifact: CompiledLensArtifact): Lens<string, Recor
       factoryData: `${CREATE2_SALT}${initcode.slice(2)}`,
     };
   };
-  return Object.freeze({ name, abi, bytecode, with: withImmutables }) as unknown as Lens<
-    string,
-    Record<string, Sig>,
-    Record<string, never>
-  >;
+  type Compiled = Lens<string, Record<string, Sig>, Record<string, never>>;
+  if (method === undefined) return Object.freeze({ name, abi, bytecode, with: withImmutables }) as unknown as Compiled;
+
+  const called = (): never => {
+    throw new Error(
+      `@morpho-org/viem-dlc/solidity: the lens ${name} is called as a function only inside the body of another lens, where the call is compiled. To read it, use ${name}.each(client, args), or pass ${name}.with(…) to viem.`,
+    );
+  };
+  const each = (
+    client: Client,
+    args: readonly unknown[],
+    { with: values, ...options }: EachOptions & { readonly with?: Readonly<Record<string, unknown>> } = {},
+  ) => readLens(client, { ...withImmutables(values), functionName: method, args, ...options });
+  return Object.freeze(
+    Object.defineProperties(called, {
+      name: { value: name, enumerable: true },
+      abi: { value: abi, enumerable: true },
+      bytecode: { value: bytecode, enumerable: true },
+      with: { value: withImmutables, enumerable: true },
+      each: { value: each, enumerable: true },
+    }),
+  ) as unknown as Compiled;
 }
 
 // ---- built-ins --------------------------------------------------------------------------------------------------
