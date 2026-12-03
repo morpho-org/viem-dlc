@@ -19,7 +19,7 @@ import {
 /** The lens, with the two operands of `and` in the order given. */
 const lens = (first: string, second: string): FixturePair => ({
   ts: `
-    import { address, assembly, bool, contract, internal, Struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
+    import { address, assembly, bool, internal, lens, Struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
     import { and, gas, gt, mload, mstore, returndatasize, staticcall } from "@morpho-org/viem-dlc/solidity/yul";
 
     // balanceOf(address), left-aligned in a word.
@@ -44,10 +44,10 @@ const lens = (first: string, second: string): FixturePair => ({
       return o;
     });
 
-    export const BalanceLens = contract("BalanceLens", {
-      balanceOf: view(address, address).returns(Balance),
-    }).implementation({
-      balanceOf: (token, holder) => tryBalanceOf(token, holder),
+    export const BalanceLens = lens({
+      balanceOf(token: address, holder: address): Balance {
+        return tryBalanceOf(token, holder);
+      },
     });
   `,
   solidity: `

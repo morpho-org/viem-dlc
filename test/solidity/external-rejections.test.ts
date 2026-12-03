@@ -7,7 +7,7 @@ import { describe, it } from "vitest";
 import { expectRejection, positionIn } from "./helpers/harness.js";
 
 const HEAD = `import {
-  abi, address, block, bytes, codeSize, contract, gasleft, iface, immutable, internal, keccak256, library, pure,
+  abi, address, block, bytes, codeSize, gasleft, iface, immutable, internal, keccak256, lens, library, pure,
   require, staticcall, string, Struct, uint160, uint256, view,
 } from "@morpho-org/viem-dlc/solidity";
 
@@ -19,17 +19,15 @@ const double = internal(pure(uint256).returns(uint256), (x) => x * 2n);
 const Fixed = library("Fixed", { half: pure(uint256).returns(uint256) }).implementation({ half: (x) => x / 2n });
 `;
 
-/** A lens whose entry point `f(feed, x, data)` has this body. */
-const lens = (body: string, { head = "", options = "{ immutables: { FEED } }" } = {}) => `${HEAD}${head}
-export const Lens = contract(
-  "Lens",
-  { f: view(address, uint256, bytes).returns(uint256), g: view(uint256).returns(uint256) },
-  ${options},
-).implementation({
-  f(feed, x, data) {
+/**
+ * A lens whose method `f(feed, x, data)` has this body. It captures FEED where the body names it, as a lens
+ * captures exactly the immutables it uses, unless `captures` lists others.
+ */
+const lens = (body: string, { head = "", captures = /\bFEED\b/.test(body) ? "{ FEED }" : "" } = {}) => `${HEAD}${head}
+export const Lens = lens(${captures ? `${captures}, ` : ""}{
+  f(feed: address, x: uint256, data: bytes): uint256 {
     ${body}
   },
-  g: (x) => x,
 });
 `;
 
@@ -37,11 +35,12 @@ export const Lens = contract(
 const refuses = async (code: string, message: string, at: string) =>
   expectRejection(code, { message, ...positionIn(code, at), source: "transform" });
 
-const THIS = "this only calls an entry point: this.f(…)";
+const THIS =
+  "the method of a lens cannot use this: a lens calls another by its name, and a try around that call makes it external";
 const INTERFACE = "an interface is used as I(address) for a handle, I.f.selector for a selector, or I.f.encode(…)";
 const HANDLE = "The options of a call are written where the call is made: I(address, { gas: … }).f(…)";
 const OPTIONS = "the options of a call are written { gas: … }";
-const TRY = "the block of a try holds one external call, bare or assigned";
+const TRY = "the block of a try holds one external call or one call of another lens, bare or assigned";
 const NOT_COPIED = "this local's type cannot be copied from its initializer";
 
 describe("rejections: this", () => {
@@ -57,16 +56,16 @@ describe("rejections: this", () => {
 describe("rejections: immutables", () => {
   it("one a body reads and the contract does not list", async () => {
     await refuses(
-      lens("return FEED.price(feed) + x;", { options: "{}" }),
-      '"FEED" is not listed in the immutables of Lens',
+      lens("return FEED.price(feed) + x;", { captures: "" }),
+      '"FEED" is an immutable this lens does not capture',
       "FEED.price(feed)",
     );
   });
 
   it("one the contract lists twice", async () => {
     await refuses(
-      lens("return FEED.price(feed) + x;", { options: "{ immutables: { first: FEED, second: FEED } }" }),
-      '"second" lists an immutable the contract already lists',
+      lens("return FEED.price(feed) + x;", { captures: "{ first: FEED, second: FEED }" }),
+      '"second" lists an immutable the lens already captures',
       "FEED }",
     );
   });
@@ -74,16 +73,12 @@ describe("rejections: immutables", () => {
 
 describe("rejections: declarations", () => {
   it("an immutables entry that does not name an immutable", async () => {
-    await refuses(
-      lens("return x;", { options: "{ immutables: { WAD } }" }),
-      '"WAD" must name a module-level immutable(…)',
-      "WAD }",
-    );
+    await refuses(lens("return x;", { captures: "{ WAD }" }), '"WAD" must name a module-level immutable(…)', "WAD }");
   });
 
   it("an immutable of something that is not a type", async () => {
     await refuses(
-      lens("return x;", { head: "const NAME = immutable(WAD);", options: "{ immutables: { NAME } }" }),
+      lens("return x;", { head: "const NAME = immutable(WAD);", captures: "{ NAME }" }),
       "this is not a type",
       "WAD);",
     );
@@ -144,9 +139,10 @@ describe("rejections: declarations", () => {
 });
 
 describe("rejections: libraries", () => {
-  const library = (signature: string, body: string) =>
+  const library = (signature: string, body: string, captures = "") =>
     lens("return Outside.f(x);", {
       head: `const Outside = library("Outside", { f: ${signature} }).implementation({ f: ${body} });`,
+      captures,
     });
 
   it("a library function that calls a helper of the contract", async () => {
@@ -159,7 +155,7 @@ describe("rejections: libraries", () => {
 
   it("a library function that reads an immutable of the contract", async () => {
     await refuses(
-      library("view(uint256).returns(uint256)", "(y) => y + FEED.price(address(0))"),
+      library("view(uint256).returns(uint256)", "(y) => y + FEED.price(address(0))", "{ FEED }"),
       'a library function cannot use "FEED"',
       "FEED.price(address(0))",
     );
@@ -360,7 +356,7 @@ describe("rejections: the type of a local initialized by a call", () => {
     ["an interface", "FEED.nope(feed)", 'interface IFeed declares no function "nope"'],
     ["a handle made in place", "IFeed(feed).nope(feed)", 'interface IFeed declares no function "nope"'],
     ["a library", "Fixed.nope(x)", 'library Fixed declares no function "nope"'],
-    ["the lens", "this.nope(x)", 'contract Lens declares no function "nope"'],
+    ["the lens", "this.nope(x)", THIS],
   ])("a function %s does not declare", async (_, call, message) => {
     await refuses(lens(`const y = ${call};\n    return y;`), message, call);
   });
@@ -405,8 +401,9 @@ describe("rejections: solc's, at the TypeScript they were printed from", () => {
     await solc(lens("FEED.nope(feed);\n    return x;"), 'Member "nope" not found', "FEED.nope(feed)");
   });
 
+  // A lens has no this, so the transform refuses the call before solc sees it.
   it("an entry point the lens does not have", async () => {
-    await solc(lens("this.nope(x);\n    return x;"), 'Member "nope" not found', "this.nope(x)");
+    await refuses(lens("this.nope(x);\n    return x;"), THIS, "this.nope(x)");
   });
 
   it("gas that is not a number", async () => {
@@ -419,18 +416,19 @@ describe("rejections: solc's, at the TypeScript they were printed from", () => {
 
   it("an immutable of a type that cannot be one", async () => {
     await solc(
-      lens("return x;", { head: "const NAME = immutable(string);", options: "{ immutables: { NAME } }" }),
+      lens("const named = NAME;\n    return x;", { head: "const NAME = immutable(string);", captures: "{ NAME }" }),
       "Immutable variables cannot have a non-value type",
       "immutable(string)",
     );
   });
 
+  // A lens has no this, so the transform refuses the call in the library before solc sees it.
   it("a helper of the contract a library reaches through a call the transform does not follow", async () => {
-    await solc(
+    await refuses(
       lens("return Outside.f(x);", {
         head: `const Outside = library("Outside", { f: view(uint256).returns(uint256) }).implementation({ f: (y) => this.g(y) });`,
       }),
-      'Member "g" not found',
+      "a lens has no this: it calls another lens by its name, and a try around that call makes it an external call",
       "this.g(y)",
     );
   });
