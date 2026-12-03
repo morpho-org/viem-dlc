@@ -6,6 +6,7 @@
  * export, a struct, an interface, a helper, an immutable, a constant, a library, or an import of one of
  * those, followed through re-exports, `export *` and namespace imports with the host's resolver.
  * Anything else stops the build with the file, line and column.
+ * Following a name is link.ts, which the lint rule uses too.
  *
  * What a name is bound to where it is written is read from the scope analysis of its module. A name
  * bound to a module-level binding the transform does not read is an error, and never a global.
@@ -19,18 +20,11 @@
 import type { Span } from "oxc-parser";
 
 import { type AnyNode, children, is, keyName, unwrap } from "./ast.js";
-import {
-  BODY_BUILTINS,
-  DECLARATION_BUILTINS,
-  GLOBAL_BUILTINS,
-  isElementaryTypeName,
-  SOLIDITY_SPECIFIER,
-  YUL_SPECIFIER,
-} from "./builtins.js";
+import { isElementaryTypeName } from "./builtins.js";
+import { plainFunction } from "./call-target.js";
 import { fail, failOnExtraArgument } from "./errors.js";
+import { type Linked, linker } from "./link.js";
 import { refusedName } from "./names.js";
-import { YUL_OPCODES } from "./print-yul.js";
-import { boundTo } from "./scopes.js";
 import type {
   ConstantDeclaration,
   FunctionBody,
@@ -53,11 +47,7 @@ import type {
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
-/** What a module-level name stands for. A namespace is only ever the object of `namespace.name`. */
-type Value =
-  | Reference
-  | { readonly kind: "namespace"; readonly module: SourceModule }
-  | { readonly kind: "package"; readonly module: "solidity" | "yul" };
+type Value = Linked<ResolvedDeclaration>;
 
 /** Gathers the declarations one function, signature or declaration names directly. */
 type Uses = ResolvedDeclaration[];
@@ -66,11 +56,8 @@ type Uses = ResolvedDeclaration[];
 const CONSTANT_BINARY = new Set(["+", "-", "*", "**", "%", "<<", ">>", "&", "|", "^"]);
 const CONSTANT_UNARY = new Set(["-", "~"]);
 
-const NAMES =
-  "A lens can name its own parameters and locals, and module-level imports, constants, structs, interfaces, immutables, libraries and internal(…) helpers";
-
-const unread = (name: string): string =>
-  `"${name}" is a module-level binding a lens cannot read: it is declared by destructuring, by a var inside a block, more than once, or as an enum or a namespace. ${NAMES}, each declared alone by a statement of the module's own level.`;
+const notConstant = (what: string): string =>
+  `${what} cannot be part of a constant a lens reads. Such a constant is built only from bigint literals, booleans, strings, other such constants, and the operators + - * ** % << >> & | ^ ~`;
 
 export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoader): ResolvedLens {
   const lens = site.name;
@@ -93,165 +80,11 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
     failOnExtraArgument(m, call, most, what, lens);
 
   // ---- names ------------------------------------------------------------------------------------------
-  /** The module `source` names when imported from `m`. `user` and `at` are where the name is used, for errors. */
-  const target = (m: SourceModule, source: string, user: SourceModule, at: Span): SourceModule => {
-    const file = loader.resolve(source, m.file);
-    if (file === undefined) return error(user, at, `cannot resolve "${source}" from ${m.file}`);
-    files.add(file);
-    return loader.load(file);
-  };
-
-  const packageExport = (pkg: "solidity" | "yul", name: string, m: SourceModule, at: Span): Value => {
-    if (name === "*") return { kind: "package", module: pkg };
-    if (pkg === "yul") return { kind: "builtin", module: "yul", name };
-    if (isElementaryTypeName(name) || DECLARATION_BUILTINS.has(name) || BODY_BUILTINS.has(name))
-      return { kind: "builtin", module: "solidity", name };
-    return error(m, at, `"${name}" is not something a lens can use from ${SOLIDITY_SPECIFIER}`);
-  };
-
-  /** What `m` gets by importing `imported` from `source`. `user` and `at` are where it is used, for errors. */
-  const importedValue = (m: SourceModule, source: string, imported: string, user: SourceModule, at: Span): Value => {
-    if (source === SOLIDITY_SPECIFIER) return packageExport("solidity", imported, user, at);
-    if (source === YUL_SPECIFIER) return packageExport("yul", imported, user, at);
-    const from = target(m, source, user, at);
-    return imported === "*" ? { kind: "namespace", module: from } : exportedValue(from, imported, user, at);
-  };
-
-  /** The exports being followed, as `file\0name`: modules may export each other's names in a circle. */
-  const exporting = new Set<string>();
-
-  /**
-   * True when `from` has an export named `name`: one it writes, or one an `export *` of it passes on.
-   * Every export counts, whatever it exports, and none is followed to what it names. A module that is
-   * already being asked for the name is where the search came from, and offers nothing more.
-   */
-  const offers = (from: SourceModule, name: string, user: SourceModule, at: Span, seen: Set<SourceModule>): boolean => {
-    if (seen.has(from) || exporting.has(`${from.file}\0${name}`)) return false;
-    seen.add(from);
-    return from.exports.has(name) || from.starExports.some((source) => passesOn(from, source, name, user, at, seen));
-  };
-
-  /** True when the `export * from "source"` of `from` passes on a name `name`. */
-  const passesOn = (
-    from: SourceModule,
-    source: string,
-    name: string,
-    user: SourceModule,
-    at: Span,
-    seen: Set<SourceModule>,
-  ): boolean =>
-    source === YUL_SPECIFIER ? YUL_OPCODES.has(name) : offers(target(from, source, user, at), name, user, at, seen);
-
-  /**
-   * What the `export *` declarations of `from` give as `name`: nothing for `default`, and otherwise what the
-   * one declaration that offers the name gives. Two that offer it are refused, where they lead to one
-   * binding too: which binding each leads to is not compared.
-   */
-  const starredValue = (from: SourceModule, name: string, user: SourceModule, at: Span): Value | undefined => {
-    if (name === "default") return undefined;
-    const [source, ...others] = from.starExports.filter((candidate) =>
-      passesOn(from, candidate, name, user, at, new Set()),
-    );
-    if (source === undefined) return undefined;
-    if (others.length)
-      return error(
-        user,
-        at,
-        `"${name}" is offered by more than one export * of ${from.file}: from "${[source, ...others].join('" and from "')}". The build does not work out whether they lead to one declaration. Export it by name there, as export { ${name} } from "…", or import it from the module that declares it`,
-      );
-    return importedValue(from, source, name, user, at);
-  };
-
-  /** The value `from` exports as `name`, or undefined when it exports no such name. */
-  const exportedBy = (from: SourceModule, name: string, user: SourceModule, at: Span): Value | undefined => {
-    const key = `${from.file}\0${name}`;
-    if (exporting.has(key)) return error(user, at, `"${name}" is exported by ${from.file} in terms of itself`);
-    exporting.add(key);
-    try {
-      const entry = from.exports.get(name);
-      if (entry?.kind === "local") return valueOfName(from, entry.local, user, at);
-      if (entry?.kind === "reexport") return importedValue(from, entry.source, entry.imported, user, at);
-      if (entry?.kind === "default")
-        return error(
-          user,
-          at,
-          "a default export that is an expression cannot be used by a lens; export it under a name",
-        );
-      return starredValue(from, name, user, at);
-    } finally {
-      exporting.delete(key);
-    }
-  };
-
-  /** The value `from` exports as `name`. `user` and `at` are where it is asked for, for errors. */
-  const exportedValue = (from: SourceModule, name: string, user: SourceModule, at: Span): Value =>
-    exportedBy(from, name, user, at) ??
-    error(
-      user,
-      at,
-      name === "default" && from.starExports.length > 0
-        ? `"default" is not exported by ${from.file}: export * does not pass a default export on`
-        : `"${name}" is not exported by ${from.file}`,
-    );
-
-  /**
-   * The value of a name written in `m`, by what the scope analysis binds it to there. Undefined for a
-   * parameter or a local declared inside `within`, and for an identifier that uses no value: a property
-   * name, a key, or a name being declared.
-   *
-   * A binding of the code around a lens is a capture, which a lens compiled ahead of time cannot make. A
-   * module-level binding the transform does not read is an error too, whatever it is named: only a name
-   * that nothing in the module declares can be a global.
-   */
-  const valueOfIdentifier = (
-    m: SourceModule,
-    node: Span & { readonly name: string },
-    within?: Span,
-  ): Value | undefined => {
-    const bound = boundTo(m, node);
-    if (!bound) return undefined;
-    const { name } = node;
-    if (bound.kind === "global") {
-      if (GLOBAL_BUILTINS.has(name)) return { kind: "builtin", module: "global", name };
-      return error(m, node, `"${name}" is not a module-level name. ${NAMES}.`);
-    }
-    if (bound.kind === "local") {
-      if (within && bound.scope.start >= within.start && bound.scope.end <= within.end) return undefined;
-      return error(
-        m,
-        node,
-        `"${name}" is a parameter or a local of the code around this lens, which a lens cannot capture. ${NAMES}.`,
-      );
-    }
-    return bound.binding ? valueOfBinding(m, bound.binding) : error(m, node, unread(name));
-  };
-
-  /** The value of the module-level name `name` of `m`, which `m` exports. `user` and `at` are where it is used. */
-  const valueOfName = (m: SourceModule, name: string, user: SourceModule, at: Span): Value => {
-    const binding = m.bindings.get(name);
-    return binding ? valueOfBinding(m, binding) : error(user, at, unread(name));
-  };
-
-  const valueOfBinding = (m: SourceModule, binding: ModuleBinding): Value =>
-    binding.kind === "import"
-      ? importedValue(m, binding.source, binding.imported, m, binding.node)
-      : { kind: "declaration", declaration: declarationOf(m, binding) };
-
-  /**
-   * The value an expression names without being evaluated: a name, or `namespace.name`. Undefined for any
-   * other expression.
-   */
-  const staticValue = (m: SourceModule, node: AnyNode): Value | undefined => {
-    if (is(node, "Identifier")) return valueOfIdentifier(m, node);
-    if (is(node, "MemberExpression") && !node.computed) {
-      const object = unwrap(node.object);
-      if (!is(object, "Identifier") && !is(object, "MemberExpression")) return undefined;
-      const base = staticValue(m, object);
-      if (base?.kind === "namespace") return exportedValue(base.module, node.property.name, m, node);
-      if (base?.kind === "package") return packageExport(base.module, node.property.name, m, node);
-    }
-    return undefined;
-  };
+  const { staticValue, nameOf } = linker<ResolvedDeclaration>(loader, {
+    lens,
+    files,
+    declarationOf: (m, binding) => declarationOf(m, binding),
+  });
 
   const asReference = (value: Value, m: SourceModule, node: Span): Reference =>
     value.kind === "namespace" || value.kind === "package"
@@ -332,22 +165,9 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
    * name itself. Which is which is read from the scope analysis; a property name and a key use no name.
    */
   const scan = (m: SourceModule, node: AnyNode, fn: Span, uses: Uses): void => {
-    if (is(node, "Identifier")) {
-      const value = valueOfIdentifier(m, node, fn);
-      if (value) use(uses, asReference(value, m, node), node);
-      return;
-    }
-    if (is(node, "MemberExpression") && !node.computed) {
-      // A path through namespaces, such as `math.mulDivDown` or `lib.math.mulDivDown`, is one name.
-      let root = unwrap(node.object);
-      while (is(root, "MemberExpression") && !root.computed) root = unwrap(root.object);
-      const base = is(root, "Identifier") ? valueOfIdentifier(m, root, fn) : undefined;
-      const value = base?.kind === "namespace" || base?.kind === "package" ? staticValue(m, node) : undefined;
-      if (value) {
-        use(uses, asReference(value, m, node), node);
-        return;
-      }
-    }
+    const value = nameOf(m, node, fn);
+    if (value) use(uses, asReference(value, m, node), node);
+    if (value || is(node, "Identifier")) return;
     for (const child of children(node)) scan(m, child, fn, uses);
   };
 
@@ -430,11 +250,7 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
   const constantExpression = (m: SourceModule, raw: Span, uses: Uses): void => {
     const node = unwrap(raw);
     function refused(what: string): never {
-      return error(
-        m,
-        node,
-        `${what} cannot be part of a constant a lens reads. Such a constant is built only from bigint literals, booleans, strings, other such constants, and the operators + - * ** % << >> & | ^ ~`,
-      );
+      return error(m, node, notConstant(what));
     }
     if (is(node, "Literal")) {
       // JavaScript and a lens both read the constant, so it holds only what means the same to both.
@@ -493,7 +309,8 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
     if (busy.has(key)) return error(m, key, `"${binding.name}" is defined in terms of itself`);
     const base = { name: binding.name, module: m, dependencies: [] as Uses };
 
-    if (binding.kind === "function")
+    const plain = plainFunction(binding);
+    if (plain === "declaration")
       return error(m, key, `"${binding.name}" is a plain function; wrap it in internal(…) to call it from a lens`);
 
     if (binding.kind === "class") {
@@ -523,20 +340,22 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
       return struct;
     }
 
-    if (binding.declarationKind !== "const")
+    // What is left is no function declaration and no class: a variable.
+    const variable = binding as Extract<ModuleBinding, { kind: "variable" }>;
+    if (variable.declarationKind !== "const")
       return error(
         m,
         key,
-        `"${binding.name}" is declared with ${binding.declarationKind}; a lens can only read a module-level const`,
+        `"${binding.name}" is declared with ${variable.declarationKind}; a lens can only read a module-level const`,
       );
-    if (!binding.init) return error(m, key, `"${binding.name}" has no initializer`);
-    const init = unwrap(binding.init);
+    if (!variable.init) return error(m, key, `"${binding.name}" has no initializer`);
+    const init = unwrap(variable.init);
 
     if (is(init, "CallExpression")) {
       const callee = unwrap(init.callee);
       const called = staticValue(m, callee);
       if (isBuiltin(called, "internal") || isBuiltin(called, "iface") || isBuiltin(called, "immutable"))
-        named(m, binding.node.id, binding.name);
+        named(m, variable.node.id, binding.name);
       if (isBuiltin(called, "internal")) {
         takes(m, init, 2, "internal(…)");
         const helper = register<Mutable<HelperDeclaration>>(m, key, {
@@ -605,16 +424,17 @@ export function resolve(site: LensSite, module: SourceModule, loader: ModuleLoad
       }
     }
 
+    if (plain === "expression") return error(m, init, notConstant("this expression"));
     busy.add(key);
     try {
       const dependencies: Uses = [];
-      constantExpression(m, binding.init, dependencies);
+      constantExpression(m, variable.init, dependencies);
       return register<Mutable<ConstantDeclaration>>(m, key, {
         ...base,
         kind: "constant",
-        node: binding.init,
+        node: variable.init,
         dependencies,
-        expression: binding.init,
+        expression: variable.init,
       });
     } finally {
       busy.delete(key);
