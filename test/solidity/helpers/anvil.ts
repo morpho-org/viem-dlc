@@ -7,7 +7,15 @@
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 
-import { type Address, createPublicClient, createWalletClient, type Hex, http, type PublicClient } from "viem";
+import {
+  type Address,
+  createPublicClient,
+  createWalletClient,
+  type Hex,
+  http,
+  type PublicClient,
+  TransactionReceiptNotFoundError,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 
@@ -76,6 +84,12 @@ const listen = (): Promise<{ child: ChildProcess; port: number }> =>
     });
   });
 
+/** A receipt the node does not have yet. */
+const notYet = (cause: unknown): undefined => {
+  if (cause instanceof TransactionReceiptNotFoundError) return undefined;
+  throw cause;
+};
+
 export async function startAnvil(): Promise<Evm> {
   const { child, port } = await listen();
   const url = `http://127.0.0.1:${port}`;
@@ -104,7 +118,14 @@ export async function startAnvil(): Promise<Evm> {
     client,
     async deploy(initcode) {
       const hash = await wallet.sendTransaction({ data: initcode });
-      const receipt = await client.waitForTransactionReceipt({ hash });
+      // Anvil mines each transaction as it arrives, and then no block until the next one. viem's receipt
+      // wait asks again only when a block arrives, so after one early miss it would wait forever: ask the
+      // node itself until the receipt is there.
+      let receipt = await client.getTransactionReceipt({ hash }).catch(notYet);
+      while (!receipt) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        receipt = await client.getTransactionReceipt({ hash }).catch(notYet);
+      }
       if (receipt.status !== "success" || !receipt.contractAddress) throw new Error("the deployment reverted");
       return receipt.contractAddress;
     },
