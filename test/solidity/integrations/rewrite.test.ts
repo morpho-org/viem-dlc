@@ -37,8 +37,8 @@ const transformSnippet = async (files: Readonly<Record<string, string>>) => {
 
 const source = `import fs from "node:fs";
 import {
-  contract,
   internal,
+  lens,
   pure,
   Struct,
   uint256,
@@ -57,10 +57,8 @@ export const triple = internal(
   (x) => x * 3n,
 );
 
-export const PairLens = contract("PairLens", {
-  pair: pure(uint256).returns(Pair),
-}).implementation({
-  pair(x) {
+export const PairLens = lens({
+  pair(x: uint256): Pair {
     const o = new Pair();
     o.low = half(double(x));
     o.high = triple(x) * WAD;
@@ -100,12 +98,11 @@ describe("the rewritten module", () => {
       abi: lens?.artifact.abi,
       bytecode: lens?.artifact.bytecode,
       immutables: [],
+      method: "pair",
     });
 
     // Gone: the body, the helper and the struct only the body used, and the imports only they used.
-    expect(code).not.toMatch(
-      /\.implementation\(|new Pair|class Pair|const double|math\.js|\bhalf\b|\bWAD\b|\bStruct\b/,
-    );
+    expect(code).not.toMatch(/\blens\(|new Pair|class Pair|const double|math\.js|\bhalf\b|\bWAD\b|\bStruct\b/);
     // Kept: what the module exports or still uses.
     expect(code).toContain("export const triple = internal(");
     expect(code).toContain("const SHARED = 2n;");
@@ -134,12 +131,13 @@ describe("the rewritten module", () => {
   });
 
   it("replaces each lens of a module, with one import of the wrapper", async () => {
-    const two = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const two = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
-export const First = contract("First", { run: pure(uint256).returns(uint256) }).implementation({ run: (x) => x + 1n });
-export const lenses = {
-  second: contract("Second", { run: pure(uint256).returns(uint256) }).implementation({ run: (x) => x + 2n }),
-};
+export const First = lens({ run(x: uint256): uint256 { return x + 1n; } });
+export const lenses = (() => {
+  const Second = lens({ run(x: uint256): uint256 { return x + 2n; } });
+  return { second: Second };
+})();
 `;
     const { result } = await transformSnippet({ "main.ts": two });
     const code = result?.code ?? "";
@@ -153,10 +151,10 @@ export const lenses = {
   });
 
   it("names its wrapper import apart from anything the module already says", async () => {
-    const taken = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const taken = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 export const __viemDlcCompiledLens = "taken";
-export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({ run: (x) => x });
+export const Lens = lens({ run(x: uint256): uint256 { return x; } });
 `;
     const { result } = await transformSnippet({ "main.ts": taken });
     expect(parseSync("main.ts", result?.code ?? "").errors).toEqual([]);
@@ -178,8 +176,7 @@ export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).im
     const viaNamespace = `import * as sol from "@morpho-org/viem-dlc/solidity";
 
 export const NamespaceLens = sol
-  .contract("NamespaceLens", { one: sol.pure().returns(sol.uint256) })
-  .implementation({ one: () => 1n });
+  .lens({ one(): sol.uint256 { return 1n; } });
 export const word = sol.uint256;
 `;
     const code = (await transformSnippet({ "main.ts": viaNamespace })).result?.code ?? "";
@@ -190,7 +187,7 @@ export const word = sol.uint256;
       /^import \* as sol from "@morpho-org\/viem-dlc\/solidity";+import \{ compiledLens as __viemDlcCompiledLens \} from "@morpho-org\/viem-dlc\/solidity";$/,
     );
     expect(code).toContain("export const NamespaceLens = /*#__PURE__*/ __viemDlcCompiledLens({");
-    expect(code).not.toContain(".implementation(");
+    expect(code).not.toMatch(/\.lens\(/);
     expect(code).toContain("export const word = sol.uint256;");
   });
 });
@@ -200,12 +197,14 @@ const scaled = (
   rest: string,
   declaration = "const scale = internal(pure(uint256).returns(uint256), (x) => x * 123456789n);",
 ) =>
-  `import { contract, internal, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+  `import { internal, lens, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 ${declaration}
 
-export const ScaleLens = contract("ScaleLens", { read: pure(uint256).returns(uint256) }).implementation({
-  read: (x) => scale(x),
+export const ScaleLens = lens({
+  read(x: uint256): uint256 {
+    return scale(x);
+  },
 });
 
 ${rest}
@@ -341,9 +340,9 @@ export const Fragment = "fragment";
 
 /** A module whose lens reads a value off the namespace its JSX is compiled to call. */
 const jsxModule = (pragma: string, element: string) => `${pragma}import * as ui from "./view.js";
-import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
-export const JsxLens = contract("JsxLens", { read: pure().returns(uint256) }).implementation({ read: () => ui.RATE });
+export const JsxLens = lens({ read(): uint256 { return ui.RATE; } });
 
 export const render = () => ${element};
 `;
@@ -371,20 +370,22 @@ describe("what the rewritten module keeps where it holds JSX", () => {
   });
 
   it("every declaration of its own, any of which a compiler's option may name", async () => {
-    const source = `import { contract, internal, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const source = `import { internal, lens, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 const scale = internal(pure(uint256).returns(uint256), (x) => x * 123456789n);
 
-export const ScaleLens = contract("ScaleLens", { read: pure(uint256).returns(uint256) }).implementation({
-  read: (x) => scale(x),
+export const ScaleLens = lens({
+  read(x: uint256): uint256 {
+    return scale(x);
+  },
 });
 
 export const render = () => <p>ready</p>;
 `;
     const code = (await transformSnippet({ "main.tsx": source })).result?.code ?? "";
     expect(code).toContain("const scale = internal(pure(uint256).returns(uint256), (x) => x * 123456789n);");
-    expect(code).toContain('import { contract, internal, pure, uint256 } from "@morpho-org/viem-dlc/solidity";');
-    expect(code).not.toContain(".implementation(");
+    expect(code).toContain('import { internal, lens, pure, uint256 } from "@morpho-org/viem-dlc/solidity";');
+    expect(code).not.toMatch(/\blens\(/);
   });
 
   it("and not the same import where the module holds no JSX", async () => {
@@ -498,7 +499,7 @@ throw new Error(\`reached \${reached}\`);
     // Each line after a statement that goes starts with what would continue the statement before it.
     project.write(
       "src/boundaries.ts",
-      `import { contract, internal, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity"
+      `import { internal, lens, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity"
 
 const seen: unknown[] = []
 const twice = internal(pure(uint256).returns(uint256), (x) => x * 2n);
@@ -513,8 +514,8 @@ const last = seen
 import { WAD } from "./lib/constants.ts";
 [2].forEach((value) => last.push(value))
 
-export const PairLens = contract("PairLens", { pair: pure(uint256).returns(Pair) }).implementation({
-  pair(x) {
+export const PairLens = lens({
+  pair(x: uint256): Pair {
     const o = new Pair()
     o.low = twice(x) * WAD
     o.high = thrice(x)
@@ -535,10 +536,10 @@ console.log(JSON.stringify({ seen, lens: PairLens.name }))
     // case's binding of the same name. What is run is the module's function, not the lens.
     project.write(
       "src/tiers.ts",
-      `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 const rate = 3n;
-export const RateLens = contract("RateLens", { read: pure().returns(uint256) }).implementation({ read: () => rate });
+export const RateLens = lens({ read(): uint256 { return rate; } });
 
 export function tier() {
   switch (rate) {

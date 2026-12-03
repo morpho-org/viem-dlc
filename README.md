@@ -764,16 +764,19 @@ The method is the lens's entry point, and what is written is what is compiled:
   name, the contract is that name followed by `Lens`.
 - The method's name, its parameters and its return type are the entry point's. Each parameter and the
   return value is annotated with a type of the package (`uint8` to `uint256`, `int8` to `int256`,
-  `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`) or with a `Struct` class. The
-  annotation is read as a name, by the import that brings it: `bigint`, `number`, a type alias, an array
-  type and a tuple are refused where they are written.
+  `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`), with a `Struct` class, or
+  with `array<T>` for an array of any of these. Several return values are a tuple of them, such as
+  `[uint256, bool]`. The annotation is read as a name, by the import that brings it: `bigint`,
+  `number`, a type alias and a JavaScript array type such as `uint8[]` are refused where they are
+  written.
 - The method is `view`.
 - The body can use everything described below: helpers, module constants, structs, interfaces, the
   built-ins and `assembly`.
 
 The editor's types come from the method alone, with no plugin and no generated file. viem reads them
 off `doubled.abi`: `functionName` is `'double'`, the argument is a `bigint` and so is the result. A
-`uint8` is a `number` to viem, as it decodes one, and a struct class is an object of its fields.
+`uint8` is a `number` to viem, as it decodes one, a struct class is an object of its fields, an
+`array<uint256>` is a `readonly bigint[]`, and several return values are a readonly tuple.
 
 ```ts
 export const stepped = lens({
@@ -783,6 +786,25 @@ export const stepped = lens({
 })
 
 const next = await client.readContract({ ...stepped.with(), functionName: 'next', args: [254] }) // 255, a number
+```
+
+**Arrays and several return values.** `array<T>` is the type `array(T, n)` makes: inside the body it is
+indexed and has a `length`, as a Solidity array is, and nothing more. A parameter of an array type is
+`calldata`, and a return value is `memory`. Several values are returned as `return [a, b]`, which is
+Solidity's `return (a, b)`.
+
+```ts
+import { array, lens, uint256 } from '@morpho-org/viem-dlc/solidity'
+
+export const stats = lens({
+  stats(xs: array<uint256>): [uint256, uint256] {
+    let total = 0n
+    for (let i = 0n; i < xs.length; i++) total += xs[Number(i)]!
+    return [total, uint256(xs.length)]
+  },
+})
+
+const [total, count] = await client.readContract({ ...stats.with(), functionName: 'stats', args: [[1n, 2n]] })
 ```
 
 **Captures.** A lens that reads a contract takes its address when it is read, not when it is built.
@@ -809,7 +831,8 @@ arguments.
 A capture of an interface is given an address, or a contract as viem holds one: `{ address, abi }`,
 such as what `getContract` returns. The editor then checks that the contract's ABI declares every
 function the interface declares, by name. Any other capture is given the value viem encodes for its
-type.
+type. A parameter is not annotated with an interface: it takes an `address`, and the body makes the
+handle, as `IERC4626(vault).balanceOf(owner)`. The ABI and the decoding of the argument are the same.
 
 **A lens that calls another.** A lens is also its method, and the body of another lens can call it:
 
@@ -827,8 +850,38 @@ the structs it uses: there is one contract and one call, and nothing more is dep
 holds its own method alone, so `positionOf` answers to `positionOf(address)` and to nothing else. The
 lens that is called reads the caller's immutables, so the caller lists the ones it captures. Names are
 never changed: the method that is called shares no name with anything in the caller, and a lens does
-not call itself, directly or through another. Each of these stops the build where it is written.
+not call itself, directly or through another. Each of these stops the build where it is written. A lens
+that returns several values is destructured where it is called, as `const [total, count] = stats(xs)`.
 Outside a lens body, calling a lens throws.
+
+**`try` on a lens.** A `try` holds one call that leaves the contract, bare or assigned, and Solidity's
+`try` takes no other: a call through an interface handle, or a call of another lens.
+
+```ts
+export const positive = lens({
+  positive(x: uint256): uint256 {
+    require(x > 0n, 'zero')
+    return x
+  },
+})
+
+export const checked = lens({
+  checked(x: uint256): bool {
+    try {
+      positive(x)
+    } catch {
+      return false
+    }
+    return true
+  },
+})
+```
+
+The call of the other lens is then external: it is printed as `try this.positive(x)`, a call of the
+lens to itself, so that a revert inside it is caught. The method that is called becomes a public
+function of the caller instead of an internal one, which a call outside the `try` still reaches as an
+internal call. So the caller's ABI holds that method too, and the deployed lens answers to its
+selector. A `catch` binds nothing, and a `try` has no `finally`.
 
 **Reading many elements.** `each` reads the method once for each element, in as few calls as the node
 allows:
@@ -849,13 +902,13 @@ Anything else stops the build where it is written: no method or more than one, a
 async or generator method, an arrow function or a function expression under a key, a computed key, a
 spread, a missing annotation, `this`, and any use of the package's `lens` other than the call in place. The build
 integration reads the module before its types are erased, so a lens module is built from source, as
-every integration here does.
+every integration here does. A lens has one entry point: what several entry points would read is
+several lenses, or one lens that calls the others.
 
-The earlier form, `contract(…).implementation(…)`, declares the signatures apart from the bodies. It
-takes several entry points, which `lens({ … })` does not take yet.
+Helpers, structs and module constants are declared beside the lens, and the method uses them:
 
 ```ts
-import { contract, internal, pure, Struct, uint256 } from '@morpho-org/viem-dlc/solidity'
+import { internal, lens, pure, Struct, uint256 } from '@morpho-org/viem-dlc/solidity'
 
 const WAD = 10n ** 18n
 
@@ -863,10 +916,8 @@ class Quote extends Struct({ gross: uint256, fee: uint256, net: uint256 }) {}
 
 const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => (x * y) / d)
 
-export const QuoteLens = contract('QuoteLens', {
-  quote: pure(uint256, uint256, uint256).returns(Quote),
-}).implementation({
-  quote(assets, price, feeRate) {
+export const QuoteLens = lens({
+  quote(assets: uint256, price: uint256, feeRate: uint256): Quote {
     const o = new Quote()
     o.gross = mulDivDown(assets, price, WAD)
     o.fee = mulDivDown(o.gross, feeRate, WAD)
@@ -875,7 +926,6 @@ export const QuoteLens = contract('QuoteLens', {
   },
 })
 
-// QuoteLens.abi, QuoteLens.bytecode, and the descriptor viem's deployless calls take.
 // The ABI of a lens with immutables also lists its constructor, an entry without a name.
 const quote = await client.readContract({ ...QuoteLens.with(), functionName: 'quote', args: [assets, price, feeRate] })
 ```
@@ -892,25 +942,24 @@ names exactly that type, by the package's own type or by a struct the module dec
 such as `const wide: uint256 = narrow` or `const wide: bigint = narrow`, stops the build, and the
 conversion is written instead, `const wide = uint256(narrow)`.
 
-A lens is written in one expression, `contract(name, functions).implementation({ … })`, with
-`contract` imported from the package itself. Any other use of `contract` stops the build: a
-declaration kept in a variable and implemented later, or `contract` passed on, exported, re-exported
-with `export *`, or read off a namespace import in any way but `namespace.contract`, would leave a
-lens that is never compiled. For the same reason a module takes the package's names from an import
-declaration: `import('@morpho-org/viem-dlc/solidity')` and `require('@morpho-org/viem-dlc/solidity')`
-stop the build where they are written. Only a load whose specifier is written in place is checked: one
-whose specifier is held in a variable, such as `import(name)` or a call of what `createRequire`
-returns, is not seen, and is not supported.
+A lens is written in one expression, `const name = lens({ … })`, with `lens` imported from the
+package itself. Any other use of `lens` stops the build: `lens` passed on, exported, re-exported with
+`export *`, or read off a namespace import in any way but `namespace.lens`, would leave a lens that is
+never compiled. For the same reason a module takes the package's names from an import declaration:
+`import('@morpho-org/viem-dlc/solidity')` and `require('@morpho-org/viem-dlc/solidity')` stop the build
+where they are written. Only a load whose specifier is written in place is checked: one whose
+specifier is held in a variable, such as `import(name)` or a call of what `createRequire` returns, is
+not seen, and is not supported.
 
 Every name is printed in Solidity as it is written, and none is changed. Two declarations of one lens
-cannot share a name, and none can have the name of the contract or of an entry point: the build stops
+cannot share a name, and none can have the name of the contract or of the entry point: the build stops
 at the second. A constant is printed in place, so its name is free.
 
 ### Entry points
 
 | Import | What it is | Needs |
 | --- | --- | --- |
-| `@morpho-org/viem-dlc/solidity` | What a lens module imports: `lens`, the types, `Struct`, `view`, `pure`, `iface`, `internal`, `immutable`, `library`, `contract`, and what a body can call | `viem` |
+| `@morpho-org/viem-dlc/solidity` | What a lens module imports: `lens`, the types, `Struct`, `view`, `pure`, `iface`, `internal`, `immutable`, `library`, and what a body can call | `viem` |
 | `@morpho-org/viem-dlc/solidity/yul` | The opcodes of an `assembly` block | nothing |
 | `@morpho-org/viem-dlc/solidity/vite` | The plugin for Vite, Vitest, Rolldown and tsdown | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
 | `@morpho-org/viem-dlc/solidity/next` | `withSolidity`, for Next with Turbopack | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
@@ -974,7 +1023,7 @@ Every integration runs the same transform, and holds to the same rules:
   cannot resolve. A name is read through `export *` only where one `export *` of the module offers
   it. Where two offer it the build stops, even if both lead to one declaration: export the name
   there by name, which comes before any `export *`. An `export *` of the package itself stops the
-  build, with or without `as`, because it would pass `contract` on: a module re-exports the
+  build, with or without `as`, because it would pass `lens` on: a module re-exports the
   package's other names by name, as `export { pure, uint256 } from …`. A helper can also be read
   from the JavaScript that `tsc` emitted for it. Output that a bundler or a minifier has rewritten
   is not supported: it may be refused, or print different Solidity.
@@ -1057,7 +1106,7 @@ export default defineConfig({ entry: ['src/index.ts'], plugins: [solidity()] })
 
 `dist` then holds each lens as its ABI and bytecode, with no lens source. Whoever installs the
 library imports the lens and reads it, with no integration, no `solidity.config.json` and no
-compiler. A package that publishes `contract(…).implementation(…)` as written gives its users a
+compiler. A package that publishes `lens({ … })` as written gives its users a
 lens that throws on first use.
 
 ### `solidity.config.json`
@@ -1130,11 +1179,11 @@ pnpm add -D oxlint oxc-parser @typescript-eslint/scope-manager oxc-resolver
 
 ```
   x viem-dlc(no-js-call-in-lens): "mulWad" is a plain JavaScript function, which a lens cannot call. Declare it with internal(…), or move its logic into the lens.
-    ,-[src/lens.ts:9:32]
-  8 | }).implementation({
-  9 |   toAssets: (shares, price) => mulWad(shares, price),
-    :                                ^^^^^^^^^^^^^^^^^^^^^
- 10 | });
+    ,-[src/lens.ts:9:12]
+  8 |   toAssets(shares: uint256, price: uint256): uint256 {
+  9 |     return mulWad(shares, price)
+    :            ^^^^^^^^^^^^^^^^^^^^^
+ 10 |   },
     `----
 ```
 

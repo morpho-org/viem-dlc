@@ -128,13 +128,15 @@ describe("the Node hook and the check command, beyond the shared suite", { timeo
   // Node runs the newest resolve hook first. One registered before the build's is asked with the import
   // itself; one registered after it sees only the build's own question, so the build cannot follow it.
   describe("a resolve hook of the application's, which sends one import of the lens module to another file", () => {
-    const LENS = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const LENS = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { RATE } from "./units.js";
 
 export { RATE };
 
-export const HookedLens = contract("HookedLens", { rate: pure().returns(uint256) }).implementation({
-  rate: () => RATE,
+export const HookedLens = lens({
+  rate(): uint256 {
+    return RATE;
+  },
 });
 `;
     const redirect = `specifier === "./units.js" && context.parentURL?.endsWith("/hooked/lens.ts") ? "./selected.js" : specifier`;
@@ -245,9 +247,9 @@ first.deregister();
   // A string names the package whatever escapes spell it, and Node imports the package either way.
   it("a lens whose module spells the package's specifier with an escape is compiled, by the hook and by the check command", async () => {
     project.restore();
-    const lens = (specifier: string) => `import { contract, pure, uint256 } from "${specifier}";
+    const lens = (specifier: string) => `import { lens, uint256 } from "${specifier}";
 
-export const SpelledLens = contract("SpelledLens", { rate: pure().returns(uint256) }).implementation({ rate: () => 17n });
+export const SpelledLens = lens({ rate(): uint256 { return 17n; } });
 `;
     project.write("spelled/plain.ts", lens("@morpho-org/viem-dlc/solidity"));
     project.write("spelled/escaped.ts", lens("@morpho-org/viem-dlc/solidi\\u0074y"));
@@ -272,13 +274,13 @@ console.log(JSON.stringify({ plain: plain.bytecode, escaped: escaped.bytecode })
     expect(check.output).toContain("2 lenses compiled, 0 files failed");
   });
 
-  // A contract taken from a dynamic import is one the build does not see. The import is an error where
+  // A lens taken from a dynamic import is one the build does not see. The import is an error where
   // it is written, not a lens that throws on first use.
   it("a dynamic import of the package is refused where it is written, by the hook and by the check command", async () => {
     project.restore();
-    const lens = `const { contract, pure, uint256 } = await import("@morpho-org/viem-dlc/solidity");
+    const lens = `const { lens, uint256 } = await import("@morpho-org/viem-dlc/solidity");
 
-export const DynamicLens = contract("DynamicLens", { rate: pure().returns(uint256) }).implementation({ rate: () => 17n });
+export const DynamicLens = lens({ rate(): uint256 { return 17n; } });
 `;
     project.write("dynamic/lens.ts", lens);
     project.write(
@@ -326,10 +328,10 @@ console.log(JSON.stringify({ bytecodes: lenses.map((lens) => lens.bytecode), mod
     project.write("package.json", manifest("a"));
     project.write("mapped/a.ts", "export const UNIT = 17n;\n");
     project.write("mapped/b.ts", "export const UNIT = 29n;\n");
-    const lens = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const lens = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { UNIT } from "#unit";
 
-export const MappedLens = contract("MappedLens", { unit: pure().returns(uint256) }).implementation({ unit: () => UNIT });
+export const MappedLens = lens({ unit(): uint256 { return UNIT; } });
 `;
     project.write("mapped/lens.ts", lens);
     project.write(
@@ -374,10 +376,10 @@ export const MappedLens = contract("MappedLens", { unit: pure().returns(uint256)
   });
 
   describe("an alias of tsconfig.json, which only the build reads", () => {
-    const ALIASED = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    const ALIASED = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { UNIT } from "@units";
 
-export const AliasLens = contract("AliasLens", { read: pure().returns(uint256) }).implementation({ read: () => UNIT });
+export const AliasLens = lens({ read(): uint256 { return UNIT; } });
 `;
     // With a comment and a trailing comma, as tsc accepts them.
     const tsconfig = (target: string) => `{

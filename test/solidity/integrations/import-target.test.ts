@@ -43,10 +43,10 @@ const projectOf = (files: Files): string => {
 
 const VALUE = "export const VALUE = 3n;\n";
 
-const lensFor = (specifier: string) => `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+const lensFor = (specifier: string) => `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { VALUE } from "${specifier}";
 
-export const Lens = contract("Lens", { read: pure().returns(uint256) }).implementation({ read: () => VALUE });
+export const Lens = lens({ read(): uint256 { return VALUE; } });
 `;
 
 /** Builds a lens that imports `specifier` in a project where the host resolves it to `answer`. */

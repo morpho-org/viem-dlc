@@ -160,9 +160,9 @@ export function GET() {
   // The rule sends a module to the loader by its text, before anything has parsed it.
   it("a lens whose module spells the package's specifier with an escape is compiled", async () => {
     project.restore();
-    const lens = (specifier: string) => `import { contract, pure, uint256 } from "${specifier}";
+    const lens = (specifier: string) => `import { lens, uint256 } from "${specifier}";
 
-export const SpelledLens = contract("SpelledLens", { rate: pure().returns(uint256) }).implementation({ rate: () => 17n });
+export const SpelledLens = lens({ rate(): uint256 { return 17n; } });
 `;
     project.write("src/spelled/plain.ts", lens("@morpho-org/viem-dlc/solidity"));
     project.write("src/spelled/lens.ts", lens("@morpho-org/viem-dlc/solidi\\u0074y"));
@@ -190,7 +190,7 @@ export function GET() {
     project.write(
       "mark-loader.cjs",
       `module.exports = function (source) {
-  return source.replace(":unmarked", source.includes(".implementation(") ? ":marked before its lens was compiled" : ":marked");
+  return source.replace(":unmarked", /\\blens\\(/.test(source) ? ":marked before its lens was compiled" : ":marked");
 };
 `,
     );
@@ -353,9 +353,9 @@ describe("withSolidity", () => {
       condition: { all: [unknown, { content: RegExp }] };
     };
     const { content } = rule.condition.all[1];
-    expect(content.test('import { contract } from "@morpho-org/viem-dlc/solidity";')).toBe(true);
-    expect(content.test('import { contract } from "@morpho-org/viem-dlc/solidi\\u0074y";')).toBe(true);
-    expect(content.test('import { contract } from "@morpho-org/viem-dlc/sol\\\nidity";')).toBe(true);
+    expect(content.test('import { lens } from "@morpho-org/viem-dlc/solidity";')).toBe(true);
+    expect(content.test('import { lens } from "@morpho-org/viem-dlc/solidi\\u0074y";')).toBe(true);
+    expect(content.test('import { lens } from "@morpho-org/viem-dlc/sol\\\nidity";')).toBe(true);
     expect(content.test('import { cache } from "@morpho-org/viem-dlc/transports";')).toBe(false);
   });
 

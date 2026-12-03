@@ -30,12 +30,10 @@ const LENS = "src/lens.ts";
 const MATH = "src/lib/math.ts";
 const CONFIG = "solidity.config.json";
 
-const lensModule = (body: string) => `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+const lensModule = (body: string) => `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
-export const QuoteLens = contract("QuoteLens", {
-  quote: pure(uint256).returns(uint256),
-}).implementation({
-  quote(assets) {
+export const QuoteLens = lens({
+  quote(assets: uint256): uint256 {
 ${body}
   },
 });
@@ -64,13 +62,11 @@ export const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint1
     // A function inside an assembly block reads a local of the block, which Yul does not give it.
     kind: "a declaration error",
     files: {
-      [LENS]: `import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      [LENS]: `import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { add, mload } from "@morpho-org/viem-dlc/solidity/yul";
 
-export const QuoteLens = contract("QuoteLens", {
-  quote: pure(uint256).returns(uint256),
-}).implementation({
-  quote(assets) {
+export const QuoteLens = lens({
+  quote(assets: uint256): uint256 {
     const net = assembly("memory-safe", () => {
       const base = mload(0x40);
       const offset = (a: bigint) => add(base, a);
@@ -91,12 +87,10 @@ export const QuoteLens = contract("QuoteLens", {
     // A word only Yul reserves: the transform leaves those to solc, which stops at it while parsing.
     kind: "a syntax error",
     files: {
-      [LENS]: `import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      [LENS]: `import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
-export const QuoteLens = contract("QuoteLens", {
-  quote: pure(uint256).returns(uint256),
-}).implementation({
-  quote(assets) {
+export const QuoteLens = lens({
+  quote(assets: uint256): uint256 {
     const out = assembly("memory-safe", () => {
       const leave = assets;
       return leave;
@@ -132,7 +126,7 @@ export const QuoteLens = contract("QuoteLens", {
     solcType: "JSONError",
     message: "Invalid EVM version requested.",
     file: LENS,
-    at: 'contract("QuoteLens"',
+    at: "lens({",
     alsoAt: [{ file: "src/step.ts", at: "lens({" }],
   },
 ];

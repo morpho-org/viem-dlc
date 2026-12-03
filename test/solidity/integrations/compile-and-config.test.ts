@@ -32,10 +32,12 @@ afterAll(() => {
   for (const dir of temporary) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const LENS = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+const LENS = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
-export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({
-  run: (x) => x + 1n,
+export const Lens = lens({
+  run(x: uint256): uint256 {
+    return x + 1n;
+  },
 });
 `;
 
@@ -107,7 +109,7 @@ describe("solidity.config.json", () => {
     expect((error as LensError).diagnostics).toEqual([
       {
         file: path.join(dir, "lens.ts"),
-        ...positionIn(LENS, 'contract("Lens"'),
+        ...positionIn(LENS, "lens({"),
         severity: "error",
         source: "transform",
         lens: "Lens",
@@ -124,7 +126,7 @@ describe("solidity.config.json", () => {
     const error = await buildIn(dir).catch((cause: unknown) => cause);
     expect((error as LensError).diagnostics).toMatchObject([
       {
-        ...positionIn(LENS, 'contract("Lens"'),
+        ...positionIn(LENS, "lens({"),
         lens: "Lens",
         message: expect.stringContaining("must pin an exact compiler"),
       },
@@ -152,12 +154,14 @@ const SINCE_BYZANTIUM = [
 ];
 
 /** A lens whose one external call is to a `view` function of a declared interface. */
-const COUNTER_LENS = `import { address, contract, iface, uint256, view } from "@morpho-org/viem-dlc/solidity";
+const COUNTER_LENS = `import { address, iface, lens, uint256, view } from "@morpho-org/viem-dlc/solidity";
 
 const ICounter = iface({ count: view().returns(uint256) });
 
-export const CounterLens = contract("CounterLens", { read: view(address).returns(uint256) }).implementation({
-  read: (counter) => ICounter(counter).count(),
+export const CounterLens = lens({
+  read(counter: address): uint256 {
+    return ICounter(counter).count();
+  },
 });
 `;
 
@@ -261,7 +265,7 @@ describe("the EVM a lens is compiled for", () => {
     expect((error as LensError).diagnostics).toEqual([
       {
         file: path.join(dir, "lens.ts"),
-        ...positionIn(LENS, 'contract("Lens"'),
+        ...positionIn(LENS, "lens({"),
         severity: "error",
         source: "transform",
         lens: "Lens",
@@ -305,7 +309,7 @@ describe("the EVM a lens is compiled for", () => {
       ).catch((cause: unknown) => cause);
       expect((error as LensError).diagnostics).toMatchObject([
         {
-          ...positionIn(LENS, 'contract("Lens"'),
+          ...positionIn(LENS, "lens({"),
           lens: "Lens",
           message: `${config.path}: ${REFUSED("tangerineWhistle")}`,
         },

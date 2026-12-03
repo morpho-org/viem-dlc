@@ -26,12 +26,10 @@ const FILE = path.join(import.meta.dirname, "..", "__fixtures__", "lens.ts");
 const lens = (
   body: string,
   declarations = "",
-) => `import { assembly, contract, pure, Struct, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";
+) => `import { assembly, lens, pure, Struct, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";
 ${declarations}
-export const Lens = contract("Lens", {
-  run: pure(uint256).returns(uint256),
-}).implementation({
-  run(x) {
+export const Lens = lens({
+  run(x: uint256): uint256 {
     ${body}
   },
 });
@@ -159,7 +157,7 @@ describe("solc's diagnostics, at TypeScript positions", () => {
     expect(errors).toEqual([
       {
         file: FILE,
-        ...positionIn(code, 'contract("Lens"'),
+        ...positionIn(code, "lens({"),
         severity: "error",
         source: "solc",
         lens: "Lens",
@@ -172,7 +170,7 @@ describe("solc's diagnostics, at TypeScript positions", () => {
     const code = lens("return x;");
     const { errors } = await diagnose(code, configWith({ version: "0.8.19" }));
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatchObject({ ...positionIn(code, 'contract("Lens"'), source: "transform", lens: "Lens" });
+    expect(errors[0]).toMatchObject({ ...positionIn(code, "lens({"), source: "transform", lens: "Lens" });
     expect(errors[0]?.message).toMatch(
       /^the lens Lens needs compiling: the repository pins solc 0\.8\.19 and solc 0\.8\.\d+\+\S+ is installed$/,
     );
@@ -232,7 +230,7 @@ describe("mapSolcDiagnostics", () => {
   });
 
   it("a range no printed node covers is reported against the lens, as one without a range is", async () => {
-    const atLens = { file: "lens.ts", ...positionIn(code, 'contract("Lens"'), severity: "error" };
+    const atLens = { file: "lens.ts", ...positionIn(code, "lens({"), severity: "error" };
     // The header: printed, and inside no node.
     const outside = { start: 0, end: bytes("string") - 1 };
     expect(await map([diagnostic(outside), diagnostic(undefined)])).toEqual([atLens, atLens]);

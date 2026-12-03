@@ -133,7 +133,7 @@ describe("a tsdown bundle, beyond the shared suite", { timeout: 120_000 }, () =>
         expect(published).toContain('from "@morpho-org/viem-dlc/solidity"');
         expect(published).toMatch(/compiledLens\(\{/);
         expect(published).not.toMatch(LENS_SOURCE);
-        expect(published).not.toContain(".implementation(");
+        expect(published).not.toMatch(/\blens\(/);
 
         fs.writeFileSync(
           path.join(consumer, "read.mjs"),

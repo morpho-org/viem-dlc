@@ -19,7 +19,7 @@
  * {@link REFUSED} lists the imports that do not name one file. Each is refused at the import, under
  * every host and whatever conditions it resolves with.
  */
-import { encodeFunctionData, type Hex } from "viem";
+import { decodeFunctionResult, encodeFunctionData, type Hex } from "viem";
 import { expect } from "vitest";
 
 import { SOLIDITY_HEADER } from "../../../../src/solidity/build/index.js";
@@ -59,7 +59,7 @@ const addImports = (project: Project, imports: Record<string, unknown>): void =>
   );
 };
 
-const lensModule = (sourceOnly: boolean) => `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+const lensModule = (sourceOnly: boolean) => `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { SCALE } from "#scale";
 import { REUSED } from "fixture-reused";
 import { SHARED } from "fixture-shared";
@@ -69,16 +69,10 @@ ${sourceOnly ? 'import { ONLY } from "./only.js";\n' : ""}import { UNIT } from "
 // Exported again: what the host's own import of each gives can then be read beside the lens.
 export { REUSED, SCALE, SHARED, UNIT };
 
-export const ResolvedLens = contract("ResolvedLens", {
-  sibling: pure().returns(uint256),
-  shared: pure().returns(uint256),
-  reused: pure().returns(uint256),
-  mapped: pure().returns(uint256),${sourceOnly ? "\n  sourceOnly: pure().returns(uint256)," : ""}
-}).implementation({
-  sibling: () => UNIT,
-  shared: () => SHARED,
-  reused: () => REUSED,
-  mapped: () => SCALE,${sourceOnly ? "\n  sourceOnly: () => ONLY," : ""}
+export const ResolvedLens = lens({
+  values(): [uint256, uint256, uint256, uint256${sourceOnly ? ", uint256" : ""}] {
+    return [UNIT, SHARED, REUSED, SCALE${sourceOnly ? ", ONLY" : ""}];
+  },
 });
 `;
 
@@ -139,35 +133,17 @@ export interface Reported {
 /** The Solidity a person writes for the lens. */
 export const handwritten = (sourceOnly = true): string => `${SOLIDITY_HEADER}
 contract ResolvedLens {
-    function sibling() external pure returns (uint256) {
-        return ${VALUES["unit.js"]};
+    function values() external view returns (uint256, uint256, uint256, uint256${sourceOnly ? ", uint256" : ""}) {
+        return (${VALUES["unit.js"]}, ${VALUES["fixture-shared"]}, ${VALUES["fixture-reused"]}, ${VALUES["fixture-scale"]}${
+          sourceOnly ? `, ${VALUES["only.ts"]}` : ""
+        });
     }
-
-    function shared() external pure returns (uint256) {
-        return ${VALUES["fixture-shared"]};
-    }
-
-    function reused() external pure returns (uint256) {
-        return ${VALUES["fixture-reused"]};
-    }
-
-    function mapped() external pure returns (uint256) {
-        return ${VALUES["fixture-scale"]};
-    }
-${
-  sourceOnly
-    ? `
-    function sourceOnly() external pure returns (uint256) {
-        return ${VALUES["only.ts"]};
-    }
-`
-    : ""
-}}
+}
 `;
 
 /**
- * The lens a host served returns, on every call, the bytes of the handwritten Solidity, and the first
- * four are the values the host's own imports gave. When the host can print the Solidity it compiled,
+ * The lens a host served returns the bytes of the handwritten Solidity, and its first four values are
+ * the values the host's own imports gave. When the host can print the Solidity it compiled,
  * that is the handwritten Solidity too.
  */
 export async function expectHostResolution(
@@ -186,19 +162,16 @@ export async function expectHostResolution(
 
   const served = await evm.deploy(reported.bytecode);
   const reference = await evm.deploy(expected.bytecode);
-  const returned: Record<string, string> = {};
-  for (const functionName of [
-    "sibling",
-    "shared",
-    "reused",
-    "mapped",
-    ...(sourceOnly ? (["sourceOnly"] as const) : []),
-  ] as const) {
-    const data = encodeFunctionData({ abi: expected.abi, functionName });
-    const outcome = await evm.call(served, data);
-    expect(outcome, functionName).toEqual(await evm.call(reference, data));
-    returned[functionName] = String(BigInt(outcome.data));
-  }
+  const data = encodeFunctionData({ abi: expected.abi, functionName: "values" });
+  const outcome = await evm.call(served, data);
+  expect(outcome).toEqual(await evm.call(reference, data));
+  const values = decodeFunctionResult({
+    abi: expected.abi,
+    functionName: "values",
+    data: outcome.data,
+  }) as readonly bigint[];
+  const names = ["sibling", "shared", "reused", "mapped", ...(sourceOnly ? ["sourceOnly"] : [])];
+  const returned = Object.fromEntries(names.map((name, index) => [name, String(values[index])]));
   expect(returned).toEqual({ ...reported.imported, ...(sourceOnly && { sourceOnly: String(VALUES["only.ts"]) }) });
   expect(reported.imported).toEqual({
     sibling: String(VALUES["unit.js"]),
@@ -271,13 +244,15 @@ export const REFUSED: readonly RefusedImport[] = [
  * returns the line a host must report: the error, at the import, in tsc's format.
  */
 export function writeRefusedImport(project: Project, file: string, refused: RefusedImport): string {
-  const code = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+  const code = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { RATE } from "${refused.specifier}";
 
 export { RATE };
 
-export const RefusedLens = contract("RefusedLens", { rate: pure().returns(uint256) }).implementation({
-  rate: () => RATE,
+export const RefusedLens = lens({
+  rate(): uint256 {
+    return RATE;
+  },
 });
 `;
   project.write(file, code);

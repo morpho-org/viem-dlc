@@ -52,15 +52,13 @@ const pairs = {
   "a renamed re-export, export *, a namespace import and a namespace re-export": {
     ts: {
       "main.ts": `
-        import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+        import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
         import * as lib from "./lib.js";
         import { Amounts, scaleUp as triple } from "./lib.js";
 
-        export const ImportLens = contract("ImportLens", {
-          run: pure(uint256).returns(Amounts),
-        }).implementation({
-          run(x) {
+        export const ImportLens = lens({
+          run(x: uint256): Amounts {
             const o = new Amounts();
             const tripled = triple(x);
             const halved = lib.half(tripled);
@@ -79,7 +77,7 @@ const pairs = {
       }
 
       contract ImportLens {
-          function run(uint256 x) external pure returns (Amounts memory) {
+          function run(uint256 x) external view returns (Amounts memory) {
               Amounts memory o;
               uint256 tripled = scale(x);
               uint256 halved = half(tripled);
@@ -111,23 +109,23 @@ const pairs = {
   "one declaration reached by two paths": {
     ts: {
       "main.ts": `
-        import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+        import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 
         import { half as halfThroughEntry } from "./lib.js";
         import { half } from "./math.js";
         import { scale } from "./scale.js";
 
-        export const NamesLens = contract("NamesLens", {
-          run: pure(uint256).returns(uint256),
-        }).implementation({
-          run: (x) => half(halfThroughEntry(scale(x))),
+        export const NamesLens = lens({
+          run(x: uint256): uint256 {
+            return half(halfThroughEntry(scale(x)));
+          },
         });
       `,
       ...library,
     },
     solidity: `
       contract NamesLens {
-          function run(uint256 x) external pure returns (uint256) {
+          function run(uint256 x) external view returns (uint256) {
               return half(half(scale(x)));
           }
 
@@ -148,17 +146,17 @@ const pairs = {
   "the package's names through a module of the application": {
     ts: {
       "main.ts": `
-        import { contract } from "@morpho-org/viem-dlc/solidity";
+        import { lens } from "@morpho-org/viem-dlc/solidity";
 
         import * as sol from "./dsl.js";
         import { pure, uint256 as word } from "./dsl.js";
 
         const double = sol.internal(pure(word).returns(sol.uint256), (x) => x * 2n);
 
-        export const AliasLens = contract("AliasLens", {
-          run: sol.pure(sol.uint128).returns(word),
-        }).implementation({
-          run: (x) => double(word(x)),
+        export const AliasLens = lens({
+          run(x: sol.uint128): word {
+            return double(word(x));
+          },
         });
       `,
       "dsl.ts": `
@@ -167,7 +165,7 @@ const pairs = {
     },
     solidity: `
       contract AliasLens {
-          function run(uint128 x) external pure returns (uint256) {
+          function run(uint128 x) external view returns (uint256) {
               return double(uint256(x));
           }
 
@@ -222,13 +220,11 @@ describe("imports: what is reported", () => {
 
 describe("imports: rejections", () => {
   const main = (imports: string, body: string) => `
-import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 ${imports}
 
-export const Lens = contract("Lens", {
-  run: pure(uint256).returns(uint256),
-}).implementation({
-  run(x) {
+export const Lens = lens({
+  run(x: uint256): uint256 {
     ${body}
   },
 });
@@ -334,18 +330,20 @@ export const scale = internal(pure(uint256).returns(uint256), (x) => x * 5n);
     );
   });
 
-  it("contract(…) reached through a module of the application is not a lens", async () => {
+  it("lens(…) reached through a module of the application is not a lens", async () => {
     await expect(
       buildSnippet({
         "lens.ts": `
-          import { pure, uint256 } from "@morpho-org/viem-dlc/solidity";
-          import { contract } from "./dsl.js";
+          import { uint256 } from "@morpho-org/viem-dlc/solidity";
+          import { lens } from "./dsl.js";
 
-          export const Lens = contract("Lens", { run: pure(uint256).returns(uint256) }).implementation({
-            run: (x) => x,
+          export const Lens = lens({
+            run(x: uint256): uint256 {
+              return x;
+            },
           });
         `,
-        "dsl.ts": 'export { contract } from "@morpho-org/viem-dlc/solidity";',
+        "dsl.ts": 'export { lens } from "@morpho-org/viem-dlc/solidity";',
       }),
     ).rejects.toThrow("the snippet holds no lens");
   });

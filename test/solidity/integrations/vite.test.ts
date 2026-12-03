@@ -122,7 +122,7 @@ export default defineConfig({
       project.restore();
       const run = await buildVersioned("../src/lens.ts", `../src/lens.ts${suffix}`);
       expect(run.ok, run.output).toBe(false);
-      const { line, column } = positionIn(project.read("src/lens.ts"), 'contract("QuoteLens"');
+      const { line, column } = positionIn(project.read("src/lens.ts"), "lens({");
       expect(run.output).toContain(
         `${project.file("src/lens.ts")}:${line}:${column} - error: the solidity plugin did not load`,
       );
@@ -136,11 +136,11 @@ export default defineConfig({
       { asked: "by its path alone", suffix: "" },
       { asked: "with a fragment that holds a slash", suffix: "#section/2" },
     ])("a module asked for $asked", ({ suffix }) => {
-      const narrow = (value: string) => `import { contract, pure, uint8 } from "@morpho-org/viem-dlc/solidity";
+      const narrow = (value: string) => `import { lens, uint8 } from "@morpho-org/viem-dlc/solidity";
 
-export const NarrowLens = contract("NarrowLens", { read: pure().returns(uint8) }).implementation({ read: () => ${value} });
+export const NarrowLens = lens({ read(): uint8 { return ${value}; } });
 `;
-      const BODY = /\.implementation\(/;
+      const BODY = /\blens\(/;
 
       it("whose lens compiles is built with no lens body, or stops the build at the lens", async () => {
         project.restore();
@@ -149,7 +149,7 @@ export const NarrowLens = contract("NarrowLens", { read: pure().returns(uint8) }
         expect(writtenLensSource(BODY)).toEqual([]);
         if (suffix) {
           expect(run.ok, run.output).toBe(false);
-          const { line, column } = positionIn(narrow("255n"), 'contract("NarrowLens"');
+          const { line, column } = positionIn(narrow("255n"), "lens({");
           expect(run.output).toContain(
             `${project.file("src/narrow.ts")}:${line}:${column} - error: the solidity plugin did not load`,
           );
@@ -306,13 +306,15 @@ export default defineConfig({
     { asked: "a fragment", specifier: "./label.ts#first" },
   ])("an import a lens reads through with $asked is refused at the import", async ({ specifier }) => {
     project.restore();
-    const lens = `import { contract, pure, string } from "@morpho-org/viem-dlc/solidity";
+    const lens = `import { lens, string } from "@morpho-org/viem-dlc/solidity";
 import label from "${specifier}";
 
 export { label };
 
-export const LabelLens = contract("LabelLens", { label: pure().returns(string) }).implementation({
-  label: () => label,
+export const LabelLens = lens({
+  label(): string {
+    return label;
+  },
 });
 `;
     project.write("queried/lens.ts", lens);

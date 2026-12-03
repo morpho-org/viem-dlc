@@ -34,12 +34,14 @@ const transformSnippet = async (files: Readonly<Record<string, string>>, dir = D
   return { dependencies, outcome };
 };
 
-const lens = (returns: string) => `import { contract, pure, ${returns} } from "@morpho-org/viem-dlc/solidity";
+const lens = (returns: string) => `import { lens, ${returns} } from "@morpho-org/viem-dlc/solidity";
 
 import { WIDTH } from "./width.js";
 
-export const WidthLens = contract("WidthLens", { width: pure().returns(${returns}) }).implementation({
-  width: () => WIDTH,
+export const WidthLens = lens({
+  width(): ${returns} {
+    return WIDTH;
+  },
 });
 `;
 
@@ -91,7 +93,7 @@ describe("the files a build reports", () => {
     expect((outcome as LensError).diagnostics[0]).toMatchObject({
       message: expect.stringContaining("solidity.config.json must pin an exact compiler"),
       file: path.join(dir, "main.ts"),
-      ...positionIn(main, 'contract("WidthLens"'),
+      ...positionIn(main, "lens({"),
     });
     expect(dependencies).toEqual(["width.ts", "solidity.config.json"]);
   });
@@ -115,8 +117,10 @@ describe("the files a build reports", () => {
 
   it("are each reported once, for a module with two lenses", async () => {
     const two = `${lens("uint256")}
-export const OtherLens = contract("OtherLens", { width: pure().returns(uint256) }).implementation({
-  width: () => WIDTH + 1n,
+export const OtherLens = lens({
+  width(): uint256 {
+    return WIDTH + 1n;
+  },
 });
 `;
     const { dependencies, outcome } = await transformSnippet({
