@@ -1,7 +1,7 @@
 /**
  * The members a lens reads and calls. A member is a field its struct declares, the length of an array,
  * or a row of the tables: block.timestamp, block.number, I.f.selector. A call through a member is to a
- * function of a handle, a library, this, or abi. Any other member is refused before solc sees it, so a
+ * function of a handle, a library, or abi. Any other member is refused before solc sees it, so a
  * native member of a Solidity type, such as the balance of an address, has no form in a lens.
  */
 import { describe, it } from "vitest";
@@ -10,7 +10,7 @@ import { describePairs, type ExecutedPair } from "./helpers/core.js";
 import { expectRejection, positionIn } from "./helpers/harness.js";
 
 const HEAD = `import {
-  address, array, block, bool, bytes, bytes4, contract, iface, internal, pure, string, Struct, uint256, view,
+  address, array, block, bool, bytes, bytes4, iface, internal, lens, pure, string, Struct, uint256, view,
 } from "@morpho-org/viem-dlc/solidity";
 
 const IFeed = iface({ price: view().returns(uint256) });
@@ -30,34 +30,51 @@ const book = {
   owner: OWNER,
 };
 
-const pairs: Record<string, ExecutedPair> = {
-  "fields, lengths, block members and a selector": {
-    ts: `${HEAD}
+const MEMBERS = `${HEAD}
       const first = internal(pure(Book).returns(Pair), (book) => book.pairs[0]!);
 
-      export const MemberLens = contract("MemberLens", {
-        fields: pure(Book).returns(uint256, uint256, address),
-        lengths: pure(Book, [uint256]).returns(uint256, uint256),
-        throughCalls: pure(Book).returns(uint256, uint256),
-        written: pure(Book).returns(Book),
-        clock: view().returns(bool),
-        selector: pure().returns(bytes4),
-      }).implementation({
-        fields: (book) => [book.best.low, book.pairs[1]!.high, book.owner],
-        lengths: (book, xs) => [book.pairs.length, xs.length],
-        // A member of what a call returns, whose type the call declares.
-        throughCalls: (book) => [first(book).low, new Pair({ low: 1n, high: 2n }).high + array(uint256, 3n).length],
-        written(book) {
+      export const FieldsLens = lens({
+        fields(book: Book): [uint256, uint256, address] {
+          return [book.best.low, book.pairs[1]!.high, book.owner];
+        },
+      });
+
+      export const LengthsLens = lens({
+        lengths(book: Book, xs: array<uint256>): [uint256, uint256] {
+          return [book.pairs.length, xs.length];
+        },
+      });
+
+      // A member of what a call returns, whose type the call declares.
+      export const ThroughCallsLens = lens({
+        throughCalls(book: Book): [uint256, uint256] {
+          return [first(book).low, new Pair({ low: 1n, high: 2n }).high + array(uint256, 3n).length];
+        },
+      });
+
+      export const WrittenLens = lens({
+        written(book: Book): Book {
           const out = new Book();
           out.best.low = book.best.high;
           out.owner = book.owner;
           return out;
         },
-        clock: () => block.timestamp >= block.number,
-        selector: () => IFeed.price.selector,
       });
-    `,
-    solidity: `
+
+      export const ClockLens = lens({
+        clock(): bool {
+          return block.timestamp >= block.number;
+        },
+      });
+
+      export const SelectorLens = lens({
+        selector(): bytes4 {
+          return IFeed.price.selector;
+        },
+      });
+    `;
+
+const STRUCTS = `
       struct Pair {
           uint256 low;
           uint256 high;
@@ -73,33 +90,43 @@ const pairs: Record<string, ExecutedPair> = {
       interface IFeed {
           function price() external view returns (uint256);
       }
+`;
 
-      contract MemberLens {
-          function fields(Book calldata book) external pure returns (uint256, uint256, address) {
+const pairs: Record<string, ExecutedPair> = {
+  "fields, lengths, block members and a selector: fields": {
+    ts: MEMBERS,
+    lens: "FieldsLens",
+    solidity: `${STRUCTS}
+      contract FieldsLens {
+          function fields(Book calldata book) external view returns (uint256, uint256, address) {
               return (book.best.low, book.pairs[1].high, book.owner);
           }
-
-          function lengths(Book calldata book, uint256[] calldata xs) external pure returns (uint256, uint256) {
+      }
+    `,
+    calls: [
+      { functionName: "fields", args: [book] },
+      { functionName: "fields", args: [{ ...book, pairs: [] }], reverts: true },
+    ],
+  },
+  "fields, lengths, block members and a selector: lengths": {
+    ts: MEMBERS,
+    lens: "LengthsLens",
+    solidity: `${STRUCTS}
+      contract LengthsLens {
+          function lengths(Book calldata book, uint256[] calldata xs) external view returns (uint256, uint256) {
               return (book.pairs.length, xs.length);
           }
-
-          function throughCalls(Book calldata book) external pure returns (uint256, uint256) {
+      }
+    `,
+    calls: [{ functionName: "lengths", args: [book, [7n, 8n, 9n]] }],
+  },
+  "fields, lengths, block members and a selector: throughCalls": {
+    ts: MEMBERS,
+    lens: "ThroughCallsLens",
+    solidity: `${STRUCTS}
+      contract ThroughCallsLens {
+          function throughCalls(Book calldata book) external view returns (uint256, uint256) {
               return (first(book).low, Pair({low: 1, high: 2}).high + new uint256[](3).length);
-          }
-
-          function written(Book calldata book) external pure returns (Book memory) {
-              Book memory out;
-              out.best.low = book.best.high;
-              out.owner = book.owner;
-              return out;
-          }
-
-          function clock() external view returns (bool) {
-              return block.timestamp >= block.number;
-          }
-
-          function selector() external pure returns (bytes4) {
-              return IFeed.price.selector;
           }
 
           function first(Book memory book) internal pure returns (Pair memory) {
@@ -107,15 +134,50 @@ const pairs: Record<string, ExecutedPair> = {
           }
       }
     `,
-    calls: [
-      { functionName: "fields", args: [book] },
-      { functionName: "fields", args: [{ ...book, pairs: [] }], reverts: true },
-      { functionName: "lengths", args: [book, [7n, 8n, 9n]] },
-      { functionName: "throughCalls", args: [book] },
-      { functionName: "written", args: [book] },
-      { functionName: "clock" },
-      { functionName: "selector" },
-    ],
+    calls: [{ functionName: "throughCalls", args: [book] }],
+  },
+  "fields, lengths, block members and a selector: written": {
+    ts: MEMBERS,
+    lens: "WrittenLens",
+    solidity: `${STRUCTS}
+      contract WrittenLens {
+          function written(Book calldata book) external view returns (Book memory) {
+              Book memory out;
+              out.best.low = book.best.high;
+              out.owner = book.owner;
+              return out;
+          }
+      }
+    `,
+    calls: [{ functionName: "written", args: [book] }],
+  },
+  "fields, lengths, block members and a selector: clock": {
+    ts: MEMBERS,
+    lens: "ClockLens",
+    solidity: `
+      contract ClockLens {
+          function clock() external view returns (bool) {
+              return block.timestamp >= block.number;
+          }
+      }
+    `,
+    calls: [{ functionName: "clock" }],
+  },
+  "fields, lengths, block members and a selector: selector": {
+    ts: MEMBERS,
+    lens: "SelectorLens",
+    solidity: `
+      interface IFeed {
+          function price() external view returns (uint256);
+      }
+
+      contract SelectorLens {
+          function selector() external view returns (bytes4) {
+              return IFeed.price.selector;
+          }
+      }
+    `,
+    calls: [{ functionName: "selector" }],
   },
 };
 
@@ -124,10 +186,8 @@ describePairs("members", pairs);
 describe("members: rejections", () => {
   /** A lens whose entry point `f(a, xs, data, book, text)` has this body. */
   const lens = (body: string) => `${HEAD}
-export const Lens = contract("Lens", {
-  f: view(address, [uint256], bytes, Book, string).returns(uint256),
-}).implementation({
-  f(a, xs, data, book, text) {
+export const Lens = lens({
+  f(a: address, xs: array<uint256>, data: bytes, book: Book, text: string): uint256 {
     ${body}
   },
 });

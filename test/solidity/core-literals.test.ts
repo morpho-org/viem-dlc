@@ -10,113 +10,274 @@ import { buildSnippet, expectRejection, positionIn } from "./helpers/harness.js"
 const OWNER = "0x52908400098527886E0F7030069857D2E4169EE7";
 const WORD = "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-const pairs: Record<string, ExecutedPair> = {
-  "integer literals": {
-    ts: `${IMPORTS}
-      export const IntegerLens = contract("IntegerLens", {
-        decimal: pure(uint256).returns(uint256),
-        separated: pure().returns(uint256, uint256, uint256),
-        hexadecimal: pure().returns(uint256, uint256, uint256, uint8),
-        largest: pure().returns(uint256),
-        exact: pure().returns(uint256),
-      }).implementation({
-        // With the n suffix and without it.
-        decimal: (x) => x + 0n + 7 + 1000000n,
-        // A numeric separator is dropped.
-        separated: () => [60_000, 1_000_000n, 0xff_ffn],
-        // The digits of a hexadecimal literal are kept as written.
-        hexadecimal: () => [0x1fn, 0xDEADbeefn, 0X0an, 0x00ff],
-        largest: () => 115792089237316195423570985008687907853269984665640564039457584007913129639935n,
-        // An expression made only of literals is exact in Solidity, and it is printed, never computed.
-        exact: () => (7n / 2n) * 2n,
+const INTEGERS = `${IMPORTS}
+      // With the n suffix and without it.
+      export const DecimalLens = lens({
+        decimal(x: uint256): uint256 {
+          return x + 0n + 7 + 1000000n;
+        },
       });
-    `,
-    solidity: `
-      contract IntegerLens {
-          function decimal(uint256 x) external pure returns (uint256) {
-              return x + 0 + 7 + 1000000;
-          }
 
-          function separated() external pure returns (uint256, uint256, uint256) {
-              return (60000, 1000000, 0xffff);
-          }
+      // A numeric separator is dropped.
+      export const SeparatedLens = lens({
+        separated(): [uint256, uint256, uint256] {
+          return [60_000, 1_000_000n, 0xff_ffn];
+        },
+      });
 
-          function hexadecimal() external pure returns (uint256, uint256, uint256, uint8) {
-              return (0x1f, 0xDEADbeef, 0x0a, 0x00ff);
-          }
+      // The digits of a hexadecimal literal are kept as written.
+      export const HexadecimalLens = lens({
+        hexadecimal(): [uint256, uint256, uint256, uint8] {
+          return [0x1fn, 0xDEADbeefn, 0X0an, 0x00ff];
+        },
+      });
 
-          function largest() external pure returns (uint256) {
-              return 115792089237316195423570985008687907853269984665640564039457584007913129639935;
-          }
+      export const LargestLens = lens({
+        largest(): uint256 {
+          return 115792089237316195423570985008687907853269984665640564039457584007913129639935n;
+        },
+      });
 
-          function exact() external pure returns (uint256) {
-              return 7 / 2 * 2;
-          }
-      }
-    `,
-    calls: [
-      { functionName: "decimal", args: [1n] },
-      { functionName: "separated" },
-      { functionName: "hexadecimal" },
-      { functionName: "largest" },
-      { functionName: "exact" },
-    ],
-  },
-  "string literals, inside printable ASCII and outside it": {
-    // The snippets are raw, so a backslash below is a backslash of the TypeScript and of the Solidity.
-    ts: String.raw`${IMPORTS}
-      export const StringLens = contract("StringLens", {
-        plain: pure().returns(string, string, string),
-        escaped: pure().returns(string, string),
-        control: pure().returns(string),
-        accented: pure().returns(string, string),
-        astral: pure().returns(string),
-        lineBreaks: pure().returns(string),
-        checked: pure(uint256).returns(uint256),
-      }).implementation({
-        plain: () => ["", "text", 'single quoted, with a " in it'],
-        escaped: () => ["a \"quoted\" word and a back\\slash", "it's"],
-        // Control characters are written as escapes: Solidity takes none of them raw.
-        control: () => "tab\there\nnew line\r\0\x01\x1f\x7f end",
-        // Anything outside ASCII makes the literal a unicode literal.
-        accented: () => ["héllo wörld", "\u00e9 written as an escape"],
-        astral: () => "日本語 and 😀 and \u{1F600}",
-        // Solidity's scanner ends a line on these three, so they are escaped inside a unicode literal.
-        lineBreaks: () => "next\u0085line\u2028separator\u2029paragraph ✓",
-        checked(x) {
+      // An expression made only of literals is exact in Solidity, and it is printed, never computed.
+      export const ExactLens = lens({
+        exact(): uint256 {
+          return (7n / 2n) * 2n;
+        },
+      });
+    `;
+
+// The snippet is raw, so a backslash below is a backslash of the TypeScript and of the Solidity.
+const STRINGS = String.raw`${IMPORTS}
+      export const PlainLens = lens({
+        plain(): [string, string, string] {
+          return ["", "text", 'single quoted, with a " in it'];
+        },
+      });
+
+      export const EscapedLens = lens({
+        escaped(): [string, string] {
+          return ["a \"quoted\" word and a back\\slash", "it's"];
+        },
+      });
+
+      // Control characters are written as escapes: Solidity takes none of them raw.
+      export const ControlLens = lens({
+        control(): string {
+          return "tab\there\nnew line\r\0\x01\x1f\x7f end";
+        },
+      });
+
+      // Anything outside ASCII makes the literal a unicode literal.
+      export const AccentedLens = lens({
+        accented(): [string, string] {
+          return ["héllo wörld", "\u00e9 written as an escape"];
+        },
+      });
+
+      export const AstralLens = lens({
+        astral(): string {
+          return "日本語 and 😀 and \u{1F600}";
+        },
+      });
+
+      // Solidity's scanner ends a line on these three, so they are escaped inside a unicode literal.
+      export const LineBreaksLens = lens({
+        lineBreaks(): string {
+          return "next\u0085line\u2028separator\u2029paragraph ✓";
+        },
+      });
+
+      export const CheckedLens = lens({
+        checked(x: uint256): uint256 {
           require(x > 0n, "x is zéro");
           if (x > 10n) revert("x > 10 ⚠");
           return x;
         },
       });
+    `;
+
+const HEX = `${IMPORTS}
+      // A string of 0x and an even number of hexadecimal digits is a hex literal.
+      export const SelectorLens = lens({
+        selector(): [bytes4, bytes4] {
+          const named = bytes4("0x313ce567");
+          return ["0x313ce567", named];
+        },
+      });
+
+      export const WordLens = lens({
+        word(): bytes32 {
+          return "${WORD}";
+        },
+      });
+
+      export const RawLens = lens({
+        raw(): [bytes, bytes, bytes] {
+          return ["0x", "0xDEADbeef00", "0x00"];
+        },
+      });
+
+      // With 40 digits it is an address literal, and a local declared from one is an address.
+      export const OwnerLens = lens({
+        owner(): [address, address] {
+          const holder = "${OWNER}";
+          return [holder, "${OWNER}"];
+        },
+      });
+
+      export const IsOwnerLens = lens({
+        isOwner(who: address): bool {
+          return who == "${OWNER}";
+        },
+      });
+
+      // Anything else is a string: an odd number of digits, a digit that is not hexadecimal, a capital X.
+      export const NotHexLens = lens({
+        notHex(): [string, string, string] {
+          return ["0x123", "0xzz", "0X12"];
+        },
+      });
+    `;
+
+const pairs: Record<string, ExecutedPair> = {
+  "integer literals: decimal": {
+    ts: INTEGERS,
+    lens: "DecimalLens",
+    solidity: `
+      contract DecimalLens {
+          function decimal(uint256 x) external view returns (uint256) {
+              return x + 0 + 7 + 1000000;
+          }
+      }
     `,
-    solidity: String.raw`
-      contract StringLens {
-          function plain() external pure returns (string memory, string memory, string memory) {
+    calls: [{ functionName: "decimal", args: [1n] }],
+  },
+  "integer literals: separated": {
+    ts: INTEGERS,
+    lens: "SeparatedLens",
+    solidity: `
+      contract SeparatedLens {
+          function separated() external view returns (uint256, uint256, uint256) {
+              return (60000, 1000000, 0xffff);
+          }
+      }
+    `,
+    calls: [{ functionName: "separated" }],
+  },
+  "integer literals: hexadecimal": {
+    ts: INTEGERS,
+    lens: "HexadecimalLens",
+    solidity: `
+      contract HexadecimalLens {
+          function hexadecimal() external view returns (uint256, uint256, uint256, uint8) {
+              return (0x1f, 0xDEADbeef, 0x0a, 0x00ff);
+          }
+      }
+    `,
+    calls: [{ functionName: "hexadecimal" }],
+  },
+  "integer literals: largest": {
+    ts: INTEGERS,
+    lens: "LargestLens",
+    solidity: `
+      contract LargestLens {
+          function largest() external view returns (uint256) {
+              return 115792089237316195423570985008687907853269984665640564039457584007913129639935;
+          }
+      }
+    `,
+    calls: [{ functionName: "largest" }],
+  },
+  "integer literals: exact": {
+    ts: INTEGERS,
+    lens: "ExactLens",
+    solidity: `
+      contract ExactLens {
+          function exact() external view returns (uint256) {
+              return 7 / 2 * 2;
+          }
+      }
+    `,
+    calls: [{ functionName: "exact" }],
+  },
+  "string literals, inside printable ASCII and outside it: plain": {
+    ts: STRINGS,
+    lens: "PlainLens",
+    solidity: `
+      contract PlainLens {
+          function plain() external view returns (string memory, string memory, string memory) {
               return ("", "text", 'single quoted, with a " in it');
           }
-
-          function escaped() external pure returns (string memory, string memory) {
+      }
+    `,
+    calls: [{ functionName: "plain" }],
+  },
+  "string literals, inside printable ASCII and outside it: escaped": {
+    ts: STRINGS,
+    lens: "EscapedLens",
+    solidity: String.raw`
+      contract EscapedLens {
+          function escaped() external view returns (string memory, string memory) {
               return ("a \"quoted\" word and a back\\slash", "it's");
           }
-
-          function control() external pure returns (string memory) {
+      }
+    `,
+    calls: [{ functionName: "escaped" }],
+  },
+  "string literals, inside printable ASCII and outside it: control": {
+    ts: STRINGS,
+    lens: "ControlLens",
+    solidity: String.raw`
+      contract ControlLens {
+          function control() external view returns (string memory) {
               return "tab\there\nnew line\r\x00\x01\x1f\x7f end";
           }
-
-          function accented() external pure returns (string memory, string memory) {
+      }
+    `,
+    calls: [{ functionName: "control" }],
+  },
+  "string literals, inside printable ASCII and outside it: accented": {
+    ts: STRINGS,
+    lens: "AccentedLens",
+    solidity: `
+      contract AccentedLens {
+          function accented() external view returns (string memory, string memory) {
               return (unicode"héllo wörld", unicode"é written as an escape");
           }
-
-          function astral() external pure returns (string memory) {
+      }
+    `,
+    calls: [{ functionName: "accented" }],
+  },
+  "string literals, inside printable ASCII and outside it: astral": {
+    ts: STRINGS,
+    lens: "AstralLens",
+    solidity: `
+      contract AstralLens {
+          function astral() external view returns (string memory) {
               return unicode"日本語 and 😀 and 😀";
           }
-
-          function lineBreaks() external pure returns (string memory) {
+      }
+    `,
+    calls: [{ functionName: "astral" }],
+  },
+  "string literals, inside printable ASCII and outside it: lineBreaks": {
+    ts: STRINGS,
+    lens: "LineBreaksLens",
+    solidity: String.raw`
+      contract LineBreaksLens {
+          function lineBreaks() external view returns (string memory) {
               return unicode"next\u0085line\u2028separator\u2029paragraph ✓";
           }
-
-          function checked(uint256 x) external pure returns (uint256) {
+      }
+    `,
+    calls: [{ functionName: "lineBreaks" }],
+  },
+  "string literals, inside printable ASCII and outside it: checked": {
+    ts: STRINGS,
+    lens: "CheckedLens",
+    solidity: `
+      contract CheckedLens {
+          function checked(uint256 x) external view returns (uint256) {
               require(x > 0, unicode"x is zéro");
               if (x > 10) revert(unicode"x > 10 ⚠");
               return x;
@@ -124,111 +285,119 @@ const pairs: Record<string, ExecutedPair> = {
       }
     `,
     calls: [
-      { functionName: "plain" },
-      { functionName: "escaped" },
-      { functionName: "control" },
-      { functionName: "accented" },
-      { functionName: "astral" },
-      { functionName: "lineBreaks" },
       { functionName: "checked", args: [5n] },
       { functionName: "checked", args: [0n], reverts: true },
       { functionName: "checked", args: [11n], reverts: true },
     ],
   },
-  "hex literals and address literals": {
-    ts: `${IMPORTS}
-      export const HexLens = contract("HexLens", {
-        selector: pure().returns(bytes4, bytes4),
-        word: pure().returns(bytes32),
-        raw: pure().returns(bytes, bytes, bytes),
-        owner: pure().returns(address, address),
-        isOwner: pure(address).returns(bool),
-        notHex: pure().returns(string, string, string),
-      }).implementation({
-        // A string of 0x and an even number of hexadecimal digits is a hex literal.
-        selector() {
-          const named = bytes4("0x313ce567");
-          return ["0x313ce567", named];
-        },
-        word: () => "${WORD}",
-        raw: () => ["0x", "0xDEADbeef00", "0x00"],
-        // With 40 digits it is an address literal, and a local declared from one is an address.
-        owner() {
-          const holder = "${OWNER}";
-          return [holder, "${OWNER}"];
-        },
-        isOwner: (who) => who == "${OWNER}",
-        // Anything else is a string: an odd number of digits, a digit that is not hexadecimal, a capital X.
-        notHex: () => ["0x123", "0xzz", "0X12"],
-      });
-    `,
+  "hex literals and address literals: selector": {
+    ts: HEX,
+    lens: "SelectorLens",
     solidity: `
-      contract HexLens {
-          function selector() external pure returns (bytes4, bytes4) {
+      contract SelectorLens {
+          function selector() external view returns (bytes4, bytes4) {
               bytes4 named = bytes4(hex"313ce567");
               return (hex"313ce567", named);
           }
-
-          function word() external pure returns (bytes32) {
+      }
+    `,
+    calls: [{ functionName: "selector" }],
+  },
+  "hex literals and address literals: word": {
+    ts: HEX,
+    lens: "WordLens",
+    solidity: `
+      contract WordLens {
+          function word() external view returns (bytes32) {
               return hex"${WORD.slice(2)}";
           }
-
-          function raw() external pure returns (bytes memory, bytes memory, bytes memory) {
+      }
+    `,
+    calls: [{ functionName: "word" }],
+  },
+  "hex literals and address literals: raw": {
+    ts: HEX,
+    lens: "RawLens",
+    solidity: `
+      contract RawLens {
+          function raw() external view returns (bytes memory, bytes memory, bytes memory) {
               return (hex"", hex"DEADbeef00", hex"00");
           }
-
-          function owner() external pure returns (address, address) {
+      }
+    `,
+    calls: [{ functionName: "raw" }],
+  },
+  "hex literals and address literals: owner": {
+    ts: HEX,
+    lens: "OwnerLens",
+    solidity: `
+      contract OwnerLens {
+          function owner() external view returns (address, address) {
               address holder = ${OWNER};
               return (holder, ${OWNER});
           }
-
-          function isOwner(address who) external pure returns (bool) {
+      }
+    `,
+    calls: [{ functionName: "owner" }],
+  },
+  "hex literals and address literals: isOwner": {
+    ts: HEX,
+    lens: "IsOwnerLens",
+    solidity: `
+      contract IsOwnerLens {
+          function isOwner(address who) external view returns (bool) {
               return who == ${OWNER};
-          }
-
-          function notHex() external pure returns (string memory, string memory, string memory) {
-              return ("0x123", "0xzz", "0X12");
           }
       }
     `,
     calls: [
-      { functionName: "selector" },
-      { functionName: "word" },
-      { functionName: "raw" },
-      { functionName: "owner" },
       { functionName: "isOwner", args: [OWNER] },
       { functionName: "isOwner", args: ["0x0000000000000000000000000000000000000001"] },
-      { functionName: "notHex" },
     ],
+  },
+  "hex literals and address literals: notHex": {
+    ts: HEX,
+    lens: "NotHexLens",
+    solidity: `
+      contract NotHexLens {
+          function notHex() external view returns (string memory, string memory, string memory) {
+              return ("0x123", "0xzz", "0X12");
+          }
+      }
+    `,
+    calls: [{ functionName: "notHex" }],
   },
 };
 
 describePairs("literals", pairs);
 
 describe("literals: what is printed", () => {
+  const printedIn = async (snippet: string) => {
+    const built = await buildSnippet(snippet);
+    return (name: string) => built.lenses.find((lens) => lens.resolved.name === name)?.printed.solidity;
+  };
+
   it("is the literal respelled, with nothing computed", async () => {
-    const built = await buildSnippet(pairs["integer literals"]?.ts ?? "");
-    const solidity = built.lenses[0]?.printed.solidity;
-    expect(solidity).toContain("return ((x + 0) + 7) + 1000000;");
-    expect(solidity).toContain("return (60000, 1000000, 0xffff);");
-    expect(solidity).toContain("return (0x1f, 0xDEADbeef, 0x0a, 0x00ff);");
-    expect(solidity).toContain("return (7 / 2) * 2;");
+    const printed = await printedIn(INTEGERS);
+    expect(printed("DecimalLens")).toContain("return ((x + 0) + 7) + 1000000;");
+    expect(printed("SeparatedLens")).toContain("return (60000, 1000000, 0xffff);");
+    expect(printed("HexadecimalLens")).toContain("return (0x1f, 0xDEADbeef, 0x0a, 0x00ff);");
+    expect(printed("ExactLens")).toContain("return (7 / 2) * 2;");
   });
 
   it("is an escape for every character Solidity does not take raw", async () => {
-    const built = await buildSnippet(pairs["string literals, inside printable ASCII and outside it"]?.ts ?? "");
-    const solidity = built.lenses[0]?.printed.solidity;
-    expect(solidity).toContain(String.raw`return "tab\x09here\x0anew line\x0d\x00\x01\x1f\x7f end";`);
-    expect(solidity).toContain(String.raw`"a \"quoted\" word and a back\\slash"`);
-    expect(solidity).toContain(String.raw`unicode"next\u0085line\u2028separator\u2029paragraph ✓"`);
-    expect(solidity).toContain('unicode"日本語 and 😀 and 😀"');
+    const printed = await printedIn(STRINGS);
+    expect(printed("ControlLens")).toContain(String.raw`return "tab\x09here\x0anew line\x0d\x00\x01\x1f\x7f end";`);
+    expect(printed("EscapedLens")).toContain(String.raw`"a \"quoted\" word and a back\\slash"`);
+    expect(printed("LineBreaksLens")).toContain(String.raw`unicode"next\u0085line\u2028separator\u2029paragraph ✓"`);
+    expect(printed("AstralLens")).toContain('unicode"日本語 and 😀 and 😀"');
   });
 });
 
 describe("literals: rejections", () => {
   const lens = (body: string, returns = "uint256") => `${IMPORTS}
-export const Lens = contract("Lens", { f: pure(uint256).returns(${returns}) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): ${returns} {
     ${body}
   },
 });

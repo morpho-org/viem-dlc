@@ -9,60 +9,34 @@ import { buildSnippet, expectRejection, positionIn } from "./helpers/harness.js"
 
 const MAX_INT256 = 2n ** 255n - 1n;
 
-const pairs: Record<string, ExecutedPair> = {
-  "every operator, parenthesized as the tree is": {
-    ts: `${IMPORTS}
-      export const OperatorLens = contract("OperatorLens", {
-        arithmetic: pure(uint256, uint256).returns(uint256),
-        bitwise: pure(uint256, uint256).returns(uint256),
-        signed: pure(int256, int256).returns(int256),
-        precedence: pure(uint256, uint256, uint256).returns(uint256, uint256, bool),
-      }).implementation({
-        arithmetic: (x, y) => x + y - (x % y) * (x / y) + 2n ** y,
-        bitwise: (x, y) => ((x << y) | (x >> y)) ^ (x & ~y),
-        signed: (x, y) => -x + y * -1n - (x % y),
-        // Parentheses are printed where the tree nests an operator, whatever the source wrote.
-        precedence(a, b, c) {
+const OPERATORS = `${IMPORTS}
+      export const ArithmeticLens = lens({
+        arithmetic(x: uint256, y: uint256): uint256 {
+          return x + y - (x % y) * (x / y) + 2n ** y;
+        },
+      });
+
+      export const BitwiseLens = lens({
+        bitwise(x: uint256, y: uint256): uint256 {
+          return ((x << y) | (x >> y)) ^ (x & ~y);
+        },
+      });
+
+      export const SignedLens = lens({
+        signed(x: int256, y: int256): int256 {
+          return -x + y * -1n - (x % y);
+        },
+      });
+
+      // Parentheses are printed where the tree nests an operator, whatever the source wrote.
+      export const PrecedenceLens = lens({
+        precedence(a: uint256, b: uint256, c: uint256): [uint256, uint256, bool] {
           return [a + b * c, (a + b) * c, a < b == b < c || !(a > c) && a != c];
         },
       });
-    `,
-    solidity: `
-      contract OperatorLens {
-          function arithmetic(uint256 x, uint256 y) external pure returns (uint256) {
-              return x + y - (x % y) * (x / y) + 2 ** y;
-          }
+    `;
 
-          function bitwise(uint256 x, uint256 y) external pure returns (uint256) {
-              return ((x << y) | (x >> y)) ^ (x & ~y);
-          }
-
-          function signed(int256 x, int256 y) external pure returns (int256) {
-              return -x + y * -1 - (x % y);
-          }
-
-          function precedence(uint256 a, uint256 b, uint256 c) external pure returns (uint256, uint256, bool) {
-              return (a + (b * c), (a + b) * c, (((a < b) == (b < c)) || ((!(a > c)) && (a != c))));
-          }
-      }
-    `,
-    calls: [
-      { functionName: "arithmetic", args: [17n, 5n] },
-      { functionName: "arithmetic", args: [17n, 0n], reverts: true },
-      { functionName: "arithmetic", args: [3n, 256n], reverts: true },
-      { functionName: "bitwise", args: [0xf0f0n, 4n] },
-      { functionName: "bitwise", args: [MAX_UINT256, 255n] },
-      { functionName: "bitwise", args: [1n, 300n] },
-      { functionName: "signed", args: [-7n, 3n] },
-      { functionName: "signed", args: [MAX_INT256, -1n] },
-      { functionName: "signed", args: [-MAX_INT256 - 1n, 1n], reverts: true },
-      { functionName: "precedence", args: [1n, 2n, 3n] },
-      { functionName: "precedence", args: [3n, 2n, 1n] },
-      { functionName: "precedence", args: [2n, 2n, 2n] },
-    ],
-  },
-  "every assignment, and statements that return nothing": {
-    ts: `${IMPORTS}
+const ASSIGNMENTS = `${IMPORTS}
       class Counter extends Struct({ count: uint256, limit: uint256 }) {}
 
       // A helper with nothing to return: an expression body, a bare return, and a body that ends.
@@ -72,13 +46,8 @@ const pairs: Record<string, ExecutedPair> = {
         bump(c);
       });
 
-      export const AssignLens = contract("AssignLens", {
-        compound: pure(uint256, uint256).returns(uint256),
-        bits: pure(uint256, uint256).returns(uint256),
-        steps: pure(uint256).returns(uint256, uint256, uint256),
-        bumped: pure(uint256, uint256).returns(Counter),
-      }).implementation({
-        compound(x, y) {
+      export const CompoundLens = lens({
+        compound(x: uint256, y: uint256): uint256 {
           let z = x;
           z += y;
           z -= 1n;
@@ -87,7 +56,10 @@ const pairs: Record<string, ExecutedPair> = {
           z %= 1000n;
           return z;
         },
-        bits(x, y) {
+      });
+
+      export const BitsLens = lens({
+        bits(x: uint256, y: uint256): uint256 {
           let z = x;
           z <<= 2n;
           z >>= 1n;
@@ -96,8 +68,11 @@ const pairs: Record<string, ExecutedPair> = {
           z ^= x;
           return z;
         },
-        // Before and after, as a statement and as a value.
-        steps(x) {
+      });
+
+      // Before and after, as a statement and as a value.
+      export const StepsLens = lens({
+        steps(x: uint256): [uint256, uint256, uint256] {
           let before = x;
           let later = x;
           ++before;
@@ -107,7 +82,10 @@ const pairs: Record<string, ExecutedPair> = {
           const taken = uint256(before++ + ++later);
           return [before, later, taken];
         },
-        bumped(count, limit) {
+      });
+
+      export const BumpedLens = lens({
+        bumped(count: uint256, limit: uint256): Counter {
           const c = new Counter();
           c.count = count;
           c.limit = limit;
@@ -116,15 +94,115 @@ const pairs: Record<string, ExecutedPair> = {
           return c;
         },
       });
-    `,
-    solidity: `
-      struct Counter {
-          uint256 count;
-          uint256 limit;
-      }
+    `;
 
-      contract AssignLens {
-          function compound(uint256 x, uint256 y) external pure returns (uint256) {
+const CONSTANTS = {
+  "lens.ts": `${IMPORTS}
+        import * as units from "./units.js";
+        import { LIMIT, SHIFTED as MOVED } from "./units.js";
+
+        // A local declared from a constant is a uint256, however the constant is reached.
+        export const ScaledLens = lens({
+          scaled(x: uint256): [uint256, uint256] {
+            const scale = units.SCALE;
+            const limit = LIMIT;
+            return [x * scale, limit];
+          },
+        });
+
+        export const MaskedLens = lens({
+          masked(x: int256): int256 {
+            return (x & units.MASK) | MOVED;
+          },
+        });
+
+        export const OffsetLens = lens({
+          offset(x: int256): int256 {
+            return x + units.FLOOR;
+          },
+        });
+      `,
+  "units.ts": `
+        const BASE = 10n;
+        export const SCALE = BASE ** 6n;
+        export const LIMIT = SCALE * 1_000n - 1n;
+        export const MASK = ~0xffn;
+        export const SHIFTED = (1n << 4n) % 7n;
+        export const FLOOR = -(2n ** 8n) + (5n & 3n | 8n ^ 1n) - (16n >> 2n);
+      `,
+};
+
+const pairs: Record<string, ExecutedPair> = {
+  "every operator, parenthesized as the tree is: arithmetic": {
+    ts: OPERATORS,
+    lens: "ArithmeticLens",
+    solidity: `
+      contract ArithmeticLens {
+          function arithmetic(uint256 x, uint256 y) external view returns (uint256) {
+              return x + y - (x % y) * (x / y) + 2 ** y;
+          }
+      }
+    `,
+    calls: [
+      { functionName: "arithmetic", args: [17n, 5n] },
+      { functionName: "arithmetic", args: [17n, 0n], reverts: true },
+      { functionName: "arithmetic", args: [3n, 256n], reverts: true },
+    ],
+  },
+  "every operator, parenthesized as the tree is: bitwise": {
+    ts: OPERATORS,
+    lens: "BitwiseLens",
+    solidity: `
+      contract BitwiseLens {
+          function bitwise(uint256 x, uint256 y) external view returns (uint256) {
+              return ((x << y) | (x >> y)) ^ (x & ~y);
+          }
+      }
+    `,
+    calls: [
+      { functionName: "bitwise", args: [0xf0f0n, 4n] },
+      { functionName: "bitwise", args: [MAX_UINT256, 255n] },
+      { functionName: "bitwise", args: [1n, 300n] },
+    ],
+  },
+  "every operator, parenthesized as the tree is: signed": {
+    ts: OPERATORS,
+    lens: "SignedLens",
+    solidity: `
+      contract SignedLens {
+          function signed(int256 x, int256 y) external view returns (int256) {
+              return -x + y * -1 - (x % y);
+          }
+      }
+    `,
+    calls: [
+      { functionName: "signed", args: [-7n, 3n] },
+      { functionName: "signed", args: [MAX_INT256, -1n] },
+      { functionName: "signed", args: [-MAX_INT256 - 1n, 1n], reverts: true },
+    ],
+  },
+  "every operator, parenthesized as the tree is: precedence": {
+    ts: OPERATORS,
+    lens: "PrecedenceLens",
+    solidity: `
+      contract PrecedenceLens {
+          function precedence(uint256 a, uint256 b, uint256 c) external view returns (uint256, uint256, bool) {
+              return (a + (b * c), (a + b) * c, (((a < b) == (b < c)) || ((!(a > c)) && (a != c))));
+          }
+      }
+    `,
+    calls: [
+      { functionName: "precedence", args: [1n, 2n, 3n] },
+      { functionName: "precedence", args: [3n, 2n, 1n] },
+      { functionName: "precedence", args: [2n, 2n, 2n] },
+    ],
+  },
+  "every assignment, and statements that return nothing: compound": {
+    ts: ASSIGNMENTS,
+    lens: "CompoundLens",
+    solidity: `
+      contract CompoundLens {
+          function compound(uint256 x, uint256 y) external view returns (uint256) {
               uint256 z = x;
               z += y;
               z -= 1;
@@ -133,8 +211,20 @@ const pairs: Record<string, ExecutedPair> = {
               z %= 1000;
               return z;
           }
-
-          function bits(uint256 x, uint256 y) external pure returns (uint256) {
+      }
+    `,
+    calls: [
+      { functionName: "compound", args: [10n, 7n] },
+      { functionName: "compound", args: [0n, 0n], reverts: true },
+      { functionName: "compound", args: [MAX_UINT256, 1n], reverts: true },
+    ],
+  },
+  "every assignment, and statements that return nothing: bits": {
+    ts: ASSIGNMENTS,
+    lens: "BitsLens",
+    solidity: `
+      contract BitsLens {
+          function bits(uint256 x, uint256 y) external view returns (uint256) {
               uint256 z = x;
               z <<= 2;
               z >>= 1;
@@ -143,8 +233,19 @@ const pairs: Record<string, ExecutedPair> = {
               z ^= x;
               return z;
           }
-
-          function steps(uint256 x) external pure returns (uint256, uint256, uint256) {
+      }
+    `,
+    calls: [
+      { functionName: "bits", args: [0x1234n, 0xff00n] },
+      { functionName: "bits", args: [MAX_UINT256, 0n] },
+    ],
+  },
+  "every assignment, and statements that return nothing: steps": {
+    ts: ASSIGNMENTS,
+    lens: "StepsLens",
+    solidity: `
+      contract StepsLens {
+          function steps(uint256 x) external view returns (uint256, uint256, uint256) {
               uint256 before = x;
               uint256 later = x;
               ++before;
@@ -154,8 +255,24 @@ const pairs: Record<string, ExecutedPair> = {
               uint256 taken = uint256(before++ + ++later);
               return (before, later, taken);
           }
+      }
+    `,
+    calls: [
+      { functionName: "steps", args: [5n] },
+      { functionName: "steps", args: [MAX_UINT256], reverts: true },
+    ],
+  },
+  "every assignment, and statements that return nothing: bumped": {
+    ts: ASSIGNMENTS,
+    lens: "BumpedLens",
+    solidity: `
+      struct Counter {
+          uint256 count;
+          uint256 limit;
+      }
 
-          function bumped(uint256 count, uint256 limit) external pure returns (Counter memory) {
+      contract BumpedLens {
+          function bumped(uint256 count, uint256 limit) external view returns (Counter memory) {
               Counter memory c;
               c.count = count;
               c.limit = limit;
@@ -175,69 +292,51 @@ const pairs: Record<string, ExecutedPair> = {
       }
     `,
     calls: [
-      { functionName: "compound", args: [10n, 7n] },
-      { functionName: "compound", args: [0n, 0n], reverts: true },
-      { functionName: "compound", args: [MAX_UINT256, 1n], reverts: true },
-      { functionName: "bits", args: [0x1234n, 0xff00n] },
-      { functionName: "bits", args: [MAX_UINT256, 0n] },
-      { functionName: "steps", args: [5n] },
-      { functionName: "steps", args: [MAX_UINT256], reverts: true },
       { functionName: "bumped", args: [0n, 1n] },
       { functionName: "bumped", args: [0n, 5n] },
       { functionName: "bumped", args: [5n, 5n] },
     ],
   },
-  "constants read through other modules, negative and inverted": {
-    ts: {
-      "lens.ts": `${IMPORTS}
-        import * as units from "./units.js";
-        import { LIMIT, SHIFTED as MOVED } from "./units.js";
-
-        export const ConstantLens = contract("ConstantLens", {
-          scaled: pure(uint256).returns(uint256, uint256),
-          masked: pure(int256).returns(int256),
-          offset: pure(int256).returns(int256),
-        }).implementation({
-          // A local declared from a constant is a uint256, however the constant is reached.
-          scaled(x) {
-            const scale = units.SCALE;
-            const limit = LIMIT;
-            return [x * scale, limit];
-          },
-          masked: (x) => (x & units.MASK) | MOVED,
-          offset: (x) => x + units.FLOOR,
-        });
-      `,
-      "units.ts": `
-        const BASE = 10n;
-        export const SCALE = BASE ** 6n;
-        export const LIMIT = SCALE * 1_000n - 1n;
-        export const MASK = ~0xffn;
-        export const SHIFTED = (1n << 4n) % 7n;
-        export const FLOOR = -(2n ** 8n) + (5n & 3n | 8n ^ 1n) - (16n >> 2n);
-      `,
-    },
+  "constants read through other modules, negative and inverted: scaled": {
+    ts: CONSTANTS,
+    lens: "ScaledLens",
     solidity: `
-      contract ConstantLens {
-          function scaled(uint256 x) external pure returns (uint256, uint256) {
+      contract ScaledLens {
+          function scaled(uint256 x) external view returns (uint256, uint256) {
               uint256 scale = 10 ** 6;
               uint256 limit = 10 ** 6 * 1000 - 1;
               return (x * scale, limit);
-          }
-
-          function masked(int256 x) external pure returns (int256) {
-              return (x & ~0xff) | ((1 << 4) % 7);
-          }
-
-          function offset(int256 x) external pure returns (int256) {
-              return x + (-(2 ** 8) + (((5 & 3) | (8 ^ 1))) - (16 >> 2));
           }
       }
     `,
     calls: [
       { functionName: "scaled", args: [3n] },
       { functionName: "scaled", args: [MAX_UINT256], reverts: true },
-      { functionName: "masked", args: [0xabcdn] },
+    ],
+  },
+  "constants read through other modules, negative and inverted: masked": {
+    ts: CONSTANTS,
+    lens: "MaskedLens",
+    solidity: `
+      contract MaskedLens {
+          function masked(int256 x) external view returns (int256) {
+              return (x & ~0xff) | ((1 << 4) % 7);
+          }
+      }
+    `,
+    calls: [{ functionName: "masked", args: [0xabcdn] }],
+  },
+  "constants read through other modules, negative and inverted: offset": {
+    ts: CONSTANTS,
+    lens: "OffsetLens",
+    solidity: `
+      contract OffsetLens {
+          function offset(int256 x) external view returns (int256) {
+              return x + (-(2 ** 8) + (((5 & 3) | (8 ^ 1))) - (16 >> 2));
+          }
+      }
+    `,
+    calls: [
       { functionName: "offset", args: [0n] },
       { functionName: "offset", args: [1000n] },
     ],
@@ -248,41 +347,34 @@ describePairs("the printer's own rules", pairs);
 
 describe("the printer's own rules: what is printed", () => {
   it("is a constant's own expression, in place and in parentheses, from the module that declares it", async () => {
-    const built = await buildSnippet(pairs["constants read through other modules, negative and inverted"]?.ts ?? "");
-    const solidity = built.lenses[0]?.printed.solidity;
-    expect(solidity).toContain("uint256 scale = ((10) ** 6);");
-    expect(solidity).toContain("uint256 limit = ((((10) ** 6) * 1000) - 1);");
-    expect(solidity).toContain("return (x & (~0xff)) | ((1 << 4) % 7);");
+    const built = await buildSnippet(CONSTANTS);
+    const printed = (name: string) => built.lenses.find((lens) => lens.resolved.name === name)?.printed.solidity;
+    expect(printed("ScaledLens")).toContain("uint256 scale = ((10) ** 6);");
+    expect(printed("ScaledLens")).toContain("uint256 limit = ((((10) ** 6) * 1000) - 1);");
+    expect(printed("MaskedLens")).toContain("return (x & (~0xff)) | ((1 << 4) % 7);");
   });
 });
 
 describe("the printer's own rules: rejections", () => {
-  const lens = (body: string, parameters = "x") => `${IMPORTS}
+  const lens = (body: string, parameters = "x: uint256") => `${IMPORTS}
 class Pair extends Struct({ low: uint128, high: uint128 }) {}
 const half = internal(pure(uint256).returns(uint256), (x) => x / 2n);
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(${parameters}) {
+export const Lens = lens({
+  f(${parameters}): uint256 {
     ${body}
   },
 });
 `;
-
-  it("an implementation takes the parameters its signature declares", async () => {
-    const code = lens("return x + y;", "x, y");
-    await expectRejection(code, {
-      message: '"f" declares 1 parameters and its implementation takes 2',
-      ...positionIn(code, "(x, y) {"),
-    });
-  });
+  const PLAIN_PARAMETER = "a parameter of a lens method is a plain name with its type, as in x: uint256";
 
   it("a parameter is a plain name, not a pattern", async () => {
-    const code = lens("return low;", "{ low }");
-    await expectRejection(code, { message: "a parameter must be a plain name", ...positionIn(code, "{ low }") });
+    const code = lens("return low;", "{ low }: Pair");
+    await expectRejection(code, { message: PLAIN_PARAMETER, ...positionIn(code, "{ low }") });
   });
 
   it("a parameter has no default", async () => {
-    const code = lens("return x;", "x = 1n");
-    await expectRejection(code, { message: "a parameter must be a plain name", ...positionIn(code, "x = 1n") });
+    const code = lens("return x;", "x: uint256 = 1n");
+    await expectRejection(code, { message: PLAIN_PARAMETER, ...positionIn(code, "x: uint256 = 1n") });
   });
 
   for (const [operator, expression] of [
@@ -349,7 +441,12 @@ export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).impl
   it("an expression body that returns nothing assigns or calls", async () => {
     const code = `${IMPORTS}
 const noop = internal(pure(uint256), (x) => x + 1n);
-export const Lens = contract("Lens", { f: pure(uint256) }).implementation({ f: (x) => noop(x) });
+export const Lens = lens({
+  f(x: uint256): uint256 {
+    noop(x);
+    return x;
+  },
+});
 `;
     await expectRejection(code, { message: "this expression is not a statement", ...positionIn(code, "x + 1n") });
   });

@@ -12,64 +12,123 @@ import { buildSnippet, expectRejection, positionIn } from "./helpers/harness.js"
 
 const WORD = "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-const pairs: Record<string, ExecutedPair> = {
-  "conversions to bytes4 and to bytes32": {
-    ts: `${IMPORTS}
+const CONVERSIONS = `${IMPORTS}
       import { uint32 } from "@morpho-org/viem-dlc/solidity";
-      export const BytesLens = contract("BytesLens", {
-        prefix: pure(bytes32).returns(bytes4),
-        widen: pure(bytes4).returns(bytes32),
-        same: pure(bytes4, bytes32).returns(bytes4, bytes32),
-        head: pure(bytes).returns(bytes4, bytes32),
-        literal: pure().returns(bytes4, bytes32, bytes4, bytes32),
-        integer: pure(uint32, uint256).returns(bytes4, bytes32),
-      }).implementation({
-        // A wider type is cut to its first bytes, and a narrower one is padded on the right.
-        prefix: (word) => bytes4(word),
-        widen: (selector) => bytes32(selector),
-        same: (selector, word) => [bytes4(selector), bytes32(word)],
-        head: (data) => [bytes4(data), bytes32(data)],
-        // Zero is every byte zero in any spelling, as a Number and as a bigint.
-        literal: () => [bytes4("0x313ce567"), bytes32(0), bytes4(0x00_00n), bytes32(Number(0n))],
-        integer: (small, large) => [bytes4(small), bytes32(large)],
+
+      // A wider type is cut to its first bytes, and a narrower one is padded on the right.
+      export const PrefixLens = lens({
+        prefix(word: bytes32): bytes4 {
+          return bytes4(word);
+        },
       });
-    `,
+
+      export const WidenLens = lens({
+        widen(selector: bytes4): bytes32 {
+          return bytes32(selector);
+        },
+      });
+
+      export const SameLens = lens({
+        same(selector: bytes4, word: bytes32): [bytes4, bytes32] {
+          return [bytes4(selector), bytes32(word)];
+        },
+      });
+
+      export const HeadLens = lens({
+        head(data: bytes): [bytes4, bytes32] {
+          return [bytes4(data), bytes32(data)];
+        },
+      });
+
+      // Zero is every byte zero in any spelling, as a Number and as a bigint.
+      export const LiteralLens = lens({
+        literal(): [bytes4, bytes32, bytes4, bytes32] {
+          return [bytes4("0x313ce567"), bytes32(0), bytes4(0x00_00n), bytes32(Number(0n))];
+        },
+      });
+
+      export const IntegerLens = lens({
+        integer(small: uint32, large: uint256): [bytes4, bytes32] {
+          return [bytes4(small), bytes32(large)];
+        },
+      });
+    `;
+
+const pairs: Record<string, ExecutedPair> = {
+  "conversions to bytes4 and to bytes32: prefix": {
+    ts: CONVERSIONS,
+    lens: "PrefixLens",
     solidity: `
-      contract BytesLens {
-          function prefix(bytes32 word) external pure returns (bytes4) {
+      contract PrefixLens {
+          function prefix(bytes32 word) external view returns (bytes4) {
               return bytes4(word);
           }
-
-          function widen(bytes4 selector) external pure returns (bytes32) {
+      }
+    `,
+    calls: [{ functionName: "prefix", args: [WORD] }],
+  },
+  "conversions to bytes4 and to bytes32: widen": {
+    ts: CONVERSIONS,
+    lens: "WidenLens",
+    solidity: `
+      contract WidenLens {
+          function widen(bytes4 selector) external view returns (bytes32) {
               return bytes32(selector);
           }
-
-          function same(bytes4 selector, bytes32 word) external pure returns (bytes4, bytes32) {
+      }
+    `,
+    calls: [{ functionName: "widen", args: ["0x313ce567"] }],
+  },
+  "conversions to bytes4 and to bytes32: same": {
+    ts: CONVERSIONS,
+    lens: "SameLens",
+    solidity: `
+      contract SameLens {
+          function same(bytes4 selector, bytes32 word) external view returns (bytes4, bytes32) {
               return (bytes4(selector), bytes32(word));
           }
-
-          function head(bytes calldata data) external pure returns (bytes4, bytes32) {
+      }
+    `,
+    calls: [{ functionName: "same", args: ["0x313ce567", WORD] }],
+  },
+  "conversions to bytes4 and to bytes32: head": {
+    ts: CONVERSIONS,
+    lens: "HeadLens",
+    solidity: `
+      contract HeadLens {
+          function head(bytes calldata data) external view returns (bytes4, bytes32) {
               return (bytes4(data), bytes32(data));
-          }
-
-          function literal() external pure returns (bytes4, bytes32, bytes4, bytes32) {
-              return (bytes4(hex"313ce567"), bytes32(0), bytes4(0x0000), bytes32(0));
-          }
-
-          function integer(uint32 small, uint256 large) external pure returns (bytes4, bytes32) {
-              return (bytes4(small), bytes32(large));
           }
       }
     `,
     calls: [
-      { functionName: "prefix", args: [WORD] },
-      { functionName: "widen", args: ["0x313ce567"] },
-      { functionName: "same", args: ["0x313ce567", WORD] },
       { functionName: "head", args: [WORD] },
       { functionName: "head", args: ["0x0102"] },
-      { functionName: "literal" },
-      { functionName: "integer", args: [0x313ce567, 2n ** 255n + 1n] },
     ],
+  },
+  "conversions to bytes4 and to bytes32: literal": {
+    ts: CONVERSIONS,
+    lens: "LiteralLens",
+    solidity: `
+      contract LiteralLens {
+          function literal() external view returns (bytes4, bytes32, bytes4, bytes32) {
+              return (bytes4(hex"313ce567"), bytes32(0), bytes4(0x0000), bytes32(0));
+          }
+      }
+    `,
+    calls: [{ functionName: "literal" }],
+  },
+  "conversions to bytes4 and to bytes32: integer": {
+    ts: CONVERSIONS,
+    lens: "IntegerLens",
+    solidity: `
+      contract IntegerLens {
+          function integer(uint32 small, uint256 large) external view returns (bytes4, bytes32) {
+              return (bytes4(small), bytes32(large));
+          }
+      }
+    `,
+    calls: [{ functionName: "integer", args: [0x313ce567, 2n ** 255n + 1n] }],
   },
 };
 
@@ -92,17 +151,23 @@ describe("a number converted to fixed-size bytes", () => {
     const code = `${IMPORTS}
 const SELECTOR = 0x00000001n;
 const SAME = SELECTOR;
-export const Lens = contract("Lens", { f: pure().returns(${type}) }).implementation({
-  f: () => ${type}(${argument}),
+export const Lens = lens({
+  f(): ${type} {
+    return ${type}(${argument});
+  },
 });
 `;
-    await expectRejection(code, { message: NUMBER(type), ...positionIn(code, `${argument}),`) });
+    await expectRejection(code, { message: NUMBER(type), ...positionIn(code, `${argument});`) });
   });
 
   describe("in a helper as tsc emits it for ES2020", () => {
     const lens = `${IMPORTS}
 import { pick } from "./helper.js";
-export const Lens = contract("Lens", { read: pure().returns(bytes4) }).implementation({ read: () => pick() });
+export const Lens = lens({
+  read(): bytes4 {
+    return pick();
+  },
+});
 `;
     const helper = (argument: string) => `import { bytes4, internal, pure } from "@morpho-org/viem-dlc/solidity";
 export const pick = internal(pure().returns(bytes4), () => bytes4(${argument}));
@@ -137,8 +202,10 @@ export const pick = internal(pure().returns(bytes4), () => bytes4(${argument}));
 describe("conversions to fixed-size bytes: rejections", () => {
   it("solc refuses an address, at the TypeScript position", async () => {
     const code = `${IMPORTS}
-export const Lens = contract("Lens", { f: pure(address).returns(bytes4) }).implementation({
-  f: (a) => bytes4(a),
+export const Lens = lens({
+  f(a: address): bytes4 {
+    return bytes4(a);
+  },
 });
 `;
     await expectRejection(code, {

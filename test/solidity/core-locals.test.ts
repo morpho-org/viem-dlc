@@ -1,6 +1,6 @@
 /**
- * The type of a local: the type its initializer already has in the source. One function per row of
- * the rule, so each stays inside the EVM's stack.
+ * The type of a local: the type its initializer already has in the source. One lens per row of the
+ * rule, so each stays inside the EVM's stack.
  */
 import { describe, expect, it } from "vitest";
 
@@ -40,14 +40,9 @@ const structs = `
   }
 `;
 
-const pairs: Record<string, ExecutedPair> = {
-  "a parameter, a local, a field path, an index and a length: the declared type": {
-    ts: `${IMPORTS}${declarations}
-      export const DeclaredLens = contract("DeclaredLens", {
-        values: pure(Query, uint128).returns(uint128, uint64, uint128, bool, uint256),
-        references: pure(Query).returns(Inner, [uint128], string, address, [bool]),
-      }).implementation({
-        values(q, x) {
+const DECLARED = `${IMPORTS}${declarations}
+      export const ValuesLens = lens({
+        values(q: Query, x: uint128): [uint128, uint64, uint128, bool, uint256] {
           const fromParameter = x;
           const fromLocal = fromParameter;
           const fromPath = q.inner.value;
@@ -56,8 +51,11 @@ const pairs: Record<string, ExecutedPair> = {
           const fromLength = q.items.length;
           return [fromLocal, fromPath, fromIndex, fromNestedIndex, fromLength];
         },
-        // A reference type is copied with its type, and lives in memory.
-        references(q) {
+      });
+
+      // A reference type is copied with its type, and lives in memory.
+      export const ReferencesLens = lens({
+        references(q: Query): [Inner, array<uint128>, string, address, array<bool>] {
           const inner = q.inner;
           const items = q.items;
           const name = q.name;
@@ -66,10 +64,114 @@ const pairs: Record<string, ExecutedPair> = {
           return [inner, items, name, whole.owner, flags];
         },
       });
-    `,
+`;
+
+const NAMED_TYPES = `${IMPORTS}${declarations}
+      export const CalledLens = lens({
+        called(x: uint128): [uint128, uint64, address, int256, bytes32, bytes4] {
+          const fromHelper = half(x);
+          const narrowed = uint64(x);
+          const nobody = address(0n);
+          const negative = int256(-1n);
+          const word = bytes32(uint256(x));
+          const selector = bytes4("0x01020304");
+          return [fromHelper, narrowed, nobody, negative, word, selector];
+        },
+      });
+
+      export const BuiltLens = lens({
+        built(value: uint64, n: uint256): [Inner, Inner, array<uint128>, array<array<address>>] {
+          const zero = new Inner();
+          const flags = array(bool, n);
+          const filled = new Inner({ value, flags });
+          const amounts = array(uint128, n);
+          const table = array([address], n);
+          return [zero, filled, amounts, table];
+        },
+      });
+`;
+
+const BOOLS = `${IMPORTS}
+      export const OrderedLens = lens({
+        ordered(x: uint256, y: uint256): [bool, bool, bool, bool] {
+          const less = x < y;
+          const atMost = x <= y;
+          const more = x > y;
+          const atLeast = x >= y;
+          return [less, atMost, more, atLeast];
+        },
+      });
+
+      // === is ==, and !== is !=.
+      export const EqualLens = lens({
+        equal(x: uint256, y: uint256): [bool, bool, bool, bool] {
+          const same = x == y;
+          const strictlySame = x === y;
+          const different = x != y;
+          const strictlyDifferent = x !== y;
+          return [same, strictlySame, different, strictlyDifferent];
+        },
+      });
+
+      export const LogicalLens = lens({
+        logical(a: bool, b: bool): [bool, bool, bool] {
+          const both = a && b;
+          const either = a || b;
+          const neither = !either;
+          return [both, either, neither];
+        },
+      });
+`;
+
+const SCOPES = `${IMPORTS}${declarations}
+      const divMod = internal(pure(uint64, uint64).returns(uint64, uint64), (x, y) => [x / y, x % y]);
+
+      // Two locals in one statement, and one name with a different type in each of three blocks.
+      export const ScopedLens = lens({
+        scoped(x: uint64, flag: bool): [uint256, bool, uint64] {
+          let total = 1n, seen = false;
+          let last = x;
+          if (flag) {
+            const inBlock = x;
+            const copy = inBlock;
+            last = copy / 2n;
+          } else {
+            const inBlock = x > 3n;
+            const copy = inBlock;
+            seen = copy;
+          }
+          {
+            const inBlock = SCALE;
+            const copy = inBlock;
+            total += copy;
+          }
+          return [total, seen, last];
+        },
+      });
+
+      // A local declared from several values, and the local of a for loop, are copied the same way.
+      export const CountedLens = lens({
+        counted(x: uint64, y: uint64): [uint64, uint256] {
+          const [quotient, remainder] = divMod(x, y);
+          const q = quotient;
+          let steps = 0n;
+          for (let i = remainder; i > 0n; i--) {
+            const step = i;
+            steps += step;
+          }
+          const i = steps;
+          return [q, i];
+        },
+      });
+`;
+
+const pairs: Record<string, ExecutedPair> = {
+  "a parameter, a local, a field path, an index and a length: the declared type: values": {
+    ts: DECLARED,
+    lens: "ValuesLens",
     solidity: `${structs}
-      contract DeclaredLens {
-          function values(Query calldata q, uint128 x) external pure returns (uint128, uint64, uint128, bool, uint256) {
+      contract ValuesLens {
+          function values(Query calldata q, uint128 x) external view returns (uint128, uint64, uint128, bool, uint256) {
               uint128 fromParameter = x;
               uint128 fromLocal = fromParameter;
               uint64 fromPath = q.inner.value;
@@ -78,10 +180,21 @@ const pairs: Record<string, ExecutedPair> = {
               uint256 fromLength = q.items.length;
               return (fromLocal, fromPath, fromIndex, fromNestedIndex, fromLength);
           }
-
+      }
+    `,
+    calls: [
+      { functionName: "values", args: [QUERY, 5n] },
+      { functionName: "values", args: [{ ...QUERY, items: [] }, 5n], reverts: true },
+    ],
+  },
+  "a parameter, a local, a field path, an index and a length: the declared type: references": {
+    ts: DECLARED,
+    lens: "ReferencesLens",
+    solidity: `${structs}
+      contract ReferencesLens {
           function references(Query calldata q)
               external
-              pure
+              view
               returns (Inner memory, uint128[] memory, string memory, address, bool[] memory)
           {
               Inner memory inner = q.inner;
@@ -93,45 +206,14 @@ const pairs: Record<string, ExecutedPair> = {
           }
       }
     `,
-    calls: [
-      { functionName: "values", args: [QUERY, 5n] },
-      { functionName: "values", args: [{ ...QUERY, items: [] }, 5n], reverts: true },
-      { functionName: "references", args: [QUERY] },
-    ],
+    calls: [{ functionName: "references", args: [QUERY] }],
   },
-  "a call, a conversion, new Struct and array(T, n): the type declared or named": {
-    ts: `${IMPORTS}${declarations}
-      export const NamedTypeLens = contract("NamedTypeLens", {
-        called: pure(uint128).returns(uint128, uint64, address, int256, bytes32, bytes4),
-        built: pure(uint64, uint256).returns(Inner, Inner, [uint128], [[address]]),
-      }).implementation({
-        called(x) {
-          const fromHelper = half(x);
-          const narrowed = uint64(x);
-          const nobody = address(0n);
-          const negative = int256(-1n);
-          const word = bytes32(uint256(x));
-          const selector = bytes4("0x01020304");
-          return [fromHelper, narrowed, nobody, negative, word, selector];
-        },
-        built(value, n) {
-          const zero = new Inner();
-          const flags = array(bool, n);
-          const filled = new Inner({ value, flags });
-          const amounts = array(uint128, n);
-          const table = array([address], n);
-          return [zero, filled, amounts, table];
-        },
-      });
-    `,
+  "a call, a conversion, new Struct and array(T, n): the type declared or named: called": {
+    ts: NAMED_TYPES,
+    lens: "CalledLens",
     solidity: `
-      struct Inner {
-          uint64 value;
-          bool[] flags;
-      }
-
-      contract NamedTypeLens {
-          function called(uint128 x) external pure returns (uint128, uint64, address, int256, bytes32, bytes4) {
+      contract CalledLens {
+          function called(uint128 x) external view returns (uint128, uint64, address, int256, bytes32, bytes4) {
               uint128 fromHelper = half(x);
               uint64 narrowed = uint64(x);
               address nobody = address(0);
@@ -139,19 +221,6 @@ const pairs: Record<string, ExecutedPair> = {
               bytes32 word = bytes32(uint256(x));
               bytes4 selector = bytes4(hex"01020304");
               return (fromHelper, narrowed, nobody, negative, word, selector);
-          }
-
-          function built(uint64 value, uint256 n)
-              external
-              pure
-              returns (Inner memory, Inner memory, uint128[] memory, address[][] memory)
-          {
-              Inner memory zero;
-              bool[] memory flags = new bool[](n);
-              Inner memory filled = Inner({value: value, flags: flags});
-              uint128[] memory amounts = new uint128[](n);
-              address[][] memory table = new address[][](n);
-              return (zero, filled, amounts, table);
           }
 
           function half(uint128 x) internal pure returns (uint128) {
@@ -162,16 +231,41 @@ const pairs: Record<string, ExecutedPair> = {
     calls: [
       { functionName: "called", args: [9n] },
       { functionName: "called", args: [2n ** 128n - 1n] },
+    ],
+  },
+  "a call, a conversion, new Struct and array(T, n): the type declared or named: built": {
+    ts: NAMED_TYPES,
+    lens: "BuiltLens",
+    solidity: `
+      struct Inner {
+          uint64 value;
+          bool[] flags;
+      }
+
+      contract BuiltLens {
+          function built(uint64 value, uint256 n)
+              external
+              view
+              returns (Inner memory, Inner memory, uint128[] memory, address[][] memory)
+          {
+              Inner memory zero;
+              bool[] memory flags = new bool[](n);
+              Inner memory filled = Inner({value: value, flags: flags});
+              uint128[] memory amounts = new uint128[](n);
+              address[][] memory table = new address[][](n);
+              return (zero, filled, amounts, table);
+          }
+      }
+    `,
+    calls: [
       { functionName: "built", args: [3n, 2n] },
       { functionName: "built", args: [0n, 0n] },
     ],
   },
   "a literal or a module constant: uint256, bool, string, address": {
     ts: `${IMPORTS}${declarations}
-      export const LiteralTypeLens = contract("LiteralTypeLens", {
-        literals: pure().returns(uint256, uint256, uint256, bool, bool, string, address),
-      }).implementation({
-        literals() {
+      export const LiteralTypeLens = lens({
+        literals(): [uint256, uint256, uint256, bool, bool, string, address] {
           const integer = 5n;
           const unsuffixed = 5;
           const scale = SCALE;
@@ -185,7 +279,7 @@ const pairs: Record<string, ExecutedPair> = {
     `,
     solidity: `
       contract LiteralTypeLens {
-          function literals() external pure returns (uint256, uint256, uint256, bool, bool, string memory, address) {
+          function literals() external view returns (uint256, uint256, uint256, bool, bool, string memory, address) {
               uint256 integer = 5;
               uint256 unsuffixed = 5;
               uint256 scale = 10 ** 6;
@@ -209,10 +303,8 @@ const pairs: Record<string, ExecutedPair> = {
       const ALSO_ENABLED = ENABLED;
       const DOUBLE = SCALE * 2n;
 
-      export const ConstantTypeLens = contract("ConstantTypeLens", {
-        constants: pure().returns(bool, string, bool, uint256, bool, string, uint256),
-      }).implementation({
-        constants() {
+      export const ConstantTypeLens = lens({
+        constants(): [bool, string, bool, uint256, bool, string, uint256] {
           const enabled = ENABLED;
           const name = NAME;
           const also = ALSO_ENABLED;
@@ -232,7 +324,7 @@ const pairs: Record<string, ExecutedPair> = {
     },
     solidity: `
       contract ConstantTypeLens {
-          function constants() external pure returns (bool, string memory, bool, uint256, bool, string memory, uint256) {
+          function constants() external view returns (bool, string memory, bool, uint256, bool, string memory, uint256) {
               bool enabled = true;
               string memory name = "name";
               bool also = true;
@@ -246,55 +338,51 @@ const pairs: Record<string, ExecutedPair> = {
     `,
     calls: [{ functionName: "constants" }],
   },
-  "a comparison, &&, || and !: bool": {
-    ts: `${IMPORTS}
-      export const BoolLens = contract("BoolLens", {
-        ordered: pure(uint256, uint256).returns(bool, bool, bool, bool),
-        equal: pure(uint256, uint256).returns(bool, bool, bool, bool),
-        logical: pure(bool, bool).returns(bool, bool, bool),
-      }).implementation({
-        ordered(x, y) {
-          const less = x < y;
-          const atMost = x <= y;
-          const more = x > y;
-          const atLeast = x >= y;
-          return [less, atMost, more, atLeast];
-        },
-        // === is ==, and !== is !=.
-        equal(x, y) {
-          const same = x == y;
-          const strictlySame = x === y;
-          const different = x != y;
-          const strictlyDifferent = x !== y;
-          return [same, strictlySame, different, strictlyDifferent];
-        },
-        logical(a, b) {
-          const both = a && b;
-          const either = a || b;
-          const neither = !either;
-          return [both, either, neither];
-        },
-      });
-    `,
+  "a comparison, &&, || and !: bool: ordered": {
+    ts: BOOLS,
+    lens: "OrderedLens",
     solidity: `
-      contract BoolLens {
-          function ordered(uint256 x, uint256 y) external pure returns (bool, bool, bool, bool) {
+      contract OrderedLens {
+          function ordered(uint256 x, uint256 y) external view returns (bool, bool, bool, bool) {
               bool less = x < y;
               bool atMost = x <= y;
               bool more = x > y;
               bool atLeast = x >= y;
               return (less, atMost, more, atLeast);
           }
-
-          function equal(uint256 x, uint256 y) external pure returns (bool, bool, bool, bool) {
+      }
+    `,
+    calls: [
+      { functionName: "ordered", args: [1n, 2n] },
+      { functionName: "ordered", args: [2n, 2n] },
+      { functionName: "ordered", args: [MAX_UINT256, 2n] },
+    ],
+  },
+  "a comparison, &&, || and !: bool: equal": {
+    ts: BOOLS,
+    lens: "EqualLens",
+    solidity: `
+      contract EqualLens {
+          function equal(uint256 x, uint256 y) external view returns (bool, bool, bool, bool) {
               bool same = x == y;
               bool strictlySame = x == y;
               bool different = x != y;
               bool strictlyDifferent = x != y;
               return (same, strictlySame, different, strictlyDifferent);
           }
-
-          function logical(bool a, bool b) external pure returns (bool, bool, bool) {
+      }
+    `,
+    calls: [
+      { functionName: "equal", args: [1n, 2n] },
+      { functionName: "equal", args: [2n, 2n] },
+    ],
+  },
+  "a comparison, &&, || and !: bool: logical": {
+    ts: BOOLS,
+    lens: "LogicalLens",
+    solidity: `
+      contract LogicalLens {
+          function logical(bool a, bool b) external view returns (bool, bool, bool) {
               bool both = a && b;
               bool either = a || b;
               bool neither = !either;
@@ -303,61 +391,17 @@ const pairs: Record<string, ExecutedPair> = {
       }
     `,
     calls: [
-      { functionName: "ordered", args: [1n, 2n] },
-      { functionName: "ordered", args: [2n, 2n] },
-      { functionName: "ordered", args: [MAX_UINT256, 2n] },
-      { functionName: "equal", args: [1n, 2n] },
-      { functionName: "equal", args: [2n, 2n] },
       { functionName: "logical", args: [true, false] },
       { functionName: "logical", args: [true, true] },
       { functionName: "logical", args: [false, false] },
     ],
   },
-  "a local keeps its type for the scope it is declared in": {
-    ts: `${IMPORTS}${declarations}
-      const divMod = internal(pure(uint64, uint64).returns(uint64, uint64), (x, y) => [x / y, x % y]);
-
-      export const ScopeLens = contract("ScopeLens", {
-        scoped: pure(uint64, bool).returns(uint256, bool, uint64),
-        counted: pure(uint64, uint64).returns(uint64, uint256),
-      }).implementation({
-        // Two locals in one statement, and one name with a different type in each of three blocks.
-        scoped(x, flag) {
-          let total = 1n, seen = false;
-          let last = x;
-          if (flag) {
-            const inBlock = x;
-            const copy = inBlock;
-            last = copy / 2n;
-          } else {
-            const inBlock = x > 3n;
-            const copy = inBlock;
-            seen = copy;
-          }
-          {
-            const inBlock = SCALE;
-            const copy = inBlock;
-            total += copy;
-          }
-          return [total, seen, last];
-        },
-        // A local declared from several values, and the local of a for loop, are copied the same way.
-        counted(x, y) {
-          const [quotient, remainder] = divMod(x, y);
-          const q = quotient;
-          let steps = 0n;
-          for (let i = remainder; i > 0n; i--) {
-            const step = i;
-            steps += step;
-          }
-          const i = steps;
-          return [q, i];
-        },
-      });
-    `,
+  "a local keeps its type for the scope it is declared in: scoped": {
+    ts: SCOPES,
+    lens: "ScopedLens",
     solidity: `
-      contract ScopeLens {
-          function scoped(uint64 x, bool flag) external pure returns (uint256, bool, uint64) {
+      contract ScopedLens {
+          function scoped(uint64 x, bool flag) external view returns (uint256, bool, uint64) {
               uint256 total = 1;
               bool seen = false;
               uint64 last = x;
@@ -377,8 +421,20 @@ const pairs: Record<string, ExecutedPair> = {
               }
               return (total, seen, last);
           }
-
-          function counted(uint64 x, uint64 y) external pure returns (uint64, uint256) {
+      }
+    `,
+    calls: [
+      { functionName: "scoped", args: [9n, true] },
+      { functionName: "scoped", args: [9n, false] },
+      { functionName: "scoped", args: [2n, false] },
+    ],
+  },
+  "a local keeps its type for the scope it is declared in: counted": {
+    ts: SCOPES,
+    lens: "CountedLens",
+    solidity: `
+      contract CountedLens {
+          function counted(uint64 x, uint64 y) external view returns (uint64, uint256) {
               (uint64 quotient, uint64 remainder) = divMod(x, y);
               uint64 q = quotient;
               uint256 steps = 0;
@@ -396,25 +452,19 @@ const pairs: Record<string, ExecutedPair> = {
       }
     `,
     calls: [
-      { functionName: "scoped", args: [9n, true] },
-      { functionName: "scoped", args: [9n, false] },
-      { functionName: "scoped", args: [2n, false] },
       { functionName: "counted", args: [17n, 5n] },
       { functionName: "counted", args: [17n, 0n], reverts: true },
     ],
   },
 };
-
 describePairs("the type of a local", pairs);
 
 describe("a local with no initializer is written with its zero value", () => {
   const ts = `${IMPORTS}
     class Pair extends Struct({ low: uint128, high: uint128 }) {}
 
-    export const ZeroLens = contract("ZeroLens", {
-      zero: pure(uint256).returns(uint256, bool, address, bytes32, string, Pair, [uint256]),
-    }).implementation({
-      zero(x) {
+    export const ZeroLens = lens({
+      zero(x: uint256): [uint256, bool, address, bytes32, string, Pair, array<uint256>] {
         let count = 0n;
         let found = false;
         let who = address(0n);
@@ -444,7 +494,7 @@ describe("a local with no initializer is written with its zero value", () => {
     contract ZeroLens {
         function zero(uint256 x)
             external
-            pure
+            view
             returns (uint256, bool, address, bytes32, string memory, Pair memory, uint256[] memory)
         {
             ${locals}
@@ -503,8 +553,8 @@ describe("the type of a local: rejections", () => {
 class Pair extends Struct({ low: uint128, high: uint128 }) {}
 const half = internal(pure(uint256).returns(uint256), (x) => x / 2n);
 ${head}
-export const Lens = contract("Lens", { f: pure(uint256, Pair).returns(uint256) }).implementation({
-  f(x, p) {
+export const Lens = lens({
+  f(x: uint256, p: Pair): uint256 {
     ${body}
   },
 });

@@ -6,9 +6,7 @@ import { describe, it } from "vitest";
 import { describePairs, type ExecutedPair, IMPORTS, MAX_UINT256 } from "./helpers/core.js";
 import { expectRejection, positionIn } from "./helpers/harness.js";
 
-const pairs: Record<string, ExecutedPair> = {
-  "a struct built from its fields": {
-    ts: `${IMPORTS}
+const STRUCTS = `${IMPORTS}
       const ONE = 1n;
 
       class Point extends Struct({ x: uint256, y: uint256 }) {}
@@ -22,14 +20,9 @@ const pairs: Record<string, ExecutedPair> = {
         return dx * dx + dy * dy;
       });
 
-      export const StructLens = contract("StructLens", {
-        segment: pure(uint256, uint256, uint256).returns(Segment),
-        mirrored: pure(Point).returns(Point),
-        lengthSquared: pure(Point, Point).returns(uint256),
-        points: pure(uint256).returns([Point]),
-      }).implementation({
-        // As a local, with fields that are calls, struct literals, a string, an array and a comparison.
-        segment(x, y, step) {
+      // As a local, with fields that are calls, struct literals, a string, an array and a comparison.
+      export const SegmentLens = lens({
+        segment(x: uint256, y: uint256, step: uint256): Segment {
           const s = new Segment({
             from: point(x, y),
             to: new Point({ y: y + step, x: x + step }),
@@ -39,27 +32,40 @@ const pairs: Record<string, ExecutedPair> = {
           });
           return s;
         },
-        // As a returned value, with a key written as a string and a module constant as a value.
-        mirrored: (p) => new Point({ "x": p.y, y: p.x + ONE }),
-        // As an argument, and as an operand.
-        lengthSquared(a, b) {
+      });
+
+      // As a returned value, with a key written as a string and a module constant as a value.
+      export const MirroredLens = lens({
+        mirrored(p: Point): Point {
+          return new Point({ "x": p.y, y: p.x + ONE });
+        },
+      });
+
+      // As an argument, and as an operand.
+      export const LengthSquaredLens = lens({
+        lengthSquared(a: Point, b: Point): uint256 {
           return squaredLength(new Segment({ from: a, to: b, label: "", weights: array(uint128, 0n), closed: false }))
             + new Point({ x: a.x, y: 0n }).y;
         },
-        // As the value of an assignment to an element.
-        points(n) {
+      });
+
+      // As the value of an assignment to an element.
+      export const PointsLens = lens({
+        points(n: uint256): array<Point> {
           const out = array(Point, n);
           for (let i = 0n; i < n; i++) out[Number(i)] = new Point({ x: i, y: i * i });
           return out;
         },
       });
-    `,
-    solidity: `
+    `;
+
+const POINT = `
       struct Point {
           uint256 x;
           uint256 y;
       }
-
+`;
+const SEGMENT = `
       struct Segment {
           Point from;
           Point to;
@@ -67,9 +73,15 @@ const pairs: Record<string, ExecutedPair> = {
           uint128[] weights;
           bool closed;
       }
+`;
 
-      contract StructLens {
-          function segment(uint256 x, uint256 y, uint256 step) external pure returns (Segment memory) {
+const pairs: Record<string, ExecutedPair> = {
+  "a struct built from its fields: segment": {
+    ts: STRUCTS,
+    lens: "SegmentLens",
+    solidity: `${POINT}${SEGMENT}
+      contract SegmentLens {
+          function segment(uint256 x, uint256 y, uint256 step) external view returns (Segment memory) {
               Segment memory s = Segment({
                   from: point(x, y),
                   to: Point({y: y + step, x: x + step}),
@@ -80,23 +92,40 @@ const pairs: Record<string, ExecutedPair> = {
               return s;
           }
 
-          function mirrored(Point calldata p) external pure returns (Point memory) {
-              return Point({x: p.y, y: p.x + 1});
-          }
-
-          function lengthSquared(Point calldata a, Point calldata b) external pure returns (uint256) {
-              return squaredLength(Segment({from: a, to: b, label: "", weights: new uint128[](0), closed: false}))
-                  + Point({x: a.x, y: 0}).y;
-          }
-
-          function points(uint256 n) external pure returns (Point[] memory) {
-              Point[] memory out = new Point[](n);
-              for (uint256 i = 0; i < n; i++) out[i] = Point({x: i, y: i * i});
-              return out;
-          }
-
           function point(uint256 x, uint256 y) internal pure returns (Point memory) {
               return Point({x: x, y: y});
+          }
+      }
+    `,
+    calls: [
+      { functionName: "segment", args: [1n, 2n, 3n] },
+      { functionName: "segment", args: [0n, 0n, 0n] },
+      { functionName: "segment", args: [MAX_UINT256, 0n, 1n], reverts: true },
+    ],
+  },
+  "a struct built from its fields: mirrored": {
+    ts: STRUCTS,
+    lens: "MirroredLens",
+    solidity: `${POINT}
+      contract MirroredLens {
+          function mirrored(Point calldata p) external view returns (Point memory) {
+              return Point({x: p.y, y: p.x + 1});
+          }
+      }
+    `,
+    calls: [
+      { functionName: "mirrored", args: [{ x: 4n, y: 9n }] },
+      { functionName: "mirrored", args: [{ x: MAX_UINT256, y: 9n }], reverts: true },
+    ],
+  },
+  "a struct built from its fields: lengthSquared": {
+    ts: STRUCTS,
+    lens: "LengthSquaredLens",
+    solidity: `${POINT}${SEGMENT}
+      contract LengthSquaredLens {
+          function lengthSquared(Point calldata a, Point calldata b) external view returns (uint256) {
+              return squaredLength(Segment({from: a, to: b, label: "", weights: new uint128[](0), closed: false}))
+                  + Point({x: a.x, y: 0}).y;
           }
 
           function squaredLength(Segment memory s) internal pure returns (uint256) {
@@ -107,11 +136,6 @@ const pairs: Record<string, ExecutedPair> = {
       }
     `,
     calls: [
-      { functionName: "segment", args: [1n, 2n, 3n] },
-      { functionName: "segment", args: [0n, 0n, 0n] },
-      { functionName: "segment", args: [MAX_UINT256, 0n, 1n], reverts: true },
-      { functionName: "mirrored", args: [{ x: 4n, y: 9n }] },
-      { functionName: "mirrored", args: [{ x: MAX_UINT256, y: 9n }], reverts: true },
       {
         functionName: "lengthSquared",
         args: [
@@ -127,6 +151,21 @@ const pairs: Record<string, ExecutedPair> = {
         ],
         reverts: true,
       },
+    ],
+  },
+  "a struct built from its fields: points": {
+    ts: STRUCTS,
+    lens: "PointsLens",
+    solidity: `${POINT}
+      contract PointsLens {
+          function points(uint256 n) external view returns (Point[] memory) {
+              Point[] memory out = new Point[](n);
+              for (uint256 i = 0; i < n; i++) out[i] = Point({x: i, y: i * i});
+              return out;
+          }
+      }
+    `,
+    calls: [
       { functionName: "points", args: [0n] },
       { functionName: "points", args: [4n] },
     ],
@@ -139,8 +178,8 @@ describe("struct literals: rejections", () => {
   const lens = (body: string) => `${IMPORTS}
 class Point extends Struct({ x: uint256, y: uint256 }) {}
 const origin = internal(pure().returns(Point), () => new Point({ x: 0n, y: 0n }));
-export const Lens = contract("Lens", { f: pure(uint256, Point).returns(Point) }).implementation({
-  f(x, p) {
+export const Lens = lens({
+  f(x: uint256, p: Point): Point {
     ${body}
   },
 });

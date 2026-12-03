@@ -16,35 +16,113 @@ import { buildSnippet, expectRejection, positionIn } from "./helpers/harness.js"
 const UNSAFE = "is not a safe integer";
 const OWNER = "0x52908400098527886E0F7030069857D2E4169EE7";
 
-const pairs: Record<string, ExecutedPair> = {
-  "the largest safe integer as a Number, and bigints above it": {
-    ts: `${IMPORTS}
+const SAFE = `${IMPORTS}
       import { add } from "@morpho-org/viem-dlc/solidity/yul";
       import { assembly } from "@morpho-org/viem-dlc/solidity";
-      export const SafeLens = contract("SafeLens", {
-        largestSafe: pure().returns(uint256, uint256),
-        above: pure().returns(uint256, uint256),
-        word: pure(uint256).returns(uint256),
-      }).implementation({
-        largestSafe: () => [9007199254740991, 0x1fffffffffffff],
-        above: () => [9_007_199_254_740_993n, 0x20000000000001n],
-        word(x) {
+      export const LargestSafeLens = lens({
+        largestSafe(): [uint256, uint256] {
+          return [9007199254740991, 0x1fffffffffffff];
+        },
+      });
+
+      export const AboveLens = lens({
+        above(): [uint256, uint256] {
+          return [9_007_199_254_740_993n, 0x20000000000001n];
+        },
+      });
+
+      export const WordLens = lens({
+        word(x: uint256): uint256 {
           const sum = assembly("memory-safe", () => add(add(x, 9007199254740991), 9007199254740993n));
           return sum;
         },
       });
-    `,
+    `;
+
+const WIDTHS = `${IMPORTS}
+      export const OneLens = lens({
+        one(): uint256 {
+          return 0x0000000000000000000000000000000000000001n;
+        },
+      });
+
+      export const SumLens = lens({
+        sum(): uint256 {
+          return 0x0000000000000000000000000000000000000001n + 1n;
+        },
+      });
+
+      export const UnsuffixedLens = lens({
+        unsuffixed(): uint256 {
+          return 0x0000000000000000000000000000000000000002 + 1n;
+        },
+      });
+
+      // As an address these digits would fail Solidity's checksum. As a number they need none.
+      export const UncasedLens = lens({
+        uncased(): uint256 {
+          return 0x52908400098527886e0f7030069857d2e4169ee7n;
+        },
+      });
+
+      export const ConvertedLens = lens({
+        converted(): address {
+          return address(uint160(0x52908400098527886e0f7030069857d2e4169ee7n));
+        },
+      });
+
+      export const OwnerLens = lens({
+        owner(): address {
+          return "${OWNER}";
+        },
+      });
+
+      // Solidity refuses 39 and 41 digits as a misspelled address, so they are padded too.
+      export const NearLens = lens({
+        near(): [uint256, uint256] {
+          return [0x000000000000000000000000000000000000001n, 0x00000000000000000000000000000000000000001n];
+        },
+      });
+
+      // 38 and 42 digits are numbers as they are written.
+      export const ApartLens = lens({
+        apart(): [uint256, uint256] {
+          return [0x00000000000000000000000000000000000001n, 0x000000000000000000000000000000000000000001n];
+        },
+      });
+    `;
+
+const pairs: Record<string, ExecutedPair> = {
+  "the largest safe integer as a Number, and bigints above it: largestSafe": {
+    ts: SAFE,
+    lens: "LargestSafeLens",
     solidity: `
-      contract SafeLens {
-          function largestSafe() external pure returns (uint256, uint256) {
+      contract LargestSafeLens {
+          function largestSafe() external view returns (uint256, uint256) {
               return (9007199254740991, 0x1fffffffffffff);
           }
-
-          function above() external pure returns (uint256, uint256) {
+      }
+    `,
+    calls: [{ functionName: "largestSafe" }],
+  },
+  "the largest safe integer as a Number, and bigints above it: above": {
+    ts: SAFE,
+    lens: "AboveLens",
+    solidity: `
+      contract AboveLens {
+          function above() external view returns (uint256, uint256) {
               return (9007199254740993, 0x20000000000001);
           }
-
-          function word(uint256 x) external pure returns (uint256) {
+      }
+    `,
+    calls: [{ functionName: "above" }],
+  },
+  "the largest safe integer as a Number, and bigints above it: word": {
+    ts: SAFE,
+    lens: "WordLens",
+    solidity: `
+      contract WordLens {
+          function word(uint256 x) external view returns (uint256) {
               uint256 sum;
               assembly ("memory-safe") {
                   sum := add(add(x, 9007199254740991), 9007199254740993)
@@ -53,78 +131,103 @@ const pairs: Record<string, ExecutedPair> = {
           }
       }
     `,
-    calls: [{ functionName: "largestSafe" }, { functionName: "above" }, { functionName: "word", args: [1n] }],
+    calls: [{ functionName: "word", args: [1n] }],
   },
-  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address": {
-    ts: `${IMPORTS}
-      export const WidthLens = contract("WidthLens", {
-        one: pure().returns(uint256),
-        sum: pure().returns(uint256),
-        unsuffixed: pure().returns(uint256),
-        uncased: pure().returns(uint256),
-        converted: pure().returns(address),
-        owner: pure().returns(address),
-        near: pure().returns(uint256, uint256),
-        apart: pure().returns(uint256, uint256),
-      }).implementation({
-        one: () => 0x0000000000000000000000000000000000000001n,
-        sum: () => 0x0000000000000000000000000000000000000001n + 1n,
-        unsuffixed: () => 0x0000000000000000000000000000000000000002 + 1n,
-        // As an address these digits would fail Solidity's checksum. As a number they need none.
-        uncased: () => 0x52908400098527886e0f7030069857d2e4169ee7n,
-        converted: () => address(uint160(0x52908400098527886e0f7030069857d2e4169ee7n)),
-        owner: () => "${OWNER}",
-        // Solidity refuses 39 and 41 digits as a misspelled address, so they are padded too.
-        near: () => [0x000000000000000000000000000000000000001n, 0x00000000000000000000000000000000000000001n],
-        // 38 and 42 digits are numbers as they are written.
-        apart: () => [0x00000000000000000000000000000000000001n, 0x000000000000000000000000000000000000000001n],
-      });
-    `,
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: one": {
+    ts: WIDTHS,
+    lens: "OneLens",
     solidity: `
-      contract WidthLens {
-          function one() external pure returns (uint256) {
+      contract OneLens {
+          function one() external view returns (uint256) {
               return 0x000000000000000000000000000000000000000001;
           }
-
-          function sum() external pure returns (uint256) {
+      }
+    `,
+    calls: [{ functionName: "one" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: sum": {
+    ts: WIDTHS,
+    lens: "SumLens",
+    solidity: `
+      contract SumLens {
+          function sum() external view returns (uint256) {
               return 0x000000000000000000000000000000000000000001 + 1;
           }
-
-          function unsuffixed() external pure returns (uint256) {
+      }
+    `,
+    calls: [{ functionName: "sum" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: unsuffixed": {
+    ts: WIDTHS,
+    lens: "UnsuffixedLens",
+    solidity: `
+      contract UnsuffixedLens {
+          function unsuffixed() external view returns (uint256) {
               return 0x000000000000000000000000000000000000000002 + 1;
           }
-
-          function uncased() external pure returns (uint256) {
+      }
+    `,
+    calls: [{ functionName: "unsuffixed" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: uncased": {
+    ts: WIDTHS,
+    lens: "UncasedLens",
+    solidity: `
+      contract UncasedLens {
+          function uncased() external view returns (uint256) {
               return 0x0052908400098527886e0f7030069857d2e4169ee7;
           }
-
-          function converted() external pure returns (address) {
+      }
+    `,
+    calls: [{ functionName: "uncased" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: converted": {
+    ts: WIDTHS,
+    lens: "ConvertedLens",
+    solidity: `
+      contract ConvertedLens {
+          function converted() external view returns (address) {
               return address(uint160(0x0052908400098527886e0f7030069857d2e4169ee7));
           }
-
-          function owner() external pure returns (address) {
+      }
+    `,
+    calls: [{ functionName: "converted" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: owner": {
+    ts: WIDTHS,
+    lens: "OwnerLens",
+    solidity: `
+      contract OwnerLens {
+          function owner() external view returns (address) {
               return ${OWNER};
           }
-
-          function near() external pure returns (uint256, uint256) {
+      }
+    `,
+    calls: [{ functionName: "owner" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: near": {
+    ts: WIDTHS,
+    lens: "NearLens",
+    solidity: `
+      contract NearLens {
+          function near() external view returns (uint256, uint256) {
               return (0x000000000000000000000000000000000000000001, 0x000000000000000000000000000000000000000001);
           }
-
-          function apart() external pure returns (uint256, uint256) {
+      }
+    `,
+    calls: [{ functionName: "near" }],
+  },
+  "a bigint of 40 hexadecimal digits is a number, and a quoted one is an address: apart": {
+    ts: WIDTHS,
+    lens: "ApartLens",
+    solidity: `
+      contract ApartLens {
+          function apart() external view returns (uint256, uint256) {
               return (0x00000000000000000000000000000000000001, 0x000000000000000000000000000000000000000001);
           }
       }
     `,
-    calls: [
-      { functionName: "one" },
-      { functionName: "sum" },
-      { functionName: "unsuffixed" },
-      { functionName: "uncased" },
-      { functionName: "converted" },
-      { functionName: "owner" },
-      { functionName: "near" },
-      { functionName: "apart" },
-    ],
+    calls: [{ functionName: "apart" }],
   },
 };
 
@@ -132,8 +235,8 @@ describePairs("integer literals JavaScript and Solidity could read differently",
 
 describe("a Number literal that is not a safe integer", () => {
   const lens = (literal: string) => `${IMPORTS}
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     return x + ${literal};
   },
 });
@@ -159,8 +262,8 @@ export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).impl
     const code = `${IMPORTS}
 import { assembly } from "@morpho-org/viem-dlc/solidity";
 import { add } from "@morpho-org/viem-dlc/solidity/yul";
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     const sum = assembly("memory-safe", () => add(x, 9007199254740993));
     return sum;
   },
@@ -176,9 +279,13 @@ export const read = internal(pure().returns(uint256), () => 9007199254740993);
 `;
     await expectRejection(
       {
-        "lens.ts": `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+        "lens.ts": `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { read } from "./helper.js";
-export const Lens = contract("Lens", { f: pure().returns(uint256) }).implementation({ f: () => read() });
+export const Lens = lens({
+  f(): uint256 {
+    return read();
+  },
+});
 `,
         "helper.ts": helper,
       },
@@ -188,9 +295,13 @@ export const Lens = contract("Lens", { f: pure().returns(uint256) }).implementat
 });
 
 describe("a helper as tsc emits it for ES2020", () => {
-  const lens = `import { contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+  const lens = `import { lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { read } from "./helper.js";
-export const Lens = contract("Lens", { f: pure().returns(uint256) }).implementation({ f: () => read() });
+export const Lens = lens({
+  f(): uint256 {
+    return read();
+  },
+});
 `;
   const helper = (literal: string) => `import { internal, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
 export const read = internal(pure().returns(uint256), () => ${literal});
