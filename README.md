@@ -736,6 +736,472 @@ const block = await getDeploymentBlockNumber(client, {
 })
 ```
 
+## Solidity lenses in TypeScript
+
+A lens can be written inline, in any `.ts` or `.tsx` file, in TypeScript syntax with Solidity's
+meaning. A build integration compiles it with solc when the file is built or tested and puts its ABI
+and bytecode in its place, so production code holds no compiler, no parser and no lens source.
+
+A lens is written with `lens({ … })`: one method, in a const.
+
+```ts
+import { lens, uint128, uint256 } from '@morpho-org/viem-dlc/solidity'
+
+export const doubled = lens({
+  double(x: uint128): uint256 {
+    return uint256(x) * 2n
+  },
+})
+
+// doubled.abi, doubled.bytecode, and the descriptor viem's deployless calls take.
+const result = await client.readContract({ ...doubled.with(), functionName: 'double', args: [21n] })
+```
+
+The method is the lens's entry point, and what is written is what is compiled:
+
+- The const's name is the contract's name (`doubled`), so `lens({ … })` is the direct initializer of a
+  `const`. Solidity gives no function the name of its contract, so where the method has the const's
+  name, the contract is that name followed by `Lens`.
+- The method's name, its parameters and its return type are the entry point's. Each parameter and the
+  return value is annotated with a type of the package (`uint8` to `uint256`, `int8` to `int256`,
+  `address`, `bool` or `boolean`, `bytes32`, `bytes4`, `bytes`, `string`), with a `Struct` class, or
+  with `array<T>` for an array of any of these. Several return values are a tuple of them, such as
+  `[uint256, bool]`, and a method that returns nothing is annotated `void`. The annotation is read as a name, by the import that brings it: `bigint`,
+  `number`, a type alias and a JavaScript array type such as `uint8[]` are refused where they are
+  written.
+- The method is `view`.
+- The body can use everything described below: helpers, module constants, structs, interfaces, the
+  built-ins and `assembly`.
+
+The editor's types come from the method alone, with no plugin and no generated file. viem reads them
+off `doubled.abi`: `functionName` is `'double'`, the argument is a `bigint` and so is the result. A
+`uint8` is a `number` to viem, as it decodes one, a struct class is an object of its fields, an
+`array<uint256>` is a `readonly bigint[]`, and several return values are a readonly tuple.
+
+```ts
+export const stepped = lens({
+  next(x: uint8): uint8 {
+    return x + 1n // Solidity's uint8: reverts at 255
+  },
+})
+
+const next = await client.readContract({ ...stepped.with(), functionName: 'next', args: [254] }) // 255, a number
+```
+
+**Arrays and several return values.** `array<T>` is the type `array(T, n)` makes: inside the body it is
+indexed and has a `length`, as a Solidity array is, and nothing more. A parameter of an array type is
+`calldata`, and a return value is `memory`. Several values are returned as `return [a, b]`, which is
+Solidity's `return (a, b)`.
+
+```ts
+import { array, lens, uint256 } from '@morpho-org/viem-dlc/solidity'
+
+export const stats = lens({
+  stats(xs: array<uint256>): [uint256, uint256] {
+    let total = 0n
+    for (let i = 0n; i < xs.length; i++) total += xs[Number(i)]!
+    return [total, uint256(xs.length)]
+  },
+})
+
+const [total, count] = await client.readContract({ ...stats.with(), functionName: 'stats', args: [[1n, 2n]] })
+```
+
+**Captures.** A lens that reads a contract takes its address when it is read, not when it is built.
+Declare the address with `immutable(…)`, and list it before the method:
+
+```ts
+import { address, iface, immutable, lens, Struct, uint256, view } from '@morpho-org/viem-dlc/solidity'
+
+export const IERC4626 = iface({ balanceOf: view(address).returns(uint256), convertToAssets: view(uint256).returns(uint256) })
+const vault = immutable(IERC4626)
+class Position extends Struct({ shares: uint256, assets: uint256 }) {}
+
+export const sharesOf = lens({ vault }, {
+  sharesOf(owner: address): uint256 { return vault.balanceOf(owner) },
+})
+```
+
+Each capture is an immutable of the contract and a constructor argument, in the order listed, and
+`with({ … })` takes them by the names listed. A lens lists exactly the immutables it uses: one it uses
+and does not list stops the build, and so does one it lists and does not use. Two bindings,
+`sharesOf.with({ vault: a })` and `sharesOf.with({ vault: b })`, are one bytecode with two constructor
+arguments.
+
+A capture of an interface is given an address, or a contract as viem holds one: `{ address, abi }`,
+such as what `getContract` returns. The editor then checks that the contract's ABI declares every
+function the interface declares, by name. Any other capture is given the value viem encodes for its
+type. A parameter is not annotated with an interface: it takes an `address`, and the body makes the
+handle, as `IERC4626(vault).balanceOf(owner)`. The ABI and the decoding of the argument are the same.
+
+**A lens that calls another.** A lens is also its method, and the body of another lens can call it:
+
+```ts
+export const positionOf = lens({ vault }, {
+  positionOf(owner: address): Position {
+    const shares = sharesOf(owner)
+    return new Position({ shares, assets: vault.convertToAssets(shares) })
+  },
+})
+```
+
+The method of the lens that is called becomes an internal function of the caller, with the helpers and
+the structs it uses: there is one contract and one call, and nothing more is deployed. The caller's ABI
+holds its own method alone, so `positionOf` answers to `positionOf(address)` and to nothing else. The
+lens that is called reads the caller's immutables, so the caller lists the ones it captures. Names are
+never changed: the method that is called shares no name with anything in the caller, and a lens does
+not call itself, directly or through another. Each of these stops the build where it is written. A lens
+that returns several values is destructured where it is called, as `const [total, count] = stats(xs)`.
+Outside a lens body, calling a lens throws.
+
+**`try` on a lens.** A `try` holds one call that leaves the contract, bare or assigned, and Solidity's
+`try` takes no other: a call through an interface handle, or a call of another lens.
+
+```ts
+export const positive = lens({
+  positive(x: uint256): uint256 {
+    require(x > 0n, 'zero')
+    return x
+  },
+})
+
+export const checked = lens({
+  checked(x: uint256): bool {
+    try {
+      positive(x)
+    } catch {
+      return false
+    }
+    return true
+  },
+})
+```
+
+The call of the other lens is then external: it is printed as `try this.positive(x)`, a call of the
+lens to itself, so that a revert inside it is caught. The method that is called becomes a public
+function of the caller instead of an internal one, which a call outside the `try` still reaches as an
+internal call. So the caller's ABI holds that method too, and the deployed lens answers to its
+selector. A `catch` binds nothing, and a `try` has no `finally`.
+
+**Reading many elements.** `each` reads the method once for each element, in as few calls as the node
+allows:
+
+```ts
+const { results, skipped } = await positionOf.each(client, owners, { with: { vault: vaultContract }, blockNumber })
+```
+
+It is [`readLens`](#readlens) with the lens's one method as the function, and it returns what
+`readLens` returns: `results` in input order, typed from the method's return type, and `skipped`, the
+indices of the elements the method reverted for or that could not be served. The options are `with`,
+which is required exactly when the lens has captures, `blockNumber` or `blockTag`, `stateOverride`, and
+`batch` and `cache` as [`policy`](#eth_call-policy) takes them. The client reads through the
+`deployless` or `cache` transport, and the chain has the deployment proxy named below. A method that does
+not take exactly one parameter has no `each`.
+
+Anything else stops the build where it is written: no method or more than one, a getter, a setter, an
+async or generator method, an arrow function or a function expression under a key, a computed key, a
+spread, a missing annotation, `this`, and any use of the package's `lens` other than the call in place. The build
+integration reads the module before its types are erased, so a lens module is built from source, as
+every integration here does. A lens has one entry point: what several entry points would read is
+several lenses, or one lens that calls the others.
+
+Helpers, structs and module constants are declared beside the lens, and the method uses them:
+
+```ts
+import { internal, lens, pure, Struct, uint256 } from '@morpho-org/viem-dlc/solidity'
+
+const WAD = 10n ** 18n
+
+class Quote extends Struct({ gross: uint256, fee: uint256, net: uint256 }) {}
+
+const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => (x * y) / d)
+
+export const QuoteLens = lens({
+  quote(assets: uint256, price: uint256, feeRate: uint256): Quote {
+    const o = new Quote()
+    o.gross = mulDivDown(assets, price, WAD)
+    o.fee = mulDivDown(o.gross, feeRate, WAD)
+    o.net = o.gross - o.fee
+    return o
+  },
+})
+
+// The ABI of a lens with immutables also lists its constructor, an entry without a name.
+const quote = await client.readContract({ ...QuoteLens.with(), functionName: 'quote', args: [assets, price, feeRate] })
+```
+
+`.with()` deploys the lens inside the call, through the deterministic deployment proxy at
+`0x4e59b44847b379578588920cA78FbF26c0B4956C`, which must exist on the chain at the block being read.
+
+Read a body as Solidity. Arithmetic happens at the operands' width and reverts on overflow, solc is
+the type checker, and a body never runs as JavaScript. The declarations give the editor its types:
+`quote` above has the fields `gross`, `fee` and `net`, with no generated file.
+
+A local takes the type of its initializer, and a type annotation on it is accepted only where it
+names exactly that type, by the package's own type or by a struct the module declares: any other,
+such as `const wide: uint256 = narrow` or `const wide: bigint = narrow`, stops the build, and the
+conversion is written instead, `const wide = uint256(narrow)`.
+
+A lens is written in one expression, `const name = lens({ … })`, with `lens` imported from the
+package itself. Any other use of `lens` stops the build: `lens` passed on, exported, re-exported with
+`export *`, or read off a namespace import in any way but `namespace.lens`, would leave a lens that is
+never compiled. For the same reason a module takes the package's names from an import declaration:
+`import('@morpho-org/viem-dlc/solidity')` and `require('@morpho-org/viem-dlc/solidity')` stop the build
+where they are written. Only a load whose specifier is written in place is checked: one whose
+specifier is held in a variable, such as `import(name)` or a call of what `createRequire` returns, is
+not seen, and is not supported.
+
+Every name is printed in Solidity as it is written, and none is changed. Two declarations of one lens
+cannot share a name, and none can have the name of the contract or of the entry point: the build stops
+at the second. A constant is printed in place, so its name is free.
+
+### Entry points
+
+| Import | What it is | Needs |
+| --- | --- | --- |
+| `@morpho-org/viem-dlc/solidity` | What a lens module imports: `lens`, the types, `Struct`, `view`, `pure`, `iface`, `internal`, `immutable`, `library`, and what a body can call | `viem` |
+| `@morpho-org/viem-dlc/solidity/yul` | The opcodes of an `assembly` block | nothing |
+| `@morpho-org/viem-dlc/solidity/vite` | The plugin for Vite, Vitest, Rolldown and tsdown | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
+| `@morpho-org/viem-dlc/solidity/next` | `withSolidity`, for Next with Turbopack | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
+| `@morpho-org/viem-dlc/solidity/register` | The `node --import` hook, for scripts | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
+| `viem-dlc-solidity` (command) | `check`, which compiles every lens under a directory | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
+| `@morpho-org/viem-dlc/solidity/oxlint` | An Oxlint plugin: one rule that reports a call to a plain function in a lens body | `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
+| `@morpho-org/viem-dlc/solidity/build` | The transform itself, for writing another integration | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
+
+`solc`, `oxc-parser`, `@typescript-eslint/scope-manager` and `oxc-resolver` are optional peer
+dependencies. Install them where lenses are built or tested, and nowhere else:
+
+```bash
+pnpm add -D solc@0.8.36 oxc-parser @typescript-eslint/scope-manager oxc-resolver
+```
+
+The first two rows are all that reaches production, and they import only `viem`.
+
+### Integrations
+
+Add one integration for each tool that loads lens code. A lens that no integration compiled throws
+on first use and names them.
+
+```ts
+// vite.config.ts. vitest.config.ts and tsdown.config.ts take the same plugin.
+import { defineConfig } from 'vite'
+import { solidity } from '@morpho-org/viem-dlc/solidity/vite'
+
+export default defineConfig({ plugins: [solidity()] })
+```
+
+```ts
+// next.config.ts
+import { withSolidity } from '@morpho-org/viem-dlc/solidity/next'
+
+export default withSolidity({ /* the rest of the Next configuration */ })
+```
+
+```bash
+node --import @morpho-org/viem-dlc/solidity/register script.ts
+```
+
+Every integration runs the same transform, and holds to the same rules:
+
+- **A lens that does not compile fails the build or the test run**, never a request. solc's errors
+  are reported at the TypeScript file, line and column, through the tool's own error output:
+
+  ```
+  src/lens.ts:41:17 - error: Type uint256 is not implicitly convertible to expected type uint128.
+  ```
+
+  A warning is printed the same way and does not stop the build. An error solc gives without a
+  location, such as a setting it refuses, is reported at the lens.
+- **An edit to any file a lens was built from recompiles it**: the lens's own module, the module of a
+  helper or a constant it imports, the `package.json` such an import was resolved through, and
+  `solidity.config.json`. That holds in watch mode (`next dev`, the Vite dev server, `vitest`,
+  `tsdown --watch`, `node --watch`) and from one run to the next.
+- **Modules are parsed and never run.** A lens reaches helpers, structs and constants in other
+  modules through imports, re-exports, `export *` and namespace imports. The tool's own resolver
+  finds each file, so a path alias such as `@/` works. Under `node --import` that resolver is Node's
+  own; TypeScript's conventions and the `paths` of `tsconfig.json` apply only to an import Node
+  cannot resolve. A name is read through `export *` only where one `export *` of the module offers
+  it. Where two offer it the build stops, even if both lead to one declaration: export the name
+  there by name, which comes before any `export *`. An `export *` of the package itself stops the
+  build, with or without `as`, because it would pass `lens` on: a module re-exports the
+  package's other names by name, as `export { pure, uint256 } from …`. A helper can also be read
+  from the JavaScript that `tsc` emitted for it. Output that a bundler or a minifier has rewritten
+  is not supported: it may be refused, or print different Solidity.
+- **An import a lens reads through names one file.** The application imports the module a lens was
+  compiled from only where the import names the same file under every condition, and whether the
+  module is imported or required. So an import that a lens reaches a helper, a struct or a constant
+  through is one of these, and anything else is an error at the import:
+  - a relative path, which names the file the tool resolves it to;
+  - a package name or a `#` import whose entry, in the package's `exports` or in the `imports` of
+    the importing package, names one file under every condition except `types`. An entry such as
+    `{ "types": "./index.d.ts", "import": "./index.js", "default": "./index.js" }` does;
+    `{ "import": "./index.js", "require": "./index.cjs" }` does not, and neither does a package
+    without `exports`. The error names the `package.json` and the entry;
+  - any other name, which is an alias of the tool's such as `@/`, where it leads to a file of the
+    importing module's own package. Another package is reached by its name.
+
+  Under the Vite plugin, an import a lens reads through that carries a query or a fragment, such as
+  `./label.ts?raw`, or that a plugin answers with a module of its own, is an error at the import:
+  the application gets what a loader makes of it, not the module a lens would read.
+
+  The rest of the application imports what it likes: only what a lens reads is held to this.
+- **The module around a lens runs as it was written.** A lens is replaced with its compiled form,
+  and what only its body used goes with it: its helpers, structs and constants, and the imports
+  nothing else uses. A module that holds JSX keeps all of them. JSX is compiled to calls of a factory
+  that a pragma or a compiler option names, and the build does not read which of the module's names
+  that is. A struct class with a decorator stops the build, because removing the class would also
+  remove what the decorator does.
+- **No lens body reaches the output**, in a script or in a source map: a map embeds the module as it
+  was rewritten. The Vite plugin holds to that for the modules it loads itself. A build stops at a
+  lens in a module that was imported with a query or a fragment, such as `./lens.ts?v=2`, or that
+  another plugin loaded: import a lens module by its path alone, and put `solidity()` before any
+  plugin that loads source files. The dev server and Vitest ship no map, and compile such a module.
+- **Nothing is written into the source tree.** The only files written are the tool's own output and
+  the cache described below.
+
+Next is supported with Turbopack. A webpack build of a configuration wrapped in `withSolidity` stops
+with an error, and webpack, esbuild and Bun have no integration yet. A loader rule the configuration
+already has for `*.{ts,tsx}` is kept, and runs after the lenses are compiled.
+
+One limit comes from Next itself. With server fast refresh, `next dev` can keep serving the failure
+of a lens that has since been repaired (seen with Next 16.4). Restart the server, or run
+`next dev --no-server-fast-refresh`.
+
+One comes from Node. It runs the resolve hook registered last first, so the hook of
+`@morpho-org/viem-dlc/solidity/register` can put an import to the hooks registered before it and
+not to one registered after it:
+
+- Put `--import @morpho-org/viem-dlc/solidity/register` after every other `--import` that registers a
+  resolve hook with `module.registerHooks`. A hook registered before it is followed, an alias
+  included. While one registered after it exists, every import a lens reads through is an error
+  that says so, because that hook could send the application's import to another file. Once it is
+  deregistered, imports are read again.
+- Hooks added with `module.register` are followed in either order.
+- A resolve hook the build cannot see is not supported: one registered through a reference to
+  `registerHooks` that was taken before the register module loaded. A lens may then read another
+  file than the application imports.
+
+### Publishing a library with lenses
+
+An integration compiles the lenses of your own source and never those of an installed package. A
+library therefore publishes its lenses compiled: build it with the plugin, and publish the output.
+
+```ts
+// tsdown.config.ts
+import { defineConfig } from 'tsdown'
+import { solidity } from '@morpho-org/viem-dlc/solidity/vite'
+
+export default defineConfig({ entry: ['src/index.ts'], plugins: [solidity()] })
+```
+
+```jsonc
+// package.json
+{
+  "exports": { ".": "./dist/index.mjs" },
+  "files": ["dist"],
+  "dependencies": { "@morpho-org/viem-dlc": "…" },
+  "devDependencies": { "solc": "0.8.36", "oxc-parser": "…", "@typescript-eslint/scope-manager": "…" }
+}
+```
+
+`dist` then holds each lens as its ABI and bytecode, with no lens source. Whoever installs the
+library imports the lens and reads it, with no integration, no `solidity.config.json` and no
+compiler. A package that publishes `lens({ … })` as written gives its users a
+lens that throws on first use.
+
+### `solidity.config.json`
+
+One file per repository pins the compiler, so a lens compiles the same way in a build and in a test.
+Each lens uses the nearest `solidity.config.json` above its file. The Vite dev server recompiles a
+lens when a nearer one is added while it runs; restart any other watcher after adding one.
+
+```json
+{
+  "solc": {
+    "version": "0.8.36",
+    "settings": { "optimizer": { "enabled": true, "runs": 200 } }
+  }
+}
+```
+
+- `solc.version` is an exact version. The installed `solc` package has to be that version; another
+  one is an error, not a substitute.
+- `solc.settings` is solc's standard-JSON `settings`, without `outputSelection`. It is optional.
+- `solc.settings.evmVersion`, when it is given, is `byzantium` or later. A lens only reads because
+  solc compiles every call it makes as a `STATICCALL`, and Byzantium is the first EVM version with
+  one: for an older target solc compiles the same call as a `CALL`. A configuration that names
+  `homestead`, `tangerineWhistle` or `spuriousDragon` is an error at the lens, before anything is
+  compiled or read from the cache.
+
+Compiled lenses are cached in `node_modules/.cache/viem-dlc-solidity`, beside the configuration
+file, under a hash of the Solidity, the settings and the version. A lens found there needs no
+compiler: with `solc` absent, a build succeeds on a warm cache, and on a cold one it fails and names
+the lens.
+
+### Checking from the command line
+
+`viem-dlc-solidity check` compiles every lens under the given directories (the current one by
+default) without a bundler and without running anything. It prints each error in tsc's format and
+exits with 1 if any file failed. `--print` also prints the Solidity of each lens, for debugging.
+
+```bash
+pnpm exec viem-dlc-solidity check --print src
+```
+
+```
+ok  QuoteLens  src/lens.ts  442 bytes
+src/broken.ts:8:18 - error: Return argument type uint256 is not implicitly convertible to expected type (type of first return variable) uint128.
+12 files scanned, 1 lenses compiled, 1 files failed
+```
+
+The command is optional: a build or a test run already compiles every lens it loads.
+
+### Lint
+
+A lens body calls `internal(…)` helpers, interface and library functions, and the package's
+built-ins. A call to a plain function stops the build, at the function's declaration. The Oxlint rule
+`viem-dlc/no-js-call-in-lens` reports the same call in the editor, on the line that makes it.
+
+Install Oxlint and the optional peers the rule reads modules with. The rule is written against the
+JS plugin API of Oxlint 1.95.0, which Oxlint still marks as alpha:
+
+```bash
+pnpm add -D oxlint oxc-parser @typescript-eslint/scope-manager oxc-resolver
+```
+
+```json
+// .oxlintrc.json
+{
+  "jsPlugins": ["@morpho-org/viem-dlc/solidity/oxlint"],
+  "rules": { "viem-dlc/no-js-call-in-lens": "error" }
+}
+```
+
+```
+  x viem-dlc(no-js-call-in-lens): "mulWad" is a plain JavaScript function, which a lens cannot call. Declare it with internal(…), or move its logic into the lens.
+    ,-[src/lens.ts:9:12]
+  8 |   toAssets(shares: uint256, price: uint256): uint256 {
+  9 |     return mulWad(shares, price)
+    :            ^^^^^^^^^^^^^^^^^^^^^
+ 10 |   },
+    `----
+```
+
+What the rule checks:
+
+- Every call in the body of a lens, where the callee is a name or `namespace.name`. A lens is what
+  the build compiles; the bodies of `internal(…)` helpers and libraries are not read.
+- The callee is followed through imports, `export { … } from` and `export *`, across files, as the
+  build follows it. The files are read from disk and never run. Oxlint gives a JavaScript rule no
+  types, and the rule uses none.
+- A callee that leads to a function declaration, or to a variable holding a function written in
+  place, is reported. Declare it with `internal(…)`, or move its logic into the lens.
+- A callee the build cannot follow is reported too, with the build's reason: an import that names no
+  file, a name a module does not export, a global such as `Math.max`.
+
+The rule is optional. The build decides what a lens may call, with the same code, and refuses the
+call with the rule off.
+
 ## Utilities
 
 Exported from `@morpho-org/viem-dlc/utils`:
