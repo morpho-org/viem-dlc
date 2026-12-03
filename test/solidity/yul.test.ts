@@ -20,16 +20,64 @@ import {
 
 const MAX_UINT256 = 2n ** 256n - 1n;
 
+/** A block that ends in return is a value: a uint256, or the type named first. One lens for each. */
+const VALUES = `
+  import { assembly, bytes, bytes32, lens, string, uint256 } from "@morpho-org/viem-dlc/solidity";
+  import { add, keccak256, mload, mstore } from "@morpho-org/viem-dlc/solidity/yul";
+
+  export const Free = lens({
+    free(): uint256 {
+      const pointer = assembly("memory-safe", () => mload(0x40));
+      return pointer;
+    },
+  });
+
+  export const Pair = lens({
+    pair(a: uint256, b: uint256): bytes32 {
+      const id = assembly(bytes32, "memory-safe", () => {
+        mstore(0x00, a);
+        mstore(0x20, b);
+        return keccak256(0x00, 0x40);
+      });
+      return id;
+    },
+  });
+
+  export const Text = lens({
+    text(word: bytes32, length: uint256): string {
+      const made = assembly(string, "memory-safe", () => {
+        const p = mload(0x40);
+        mstore(0x40, add(p, 0x40));
+        mstore(p, length);
+        mstore(add(p, 0x20), word);
+        return p;
+      });
+      return made;
+    },
+  });
+
+  export const Raw = lens({
+    raw(word: bytes32, length: uint256): bytes {
+      const made = assembly(bytes, "memory-safe", function () {
+        const p = mload(0x40);
+        mstore(0x40, add(p, 0x40));
+        mstore(p, length);
+        mstore(add(p, 0x20), word);
+        return p;
+      });
+      return made;
+    },
+  });
+`;
+
 const pairs = {
   "const and let are Yul locals": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { add, mul } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Locals = contract("Locals", {
-        weigh: pure(uint256, uint256).returns(uint256),
-      }).implementation({
-        weigh(a, b) {
+      export const Locals = lens({
+        weigh(a: uint256, b: uint256): uint256 {
           const weight = assembly("memory-safe", () => {
             const doubled = mul(a, 2n);
             let total = add(doubled, b);
@@ -41,7 +89,7 @@ const pairs = {
     `,
     solidity: `
       contract Locals {
-          function weigh(uint256 a, uint256 b) external pure returns (uint256) {
+          function weigh(uint256 a, uint256 b) external view returns (uint256) {
               uint256 weight;
               assembly ("memory-safe") {
                   let doubled := mul(a, 2)
@@ -60,13 +108,11 @@ const pairs = {
   },
   "assignment to a Yul local and to a Solidity local declared outside the block": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { lt, sub } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Assign = contract("Assign", {
-        gap: pure(uint256, uint256).returns(uint256),
-      }).implementation({
-        gap(a, b) {
+      export const Assign = lens({
+        gap(a: uint256, b: uint256): uint256 {
           let wrapped = uint256(a % 2n + b % 2n);
           let difference = 0n;
           assembly("memory-safe", () => {
@@ -81,7 +127,7 @@ const pairs = {
     `,
     solidity: `
       contract Assign {
-          function gap(uint256 a, uint256 b) external pure returns (uint256) {
+          function gap(uint256 a, uint256 b) external view returns (uint256) {
               uint256 wrapped = uint256(a % 2 + b % 2);
               uint256 difference = 0;
               assembly ("memory-safe") {
@@ -102,7 +148,7 @@ const pairs = {
   },
   "every opcode, with its arguments in Yul's order": {
     ts: `
-      import { assembly, contract, uint256, view } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import {
         add, addmod, address, and, balance, byte, calldatacopy, calldataload, calldatasize, caller, chainid, div, eq,
         exp, extcodesize, gas, gt, iszero, keccak256, lt, mcopy, mload, mod, mstore, mstore8, mul, mulmod, not, number,
@@ -110,10 +156,8 @@ const pairs = {
         staticcall, sub, timestamp, xor,
       } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Opcodes = contract("Opcodes", {
-        mix: view(uint256, uint256, uint256).returns(uint256),
-      }).implementation({
-        mix(a, b, m) {
+      export const Opcodes = lens({
+        mix(a: uint256, b: uint256, m: uint256): uint256 {
           const mixed = assembly("memory-safe", () => {
             const p = mload(0x40);
             let acc = add(a, b);
@@ -217,13 +261,11 @@ const pairs = {
   },
   "comparisons are lt, gt, eq and iszero of them": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { add, or, shl, shr } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Compare = contract("Compare", {
-        bits: pure(uint256, uint256).returns(uint256),
-      }).implementation({
-        bits(a, b) {
+      export const Compare = lens({
+        bits(a: uint256, b: uint256): uint256 {
           const set = assembly("memory-safe", () => {
             let acc = 0n;
             acc = or(shl(1n, acc), a < b);
@@ -249,7 +291,7 @@ const pairs = {
     `,
     solidity: `
       contract Compare {
-          function bits(uint256 a, uint256 b) external pure returns (uint256) {
+          function bits(uint256 a, uint256 b) external view returns (uint256) {
               uint256 set;
               assembly ("memory-safe") {
                   let acc := 0
@@ -281,13 +323,11 @@ const pairs = {
   },
   "if is if, and if with else is a switch": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { add, gt, lt } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Branches = contract("Branches", {
-        grade: pure(uint256, uint256).returns(uint256),
-      }).implementation({
-        grade(a, b) {
+      export const Branches = lens({
+        grade(a: uint256, b: uint256): uint256 {
           let out = 0n;
           assembly("memory-safe", () => {
             if (gt(a, b)) {
@@ -308,7 +348,7 @@ const pairs = {
     `,
     solidity: `
       contract Branches {
-          function grade(uint256 a, uint256 b) external pure returns (uint256) {
+          function grade(uint256 a, uint256 b) external view returns (uint256) {
               uint256 out = 0;
               assembly ("memory-safe") {
                   if gt(a, b) { out := 1 }
@@ -336,13 +376,11 @@ const pairs = {
   },
   "while and for are Yul's for, with break and continue": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { add, eq, gt, lt, mload, mstore, shr, sub } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Loops = contract("Loops", {
-        walk: pure(uint256).returns(uint256),
-      }).implementation({
-        walk(n) {
+      export const Loops = lens({
+        walk(n: uint256): uint256 {
           const total = assembly("memory-safe", () => {
             let acc = 0n;
             for (let i = 0n; lt(i, n); i = add(i, 1n)) {
@@ -372,7 +410,7 @@ const pairs = {
     `,
     solidity: `
       contract Loops {
-          function walk(uint256 n) external pure returns (uint256) {
+          function walk(uint256 n) external view returns (uint256) {
               uint256 total;
               assembly ("memory-safe") {
                   let acc := 0
@@ -405,13 +443,11 @@ const pairs = {
   },
   "arrow functions are Yul functions": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import { gt, lt, mload, mstore, mul, xor } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Functions = contract("Functions", {
-        bound: pure(uint256, uint256, uint256).returns(uint256),
-      }).implementation({
-        bound(a, b, c) {
+      export const Functions = lens({
+        bound(a: uint256, b: uint256, c: uint256): uint256 {
           const lowest = assembly("memory-safe", () => {
             const min = (x, y) => xor(x, mul(xor(x, y), lt(y, x)));
             const clamp = (x: bigint, low: bigint, high: bigint) => {
@@ -436,7 +472,7 @@ const pairs = {
     `,
     solidity: `
       contract Functions {
-          function bound(uint256 a, uint256 b, uint256 c) external pure returns (uint256) {
+          function bound(uint256 a, uint256 b, uint256 c) external view returns (uint256) {
               uint256 lowest;
               assembly ("memory-safe") {
                   function min(x, y) -> r {
@@ -465,62 +501,28 @@ const pairs = {
       { functionName: "bound", args: [5n, 9n, 1n] },
     ],
   },
-  "a block that ends in return is a value: a uint256, or the type named first": {
-    ts: `
-      import { assembly, bytes, bytes32, contract, pure, string, uint256 } from "@morpho-org/viem-dlc/solidity";
-      import { add, keccak256, mload, mstore } from "@morpho-org/viem-dlc/solidity/yul";
-
-      export const Values = contract("Values", {
-        free: pure().returns(uint256),
-        pair: pure(uint256, uint256).returns(bytes32),
-        text: pure(bytes32, uint256).returns(string),
-        raw: pure(bytes32, uint256).returns(bytes),
-      }).implementation({
-        free() {
-          const pointer = assembly("memory-safe", () => mload(0x40));
-          return pointer;
-        },
-        pair(a, b) {
-          const id = assembly(bytes32, "memory-safe", () => {
-            mstore(0x00, a);
-            mstore(0x20, b);
-            return keccak256(0x00, 0x40);
-          });
-          return id;
-        },
-        text(word, length) {
-          const made = assembly(string, "memory-safe", () => {
-            const p = mload(0x40);
-            mstore(0x40, add(p, 0x40));
-            mstore(p, length);
-            mstore(add(p, 0x20), word);
-            return p;
-          });
-          return made;
-        },
-        raw(word, length) {
-          const made = assembly(bytes, "memory-safe", function () {
-            const p = mload(0x40);
-            mstore(0x40, add(p, 0x40));
-            mstore(p, length);
-            mstore(add(p, 0x20), word);
-            return p;
-          });
-          return made;
-        },
-      });
-    `,
+  "a block that ends in return is a value: a uint256": {
+    ts: VALUES,
+    lens: "Free",
     solidity: `
-      contract Values {
-          function free() external pure returns (uint256) {
+      contract Free {
+          function free() external view returns (uint256) {
               uint256 pointer;
               assembly ("memory-safe") {
                   pointer := mload(0x40)
               }
               return pointer;
           }
-
-          function pair(uint256 a, uint256 b) external pure returns (bytes32) {
+      }
+    `,
+    calls: [{ functionName: "free" }],
+  },
+  "a block that ends in return is a value: the type named first, bytes32": {
+    ts: VALUES,
+    lens: "Pair",
+    solidity: `
+      contract Pair {
+          function pair(uint256 a, uint256 b) external view returns (bytes32) {
               bytes32 id;
               assembly ("memory-safe") {
                   mstore(0x00, a)
@@ -529,21 +531,17 @@ const pairs = {
               }
               return id;
           }
-
-          function text(bytes32 word, uint256 length) external pure returns (string memory) {
+      }
+    `,
+    calls: [{ functionName: "pair", args: [1n, 2n] }],
+  },
+  "a block that ends in return is a value: the type named first, string": {
+    ts: VALUES,
+    lens: "Text",
+    solidity: `
+      contract Text {
+          function text(bytes32 word, uint256 length) external view returns (string memory) {
               string memory made;
-              assembly ("memory-safe") {
-                  let p := mload(0x40)
-                  mstore(0x40, add(p, 0x40))
-                  mstore(p, length)
-                  mstore(add(p, 0x20), word)
-                  made := p
-              }
-              return made;
-          }
-
-          function raw(bytes32 word, uint256 length) external pure returns (bytes memory) {
-              bytes memory made;
               assembly ("memory-safe") {
                   let p := mload(0x40)
                   mstore(0x40, add(p, 0x40))
@@ -556,17 +554,34 @@ const pairs = {
       }
     `,
     calls: [
-      { functionName: "free" },
-      { functionName: "pair", args: [1n, 2n] },
       { functionName: "text", args: [stringToHex("made of words", { size: 32 }), 13n] },
       { functionName: "text", args: [stringToHex("", { size: 32 }), 0n] },
-      { functionName: "raw", args: [stringToHex("made of words", { size: 32 }), 4n] },
     ],
+  },
+  "a block that ends in return is a value: the type named first, bytes": {
+    ts: VALUES,
+    lens: "Raw",
+    solidity: `
+      contract Raw {
+          function raw(bytes32 word, uint256 length) external view returns (bytes memory) {
+              bytes memory made;
+              assembly ("memory-safe") {
+                  let p := mload(0x40)
+                  mstore(0x40, add(p, 0x40))
+                  mstore(p, length)
+                  mstore(add(p, 0x20), word)
+                  made := p
+              }
+              return made;
+          }
+      }
+    `,
+    calls: [{ functionName: "raw", args: [stringToHex("made of words", { size: 32 }), 4n] }],
   },
   "a literal is respelled, and a constant is the single literal it names": {
     ts: {
       "lens.ts": `
-        import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+        import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
         import { add, and, or, shl } from "@morpho-org/viem-dlc/solidity/yul";
 
         import { DECIMALS_SELECTOR } from "./selectors.js";
@@ -575,10 +590,8 @@ const pairs = {
         const MASK = 0xffn;
         const STEP = 60_000n;
 
-        export const Literals = contract("Literals", {
-          probe: pure(uint256).returns(uint256),
-        }).implementation({
-          probe(a) {
+        export const Literals = lens({
+          probe(a: uint256): uint256 {
             const word = assembly("memory-safe", () => {
               let acc = shl(SHIFT, DECIMALS_SELECTOR);
               acc = or(acc, and(a, MASK));
@@ -597,7 +610,7 @@ const pairs = {
     },
     solidity: `
       contract Literals {
-          function probe(uint256 a) external pure returns (uint256) {
+          function probe(uint256 a) external view returns (uint256) {
               uint256 word;
               assembly ("memory-safe") {
                   let acc := shl(224, 0x313ce567)
@@ -618,14 +631,12 @@ const pairs = {
   },
   "an opcode keeps its name under an alias or a namespace, and TypeScript-only syntax is erased": {
     ts: `
-      import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+      import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
       import * as yul from "@morpho-org/viem-dlc/solidity/yul";
       import { add as plus, mload as load } from "@morpho-org/viem-dlc/solidity/yul";
 
-      export const Names = contract("Names", {
-        blend: pure(uint256, uint256).returns(uint256),
-      }).implementation({
-        blend(a, b) {
+      export const Names = lens({
+        blend(a: uint256, b: uint256): uint256 {
           const out = assembly("memory-safe", () => {
             const base: bigint = (a as bigint)!;
             const next = plus((base), yul.mul(b satisfies bigint, 2n));
@@ -638,7 +649,7 @@ const pairs = {
     `,
     solidity: `
       contract Names {
-          function blend(uint256 a, uint256 b) external pure returns (uint256) {
+          function blend(uint256 a, uint256 b) external view returns (uint256) {
               uint256 out;
               assembly ("memory-safe") {
                   let base := a
@@ -690,30 +701,29 @@ describe("typed Yul", () => {
     });
 
     it("a block of a named type gives that type", async () => {
-      const pair = await compilePair(
-        pairs["a block that ends in return is a value: a uint256, or the type named first"],
+      const decodeFirst = async (name: keyof typeof pairs, functionName: string) => {
+        const pair = await compilePair(pairs[name]);
+        const [first] = await expectSameExecution(evm, pair, pairs[name].calls);
+        return decodeFunctionResult({ abi: pair.handwritten.abi, functionName, data: first?.data ?? "0x" });
+      };
+      expect(await decodeFirst("a block that ends in return is a value: a uint256", "free")).toBe(0x80n);
+      expect(await decodeFirst("a block that ends in return is a value: the type named first, string", "text")).toBe(
+        "made of words",
       );
-      const [free, , text, , raw] = await expectSameExecution(
-        evm,
-        pair,
-        pairs["a block that ends in return is a value: a uint256, or the type named first"].calls,
+      expect(await decodeFirst("a block that ends in return is a value: the type named first, bytes", "raw")).toBe(
+        stringToHex("made"),
       );
-      const decode = (functionName: string, data: `0x${string}` | undefined) =>
-        decodeFunctionResult({ abi: pair.handwritten.abi, functionName, data: data ?? "0x" });
-      expect(decode("free", free?.data)).toBe(0x80n);
-      expect(decode("text", text?.data)).toBe("made of words");
-      expect(decode("raw", raw?.data)).toBe(stringToHex("made"));
     });
   });
 });
 
 describe("the harness tells two blocks apart", () => {
   const ts = (difference: string) => `
-    import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+    import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
     import { sub } from "@morpho-org/viem-dlc/solidity/yul";
 
-    export const Gap = contract("Gap", { gap: pure(uint256, uint256).returns(uint256) }).implementation({
-      gap(a, b) {
+    export const Gap = lens({
+      gap(a: uint256, b: uint256): uint256 {
         const difference = assembly("memory-safe", () => ${difference});
         return difference;
       },
@@ -721,7 +731,7 @@ describe("the harness tells two blocks apart", () => {
   `;
   const solidity = `
     contract Gap {
-        function gap(uint256 a, uint256 b) external pure returns (uint256) {
+        function gap(uint256 a, uint256 b) external view returns (uint256) {
             uint256 difference;
             assembly ("memory-safe") {
                 difference := sub(a, b)

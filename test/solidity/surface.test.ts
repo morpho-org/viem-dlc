@@ -22,11 +22,12 @@ describe("the type fixture", () => {
       { resolve: () => undefined, addDependency: () => {} },
       { cache: false },
     );
-    const [lens, ...rest] = built?.lenses ?? [];
-    expect(rest).toEqual([]);
-    expect(lens?.resolved.name).toBe("PriceBoard");
+    const lenses = built?.lenses ?? [];
+    expect(lenses.map((built) => built.resolved.name)).toEqual(["priceOfLens", "holdingOfLens", "PriceBoard"]);
+    const lens = lenses.find((built) => built.resolved.name === "PriceBoard");
     const functions = lens?.artifact.abi.flatMap((item) => (item.type === "function" ? [item.name] : []));
-    expect(functions?.sort()).toEqual(["board", "holdingOf", "priceOf"]);
+    // The lens PriceBoard calls in a try is a public function of PriceBoard; the one it calls outside a try is internal.
+    expect(functions?.sort()).toEqual(["board", "holdingOf"]);
     expect(lens?.artifact.bytecode).toMatch(/^0x[0-9a-f]{2,}$/);
     // Every kind of declaration the fixture holds reached the Solidity.
     for (const declaration of ["struct Board", "interface IPriceFeed", "library FixedPoint", "contract PriceBoard"])

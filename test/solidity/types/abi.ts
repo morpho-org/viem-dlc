@@ -1,10 +1,11 @@
 // The ABI viem consumes is computed from the declaration alone, and `with` takes the immutables by name.
 import {
   address,
+  type array,
   bool,
-  contract,
   iface,
   immutable,
+  lens,
   Struct,
   string,
   uint8,
@@ -30,41 +31,44 @@ const IERC20 = iface({
 const TOKEN = immutable(IERC20);
 const SCALE = immutable(uint256);
 
-export const TokenLens = contract(
-  "TokenLens",
+export const TokenLens = lens(
+  { TOKEN, SCALE },
   {
-    report: view([address]).returns(Report),
-    balanceAndDecimals: view(address).returns(uint256, uint8),
+    report(holders: array<address>): Report {
+      const o = new Report();
+      o.token.name = TOKEN.name();
+      o.token.symbol = TOKEN.symbol();
+      o.token.decimals = TOKEN.decimals();
+      // A read needs `!` under noUncheckedIndexedAccess: tsc cannot know a Solidity read reverts out of range.
+      const first = holders[0]!;
+      o.total = TOKEN.balanceOf(first) * SCALE;
+      // @ts-expect-error the struct has no such field
+      o.missing = 1n;
+      return o;
+    },
   },
-  { immutables: { TOKEN, SCALE } },
-).implementation({
-  report(holders) {
-    const o = new Report();
-    o.token.name = TOKEN.name();
-    o.token.symbol = TOKEN.symbol();
-    o.token.decimals = TOKEN.decimals();
-    // A read needs `!` under noUncheckedIndexedAccess: tsc cannot know a Solidity read reverts out of range.
-    const first = holders[0]!;
-    o.total = TOKEN.balanceOf(first) * SCALE;
-    // @ts-expect-error the struct has no such field
-    o.missing = 1n;
-    return o;
+);
+export const BalanceLens = lens(
+  { TOKEN },
+  {
+    balanceAndDecimals(holder: address): [uint256, uint8] {
+      return [TOKEN.balanceOf(holder), TOKEN.decimals()];
+    },
   },
-  balanceAndDecimals(holder) {
-    return [TOKEN.balanceOf(holder), TOKEN.decimals()];
-  },
-});
+);
 
-// viem reads the return type and the arguments off the declared ABI.
+// viem reads the return type and the arguments off the ABI computed from the method.
 type Abi = typeof TokenLens.abi;
+type BalanceAbi = typeof BalanceLens.abi;
 same<ContractFunctionArgs<Abi, "view", "report">, readonly [readonly Address[]]>(true);
-same<ContractFunctionArgs<Abi, "view", "balanceAndDecimals">, readonly [Address]>(true);
-same<ContractFunctionReturnType<Abi, "view", "balanceAndDecimals">, readonly [bigint, number]>(true);
+same<ContractFunctionArgs<BalanceAbi, "view", "balanceAndDecimals">, readonly [Address]>(true);
+same<ContractFunctionReturnType<BalanceAbi, "view", "balanceAndDecimals">, readonly [bigint, number]>(true);
 declare const report: ContractFunctionReturnType<Abi, "view", "report">;
 same<typeof report.total, bigint>(true);
 same<typeof report.token, { name: string; symbol: string; decimals: number }>(true);
 same<(typeof report.balances)[number], { holder: Address; amount: bigint; frozen: boolean }>(true);
-same<typeof TokenLens.name, "TokenLens">(true);
+// The contract's name is the const's, which the build reads; the editor knows only that it is a string.
+same<typeof TokenLens.name, string>(true);
 same<typeof TokenLens.bytecode, Hex>(true);
 
 // A lens with immutables has a constructor, which solc lists in the ABI and which has no name.
@@ -80,7 +84,8 @@ same<
     )[];
   }
 >(true);
-same<Extract<Entry, { type: "function" }>["name"], "report" | "balanceAndDecimals">(true);
+same<Extract<Entry, { type: "function" }>["name"], "report">(true);
+same<Extract<BalanceAbi[number], { type: "function" }>["name"], "balanceAndDecimals">(true);
 // @ts-expect-error the constructor has no name
 TokenLens.abi.map((entry) => entry.name.toUpperCase());
 TokenLens.abi.map((entry) => (entry.type === "function" ? entry.name.toUpperCase() : entry.inputs.length));
@@ -100,11 +105,14 @@ TokenLens.with({ TOKEN: "0x0000000000000000000000000000000000000001", SCALE: "1"
 // An immutable takes the value viem reads for its type: a uint8 is a number, and passes straight on.
 const DECIMALS = immutable(uint8);
 const SUPPLY = immutable(uint256);
-export const UnitLens = contract(
-  "UnitLens",
-  { unit: view().returns(uint256) },
-  { immutables: { DECIMALS, SUPPLY } },
-).implementation({ unit: () => SUPPLY / 10n ** DECIMALS });
+export const UnitLens = lens(
+  { DECIMALS, SUPPLY },
+  {
+    unit(): uint256 {
+      return SUPPLY / 10n ** DECIMALS;
+    },
+  },
+);
 declare const decimals: ContractFunctionReturnType<typeof erc20Abi, "view", "decimals">;
 declare const totalSupply: ContractFunctionReturnType<typeof erc20Abi, "view", "totalSupply">;
 same<typeof decimals, number>(true);
@@ -115,7 +123,11 @@ UnitLens.with({ DECIMALS: 18n, SUPPLY: totalSupply });
 UnitLens.with({ DECIMALS: decimals, SUPPLY: 1 });
 
 // A lens without immutables takes none.
-export const Plain = contract("Plain", { one: view().returns(uint256) }).implementation({ one: () => 1n });
+export const Plain = lens({
+  one(): uint256 {
+    return 1n;
+  },
+});
 type PlainEntry = (typeof Plain.abi)[number];
 Plain.with();
 same<PlainEntry["type"], "function">(true);
@@ -123,11 +135,10 @@ Plain.abi.map((entry) => entry.name.toUpperCase());
 // @ts-expect-error there is nothing to pass
 Plain.with({ SCALE: 1n });
 
-// An implementation is checked against its declaration.
-export const Checked = contract("Checked", { f: view(uint128).returns(uint128) }).implementation({
-  // @ts-expect-error a bool is not a uint128
-  f: (x) => x > 1n,
+// A method's body is checked against its annotations.
+export const Checked = lens({
+  f(x: uint128): uint128 {
+    // @ts-expect-error a bool is not a uint128
+    return x > 1n;
+  },
 });
-contract("Missing", { f: view().returns(uint256), g: view().returns(uint256) })
-  // @ts-expect-error g is not implemented
-  .implementation({ f: () => 1n });

@@ -6,6 +6,8 @@
 // only what such a project has.
 import {
   address,
+  array,
+  type bool,
   type bytes32,
   iface,
   immutable,
@@ -13,6 +15,7 @@ import {
   require,
   Struct,
   uint8,
+  uint64,
   type uint128,
   uint256,
   view,
@@ -229,6 +232,93 @@ scaled.with({ scale: 2 });
 // @ts-expect-error a uint8 capture is a number, and this is a bigint
 scaled.with({ scale: 2n });
 
+// ---- arrays: array<T> in a parameter and a return value ----------------------------------------------------------
+// In the body an array is indexed and has a length; viem takes and gives a readonly array of the element.
+export const summed = lens({
+  sum(xs: array<uint256>): uint256 {
+    let total = 0n;
+    for (let i = 0; i < xs.length; i++) total += xs[i]!;
+    expectTrue<Equal<typeof xs.length, number>>();
+    return total;
+  },
+});
+type Summed = typeof summed.abi;
+expectTrue<Equal<ContractFunctionArgs<Summed, "view", "sum">, readonly [readonly bigint[]]>>();
+expectTrue<Equal<ContractFunctionReturnType<Summed, "view", "sum">, bigint>>();
+client.readContract({ ...summed.with(), functionName: "sum", args: [[1n, 2n]] });
+// @ts-expect-error a uint256 element is a bigint, and this is a number
+client.readContract({ ...summed.with(), functionName: "sum", args: [[1, 2]] });
+
+export const ranged = lens({
+  range(n: uint256): array<uint64> {
+    const out = array(uint64, n);
+    for (let i = 0; i < out.length; i++) out[i] = uint64(i);
+    return out;
+  },
+});
+export const rangedResult = client.readContract({ ...ranged.with(), functionName: "range", args: [3n] });
+expectTrue<Equal<Awaited<typeof rangedResult>, readonly bigint[]>>();
+
+// Nested arrays, and arrays of structs, are arrays of what viem gives each element.
+class Range extends Struct({ low: uint256, high: uint256 }) {}
+
+export const transposed = lens({
+  transpose(rows: array<array<uint8>>): array<array<uint8>> {
+    const first: uint8 = rows[0]![0]!;
+    const out = array([uint8], rows.length);
+    out[0] = array(uint8, first);
+    return out;
+  },
+});
+type Transposed = typeof transposed.abi;
+expectTrue<Equal<ContractFunctionArgs<Transposed, "view", "transpose">, readonly [readonly (readonly number[])[]]>>();
+expectTrue<Equal<ContractFunctionReturnType<Transposed, "view", "transpose">, readonly (readonly number[])[]>>();
+
+export const widths = lens({
+  widths(ranges: array<Range>): array<Range> {
+    const out = array(Range, ranges.length);
+    for (let i = 0; i < ranges.length; i++) out[i] = new Range({ low: 0n, high: ranges[i]!.high - ranges[i]!.low });
+    return out;
+  },
+});
+type Widths = typeof widths.abi;
+expectTrue<
+  Equal<ContractFunctionArgs<Widths, "view", "widths">, readonly [readonly { low: bigint; high: bigint }[]]>
+>();
+expectTrue<Equal<ContractFunctionReturnType<Widths, "view", "widths">, readonly { low: bigint; high: bigint }[]>>();
+
+// ---- several return values: a tuple ----------------------------------------------------------------------------
+export const divMod = lens({
+  divMod(a: uint256, b: uint256): [uint256, uint256] {
+    return [a / b, a % b];
+  },
+});
+type DivMod = typeof divMod.abi;
+expectTrue<Equal<ContractFunctionReturnType<DivMod, "view", "divMod">, readonly [bigint, bigint]>>();
+export const divModResult = client.readContract({ ...divMod.with(), functionName: "divMod", args: [7n, 2n] });
+expectTrue<Equal<Awaited<typeof divModResult>, readonly [bigint, bigint]>>();
+
+// A lens called in another lens's body gives its values as a tuple, destructured with their types.
+export const remainder = lens({
+  remainderOf(a: uint256, b: uint256): uint256 {
+    const [q, r] = divMod(a, b);
+    expectTrue<Equal<typeof q, uint256>>();
+    expectTrue<Equal<typeof r, uint256>>();
+    return r;
+  },
+});
+
+// Values of different types keep each its own viem type, in order.
+export const halved = lens({
+  halve(x: uint256): [uint128, bool] {
+    return [x / 2n, x % 2n === 1n];
+  },
+});
+type Halved = typeof halved.abi;
+expectTrue<Equal<ContractFunctionReturnType<Halved, "view", "halve">, readonly [bigint, boolean]>>();
+// each reads a method that gives one value, so a lens that gives a tuple has none.
+expectTrue<Equal<typeof halved.each, never>>();
+
 // ---- what the editor refuses ------------------------------------------------------------------------------------
 lens({
   // @ts-expect-error bigint has no width, so it names no Solidity type
@@ -246,5 +336,24 @@ lens({
   widen(x: uint8): uint256 {
     // @ts-expect-error a method of a lens has no this
     return this.widen(x);
+  },
+});
+
+lens({
+  // @ts-expect-error a JavaScript array names no Solidity type: an array of T is array<T>
+  raw(xs: uint8[]): uint256 {
+    return uint256(xs.length);
+  },
+});
+lens({
+  // @ts-expect-error one return value is annotated without the brackets
+  one(x: uint256): [uint256] {
+    return [x];
+  },
+});
+lens({
+  // @ts-expect-error a parameter is one value, not a tuple
+  both(pair: [uint256, uint256]): uint256 {
+    return pair[0];
   },
 });

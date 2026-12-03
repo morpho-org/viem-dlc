@@ -9,10 +9,10 @@ import { describePairs } from "./helpers/core.js";
 import { expectRejection, positionIn } from "./helpers/harness.js";
 
 /** A lens whose one function has this body. */
-const lens = (body: string) => `import { assembly, contract, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+const lens = (body: string) => `import { assembly, lens, uint256 } from "@morpho-org/viem-dlc/solidity";
 import { add, add as plus, mload, mstore } from "@morpho-org/viem-dlc/solidity/yul";
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     ${body}
   },
 });
@@ -21,7 +21,7 @@ export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).impl
 /** The handwritten contract, with this body. */
 const handwritten = (body: string) => `
   contract Lens {
-      function f(uint256 x) external pure returns (uint256) {
+      function f(uint256 x) external view returns (uint256) {
           ${body}
       }
   }

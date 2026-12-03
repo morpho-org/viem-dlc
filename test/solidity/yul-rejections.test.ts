@@ -10,12 +10,12 @@ import { expectRejection, positionIn } from "./helpers/harness.js";
 const lens = (
   body: string,
   head = "",
-) => `import { assembly, bytes32, contract, internal, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
+) => `import { assembly, bytes32, internal, lens, pure, Struct, uint256 } from "@morpho-org/viem-dlc/solidity";
 import * as yul from "@morpho-org/viem-dlc/solidity/yul";
 import { add, mload, mstore } from "@morpho-org/viem-dlc/solidity/yul";
 ${head}
-export const Lens = contract("Lens", { f: pure(uint256).returns(uint256) }).implementation({
-  f(x) {
+export const Lens = lens({
+  f(x: uint256): uint256 {
     ${body}
   },
 });

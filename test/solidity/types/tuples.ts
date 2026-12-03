@@ -1,17 +1,7 @@
 // Several return values: a function that returns [a, b] is checked against the pair its signature
 // declares, with no annotation.
 
-import {
-  address,
-  bool,
-  contract,
-  internal,
-  library,
-  pure,
-  require,
-  uint128,
-  uint256,
-} from "@morpho-org/viem-dlc/solidity";
+import { address, bool, internal, lens, library, pure, require, uint128, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 // An expression body, a block body, and values of different types.
 export const pair = internal(pure(uint256).returns(uint256, uint256), (x) => [x, x + 1n]);
@@ -39,15 +29,12 @@ export const wrongType = internal(pure(uint256).returns(uint256, address), (x) =
 // @ts-expect-error one value is not written in brackets
 export const bracketed = internal(pure(uint256).returns(uint256), (x) => [x]);
 
-// The same in a library and in a contract.
+// The same in a library and in a lens, whose return annotation is the tuple.
 export const Pairs = library("Pairs", { split: pure(uint256).returns(uint256, uint256) }).implementation({
   split: (x) => [x / 2n, x % 2n],
 });
-export const PairLens = contract("PairLens", {
-  pair: pure(uint256).returns(uint256, uint256),
-  mixed: pure(uint256, address).returns(uint128, bool, address),
-}).implementation({
-  pair(x) {
+export const PairLens = lens({
+  pair(x: uint256): [uint256, uint256] {
     // Each value has the type the signature declares for it.
     const [low, high] = pair(x);
     const [half, rest] = Pairs.split(low);
@@ -56,5 +43,9 @@ export const PairLens = contract("PairLens", {
     const [, , third] = ordered(x, sum);
     return [sum, third ?? high];
   },
-  mixed: (x, account) => mixed(x, account),
+});
+export const MixedLens = lens({
+  mixed(x: uint256, account: address): [uint128, bool, address] {
+    return mixed(x, account);
+  },
 });

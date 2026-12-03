@@ -34,7 +34,7 @@ describe("adapters outside a bundler", () => {
   it("without the hook, the lens throws on first use and names the integrations", () => {
     const result = run([fixture("script.ts")]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toMatch(/the lens ScaleLens was not compiled/);
+    expect(result.stderr).toMatch(/the lens written as lens\(\{ scale\(…\) \{ … \} \}\) was not compiled/);
     expect(result.stderr).toMatch(/solidity\/register/);
     expect(result.stderr).toMatch(/installed package, that package has to ship it compiled/);
   });
@@ -44,7 +44,7 @@ describe("adapters outside a bundler", () => {
     expect(result.stdout).toMatch(/^ok {2}ScaleLens {2}test\/solidity\/adapters\/script\.ts {2}\d+ bytes$/m);
     expect(result.stdout).toContain("return x * (10 ** 6);");
     expect(result.stderr).toContain(
-      "test/solidity/adapters/broken.ts:8:18 - error: Return argument type uint256 is not implicitly convertible to expected type (type of first return variable) uint128.",
+      "test/solidity/adapters/broken.ts:7:12 - error: Return argument type uint256 is not implicitly convertible to expected type (type of first return variable) uint128.",
     );
     expect(result.stdout).toMatch(/3 files scanned, 1 lenses compiled, 1 files failed/);
     expect(result.status).toBe(1);

@@ -11,12 +11,12 @@ import {
   bytes,
   bytes32,
   codeSize,
-  contract,
   gasleft,
   iface,
   immutable,
   internal,
   keccak256,
+  lens,
   library,
   pure,
   require,
@@ -126,86 +126,95 @@ const pairId = internal(pure(address, uint256).returns(bytes32), (token, index) 
   return id;
 });
 
-// ---- the lens ---------------------------------------------------------------------------------------------------
-export const PriceBoard = contract(
-  "PriceBoard",
+// ---- the lenses ---------------------------------------------------------------------------------------------------
+// A lens another lens calls outside a try: an internal function of the caller. It gives several values.
+export const priceOf = lens(
+  { FEED },
   {
-    board: view(Query).returns(Board),
-    holdingOf: view(address, address, uint256).returns(Holding),
-    priceOf: view(address).returns(uint256, uint64),
+    priceOf(token: address): [uint256, uint64] {
+      const [price, updatedAt] = FEED.latest(token);
+      return [price, updatedAt];
+    },
   },
-  { immutables: { FEED, QUOTE_DECIMALS } },
-).implementation({
-  board(q) {
-    require(q.holders.length <= MAX_HOLDERS, "too many holders");
-    const o = new Board();
-    o.id = keccak256(abi.encode(q.token, q.minBalance, block.number));
+);
 
-    // A call that may revert, and the value used when it does.
-    let paused = false;
-    try {
-      paused = FEED.paused();
-    } catch {
-      paused = true;
-    }
-    if (paused) revert("the feed is paused");
+// A lens another lens calls in a try: a public function of the caller, which calls itself.
+export const holdingOf = lens(
+  { QUOTE_DECIMALS },
+  {
+    holdingOf(token: address, holder: address, price: uint256): Holding {
+      const erc20 = IERC20(token);
+      const balance = erc20.balanceOf(holder);
+      // Gas is capped where the handle is made.
+      const supply = IERC20(token, { gas: gasleft() / 2n }).totalSupply();
+      // A low-level read: the success flag and the returned bytes.
+      const [ok, data] = staticcall(token, abi.encode(holder), { gas: 30000n });
+      if (!ok || keccak256(data) === pairId(token, 0n) || toAccount(toWord(holder)) !== holder) revert();
+      // A struct is built from all its fields, or as its zero value and then assigned.
+      return new Holding({
+        holder,
+        balance,
+        value: mulDiv(balance, price, 10n ** uint256(QUOTE_DECIMALS)),
+        share: supply === 0n ? 0n : uint128(mulDiv(balance, WAD, supply)),
+      });
+    },
+  },
+);
 
-    // Several return values are destructured.
-    const [price, updatedAt] = this.priceOf(q.token);
-    o.price = price;
-    o.updatedAt = updatedAt;
-    o.stale = block.timestamp - updatedAt > STALE_AFTER;
+// The lens that calls both. It captures every immutable they use, since they run inside it.
+export const PriceBoard = lens(
+  { FEED, QUOTE_DECIMALS },
+  {
+    board(q: Query): Board {
+      require(q.holders.length <= MAX_HOLDERS, "too many holders");
+      const o = new Board();
+      o.id = keccak256(abi.encode(q.token, q.minBalance, block.number));
 
-    // A block that returns nothing assigns the locals declared around it. It reads a local, not a field.
-    const token = q.token;
-    let decimals = 0n;
-    let size = 0n;
-    assembly("memory-safe", () => {
-      size = yul.extcodesize(token);
-      decimals = yul.mload(0x40);
-    });
-    decimals = size === 0n || codeSize(q.token) === 0n ? 0n : decimalsOrZero(q.token);
-    o.decimals = decimals <= 0xffn ? uint8(decimals) : 0n;
-
-    o.holdings = array(Holding, q.holders.length);
-    for (let i = 0; i < q.holders.length; i++) {
-      // A read needs `!` under noUncheckedIndexedAccess: tsc cannot know a Solidity read reverts out of range.
-      const holder = q.holders[i]!;
+      // A call that may revert, and the value used when it does.
+      let paused = false;
       try {
-        o.holdings[i] = this.holdingOf(q.token, holder, price);
+        paused = FEED.paused();
       } catch {
-        continue;
+        paused = true;
       }
-      if (o.holdings[i]!.balance < q.minBalance) continue;
-      o.counted++;
-      o.total += o.holdings[i]!.value;
-    }
-    o.total = min(o.total, FixedPoint.mulWad(o.total, FixedPoint.powWad(WAD, log2(sumOfSquares(3n)))));
-    return o;
-  },
+      if (paused) revert("the feed is paused");
 
-  holdingOf(token, holder, price) {
-    const erc20 = IERC20(token);
-    const balance = erc20.balanceOf(holder);
-    // Gas is capped where the handle is made.
-    const supply = IERC20(token, { gas: gasleft() / 2n }).totalSupply();
-    // A low-level read: the success flag and the returned bytes.
-    const [ok, data] = staticcall(token, abi.encode(holder), { gas: 30000n });
-    if (!ok || keccak256(data) === pairId(token, 0n) || toAccount(toWord(holder)) !== holder) revert();
-    // A struct is built from all its fields, or as its zero value and then assigned.
-    return new Holding({
-      holder,
-      balance,
-      value: mulDiv(balance, price, 10n ** uint256(QUOTE_DECIMALS)),
-      share: supply === 0n ? 0n : uint128(mulDiv(balance, WAD, supply)),
-    });
-  },
+      // Several return values of another lens are destructured.
+      const [price, updatedAt] = priceOf(q.token);
+      o.price = price;
+      o.updatedAt = updatedAt;
+      o.stale = block.timestamp - updatedAt > STALE_AFTER;
 
-  priceOf(token) {
-    const [price, updatedAt] = FEED.latest(token);
-    return [price, updatedAt];
+      // A block that returns nothing assigns the locals declared around it. It reads a local, not a field.
+      const token = q.token;
+      let decimals = 0n;
+      let size = 0n;
+      assembly("memory-safe", () => {
+        size = yul.extcodesize(token);
+        decimals = yul.mload(0x40);
+      });
+      decimals = size === 0n || codeSize(q.token) === 0n ? 0n : decimalsOrZero(q.token);
+      o.decimals = decimals <= 0xffn ? uint8(decimals) : 0n;
+
+      o.holdings = array(Holding, q.holders.length);
+      for (let i = 0; i < q.holders.length; i++) {
+        // A read needs `!` under noUncheckedIndexedAccess: tsc cannot know a Solidity read reverts out of range.
+        const holder = q.holders[i]!;
+        // Another lens called in a try may revert without reverting this one.
+        try {
+          o.holdings[i] = holdingOf(q.token, holder, price);
+        } catch {
+          continue;
+        }
+        if (o.holdings[i]!.balance < q.minBalance) continue;
+        o.counted++;
+        o.total += o.holdings[i]!.value;
+      }
+      o.total = min(o.total, FixedPoint.mulWad(o.total, FixedPoint.powWad(WAD, log2(sumOfSquares(3n)))));
+      return o;
+    },
   },
-});
+);
 
 // What the editor refuses in a body.
 class Point extends Struct({ x: uint256, y: uint256 }) {}

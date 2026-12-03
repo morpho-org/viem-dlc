@@ -1,15 +1,15 @@
 // A Node script with a lens written inline, run by ../adapters.test.ts through the Node hook and
 // scanned by the check command.
-import { contract, internal, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
+import { internal, lens, pure, uint256 } from "@morpho-org/viem-dlc/solidity";
 
 import { SCALE } from "./constants.ts";
 
 const scaled = internal(pure(uint256).returns(uint256), (x) => x * SCALE);
 
-export const ScaleLens = contract("ScaleLens", {
-  scale: pure(uint256).returns(uint256),
-}).implementation({
-  scale: (x) => scaled(x),
+export const ScaleLens = lens({
+  scale(x: uint256): uint256 {
+    return scaled(x);
+  },
 });
 
 console.log(
