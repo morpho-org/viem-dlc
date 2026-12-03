@@ -81,6 +81,47 @@ const specifierNode = (module: SourceModule, specifier: string): Span => {
   return module.program;
 };
 
+/**
+ * How the stages reach other files: the host's resolver, with every answer checked before a module is
+ * read through it, and one parse of each file. The build and the lint rule read modules through the same one.
+ */
+export const moduleLoader = (options: {
+  resolveImport: Resolver;
+  readFile(file: string): string;
+  /** Every module parsed so far, by file. A stage asks about the imports of a module it has loaded. */
+  parsed: Map<string, SourceModule>;
+  /** Called with a file the moment it is read. */
+  onLoad(file: string): void;
+  /** Called with each manifest an import was decided by. */
+  onManifest(file: string): void;
+  /** The lens being built, for an error at an import. */
+  lens(): string | undefined;
+}): ModuleLoader => {
+  const { resolveImport, readFile, parsed, onLoad, onManifest, lens } = options;
+  return {
+    resolve(specifier, importer) {
+      try {
+        const file = resolveImport(specifier, importer);
+        if (file !== undefined) checkImport(specifier, importer, file, onManifest);
+        return file;
+      } catch (cause) {
+        if (!(cause instanceof ImportRefused)) throw cause;
+        const importing = parsed.get(importer) as SourceModule;
+        throw new LensError([diagnosticAt(importing, specifierNode(importing, specifier), cause.message, lens())]);
+      }
+    },
+    load(file) {
+      let module = parsed.get(file);
+      if (!module) {
+        onLoad(file);
+        module = parseModule(file, readFile(file));
+        parsed.set(file, module);
+      }
+      return module;
+    },
+  };
+};
+
 const buildOnce = (
   code: string,
   id: string,
@@ -95,33 +136,17 @@ const buildOnce = (
   const dependencies = new Set<string>();
   /** The lens being built, for an error at an import. */
   let lens: string | undefined;
-  const loader: ModuleLoader = {
-    resolve(specifier, importer) {
-      try {
-        const file = resolveImport(specifier, importer);
-        if (file !== undefined)
-          checkImport(specifier, importer, file, (manifest) => {
-            report(manifest);
-            dependencies.add(manifest);
-          });
-        return file;
-      } catch (cause) {
-        if (!(cause instanceof ImportRefused)) throw cause;
-        // A stage asks about the imports of a module it has loaded.
-        const importing = parsed.get(importer) as SourceModule;
-        throw new LensError([diagnosticAt(importing, specifierNode(importing, specifier), cause.message, lens)]);
-      }
+  const loader = moduleLoader({
+    resolveImport,
+    readFile,
+    parsed,
+    onLoad: report,
+    onManifest(manifest) {
+      report(manifest);
+      dependencies.add(manifest);
     },
-    load(file) {
-      let module = parsed.get(file);
-      if (!module) {
-        report(file);
-        module = parseModule(file, readFile(file));
-        parsed.set(file, module);
-      }
-      return module;
-    },
-  };
+    lens: () => lens,
+  });
   let module = parsed.get(id);
   if (!module || module.code !== code) {
     module = parseModule(id, code);

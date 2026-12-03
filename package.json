@@ -68,6 +68,11 @@
       "require": "./dist/solidity/build/adapters/next-loader.cjs",
       "default": "./dist/solidity/build/adapters/next-loader.cjs"
     },
+    "./solidity/oxlint": {
+      "types": "./dist/solidity/build/adapters/oxlint.d.ts",
+      "import": "./dist/solidity/build/adapters/oxlint.js",
+      "default": "./dist/solidity/build/adapters/oxlint.js"
+    },
     "./solidity/register": {
       "types": "./dist/solidity/build/adapters/register.d.ts",
       "import": "./dist/solidity/build/adapters/register.js",
@@ -169,6 +174,7 @@
     "next": "16.4.6",
     "oxc-parser": "0.159.0",
     "oxc-resolver": "11.24.2",
+    "oxlint": "1.95.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "solc": "0.8.36",

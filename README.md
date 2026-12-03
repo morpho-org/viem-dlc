@@ -855,6 +855,7 @@ at the second. A constant is printed in place, so its name is free.
 | `@morpho-org/viem-dlc/solidity/next` | `withSolidity`, for Next with Turbopack | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
 | `@morpho-org/viem-dlc/solidity/register` | The `node --import` hook, for scripts | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
 | `viem-dlc-solidity` (command) | `check`, which compiles every lens under a directory | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
+| `@morpho-org/viem-dlc/solidity/oxlint` | An Oxlint plugin: one rule that reports a call to a plain function in a lens body | `oxc-parser`, `@typescript-eslint/scope-manager`, `oxc-resolver` |
 | `@morpho-org/viem-dlc/solidity/build` | The transform itself, for writing another integration | `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` |
 
 `solc`, `oxc-parser`, `@typescript-eslint/scope-manager` and `oxc-resolver` are optional peer
@@ -1044,6 +1045,52 @@ src/broken.ts:8:18 - error: Return argument type uint256 is not implicitly conve
 ```
 
 The command is optional: a build or a test run already compiles every lens it loads.
+
+### Lint
+
+A lens body calls `internal(…)` helpers, interface and library functions, and the package's
+built-ins. A call to a plain function stops the build, at the function's declaration. The Oxlint rule
+`viem-dlc/no-js-call-in-lens` reports the same call in the editor, on the line that makes it.
+
+Install Oxlint and the optional peers the rule reads modules with. The rule is written against the
+JS plugin API of Oxlint 1.95.0, which Oxlint still marks as alpha:
+
+```bash
+pnpm add -D oxlint oxc-parser @typescript-eslint/scope-manager oxc-resolver
+```
+
+```json
+// .oxlintrc.json
+{
+  "jsPlugins": ["@morpho-org/viem-dlc/solidity/oxlint"],
+  "rules": { "viem-dlc/no-js-call-in-lens": "error" }
+}
+```
+
+```
+  x viem-dlc(no-js-call-in-lens): "mulWad" is a plain JavaScript function, which a lens cannot call. Declare it with internal(…), or move its logic into the lens.
+    ,-[src/lens.ts:9:32]
+  8 | }).implementation({
+  9 |   toAssets: (shares, price) => mulWad(shares, price),
+    :                                ^^^^^^^^^^^^^^^^^^^^^
+ 10 | });
+    `----
+```
+
+What the rule checks:
+
+- Every call in the body of a lens, where the callee is a name or `namespace.name`. A lens is what
+  the build compiles; the bodies of `internal(…)` helpers and libraries are not read.
+- The callee is followed through imports, `export { … } from` and `export *`, across files, as the
+  build follows it. The files are read from disk and never run. Oxlint gives a JavaScript rule no
+  types, and the rule uses none.
+- A callee that leads to a function declaration, or to a variable holding a function written in
+  place, is reported. Declare it with `internal(…)`, or move its logic into the lens.
+- A callee the build cannot follow is reported too, with the build's reason: an import that names no
+  file, a name a module does not export, a global such as `Math.max`.
+
+The rule is optional. The build decides what a lens may call, with the same code, and refuses the
+call with the rule off.
 
 ## Utilities
 
