@@ -184,11 +184,9 @@ const buildOnce = (
       if (cause instanceof ConfigError) refuse(cause.message);
       throw cause;
     }
-    // The method of lens({ … }) is view, and has no way to say pure: solc's advice to restrict it to pure
-    // asks for what cannot be written there, so it is not passed on.
-    const warnings = site.method
-      ? result.warnings.filter((warning) => warning.errorCode !== RESTRICT_TO_PURE)
-      : result.warnings;
+    // The method of a lens is view, and has no way to say pure: solc's advice to restrict it to pure asks
+    // for what cannot be written there, so it is not passed on.
+    const warnings = result.warnings.filter((warning) => warning.errorCode !== RESTRICT_TO_PURE);
     for (const warning of mapSolcDiagnostics(warnings, printed, resolved)) host.warn?.(warning);
     if (!result.ok) throw new LensError(mapSolcDiagnostics(result.errors, printed, resolved));
     lenses.push({ resolved, printed, artifact: result.artifact });

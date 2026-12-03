@@ -326,6 +326,11 @@ export interface SolArray<B> {
   readonly length: number;
   readonly [ELEMENT]: B;
 }
+/**
+ * `array<uint256>`: an array of uint256 inside a body, the type `array(uint256, n)` makes. A lens method
+ * annotates an array parameter or return value with it, and viem reads it as `readonly bigint[]`.
+ */
+export type array<B> = SolArray<B>;
 export type StructBody<F> = { -readonly [K in keyof F]: Out<F[K]> };
 export type StructInput<F> = { readonly [K in keyof F]: In<F[K]> };
 
@@ -453,14 +458,14 @@ export type Impl<F extends Record<string, Sig>> = {
 /** What an immutable may hold: a value type. Solidity has no immutable `bytes` or `string`. */
 // biome-ignore lint/suspicious/noExplicitAny: an immutable may hold an interface of any function set
 export type ImmutableType = Token<Exclude<Elementary, "bytes" | "string">> | IfaceTag<any>;
-/** What `immutable(T)` returns: a value of T inside bodies, carrying its declaration for `contract`. */
+/** What `immutable(T)` returns: a value of T inside bodies, carrying its declaration for the captures of a lens. */
 export type Immutable<T extends ImmutableType> = Out<T> & { readonly [IMMUTABLE]: T };
 export type Immutables = Record<string, { readonly [IMMUTABLE]: ImmutableType }>;
 export type ImmutableTypes<Im extends Immutables> = { readonly [K in keyof Im]: Im[K][typeof IMMUTABLE] };
 export type Library<F extends Record<string, Sig>> = Handle<F> & { readonly kind: "library" };
 
 /**
- * What `Lens.with({ … })` takes for an immutable of type T. This one runs, so it is the value viem
+ * What `with({ … })` takes for an immutable of type T. This one runs, so it is the value viem
  * reads and encodes for the type: a number up to uint48 and int48, a bigint above. An interface is an address.
  */
 export type ImmutableValue<T> = AbiParameterToPrimitiveType<
@@ -475,18 +480,6 @@ export interface DeploylessCall<A> {
   factory: Address;
   factoryData: Hex;
 }
-/** A compiled lens. Without a build integration, every member but `name` throws and names the integrations. */
-export interface Lens<N extends string, F extends Record<string, Sig>, Im> {
-  readonly name: N;
-  readonly abi: AbiOf<F, Im>;
-  /** Creation bytecode, without constructor arguments. */
-  readonly bytecode: Hex;
-  /** Immutables by name; they become the constructor arguments in the order `contract` lists them. */
-  with(
-    ...args: Record<never, never> extends Im ? [] : [immutables: { readonly [K in keyof Im]: ImmutableValue<Im[K]> }]
-  ): DeploylessCall<AbiOf<F, Im>>;
-}
-
 // ---- a lens written as one method ----------------------------------------------------------------------
 /** The set of types that convert to the integer type K: its tag in the width lattice. */
 type WidthOf<K extends IntegerName> = NonNullable<IntegerBodies[K][typeof WIDTH]>;
@@ -514,21 +507,38 @@ export type Declared<B> = [B] extends [never]
           ? Token<S>
           : B extends { readonly [FIELDS]: infer F extends StructFields }
             ? StructClass<F>
-            : never;
+            : B extends { readonly [ELEMENT]: infer E }
+              ? [Declared<E>] extends [never]
+                ? never
+                : readonly [Declared<E>]
+              : never;
 type DeclaredArgs<A extends readonly unknown[]> = { readonly [I in keyof A]: Declared<A[I]> };
-/** The signature of a method as it is written: its parameters' types and its return type. It is `view`. */
+/** The return values a method declares: each of a tuple, or the one value. */
+type DeclaredReturn<R> = R extends readonly unknown[] ? DeclaredArgs<R> : [Declared<R>];
+/** The signature of a method as it is written: its parameters' types and its return types. It is `view`. */
 export type MethodSig<M> = M extends (...args: infer A) => infer R
   ? DeclaredArgs<A> extends infer I extends readonly SolType[]
-    ? Sig<I, [Declared<R>], "view">
+    ? DeclaredReturn<R> extends infer O extends readonly SolType[]
+      ? Sig<I, O, "view">
+      : never
     : never
   : never;
 export type MethodSigs<M> = { readonly [K in keyof M & string]: MethodSig<M[K]> };
-/** What `lens({ … })` takes: a method whose parameters and return value each name a Solidity type. */
+/**
+ * What `lens({ … })` takes: a method whose parameters and return value each name a Solidity type, and
+ * whose several return values, if it has them, are a tuple of such types.
+ */
 export type LensMethods<M> = {
   readonly [K in keyof M]: M[K] extends (...args: infer A) => infer R
     ? (
         ...args: { [I in keyof A]: [Declared<A[I]>] extends [never] ? "a parameter names a Solidity type" : A[I] }
-      ) => [Declared<R>] extends [never] ? "the return type names a Solidity type" : R
+      ) => R extends readonly unknown[]
+        ? R extends readonly [unknown, unknown, ...unknown[]]
+          ? { [I in keyof R]: [Declared<R[I]>] extends [never] ? "a return value names a Solidity type" : R[I] }
+          : "several return values are a tuple of two or more"
+        : [Declared<R>] extends [never]
+          ? "the return type names a Solidity type"
+          : R
     : never;
 };
 

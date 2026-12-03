@@ -22,7 +22,6 @@ import type {
   CallOptions,
   DeploylessCall,
   EachOptions,
-  Handle,
   Iface,
   Immutable,
   Immutables,
@@ -30,7 +29,6 @@ import type {
   ImmutableTypes,
   Impl,
   Internal,
-  Lens,
   LensMethods,
   Library,
   MethodLens,
@@ -208,6 +206,8 @@ export type bytes32 = Types.bytes32;
 export type bytes4 = Types.bytes4;
 export type bytes = Types.bytes;
 export type bool = Types.bool;
+/** An array inside a body, as `array(T, n)` makes one; a lens method annotates an array of T as `array<T>`. */
+export type array<B> = Types.array<B>;
 
 // ---- declarations ----------------------------------------------------------------------------------------
 /**
@@ -246,8 +246,8 @@ export const iface = <F extends Record<string, Sig>>(_functions: F): Iface<F> =>
 export const internal: Internal = () => bodyOnly<never>("an internal(…) helper");
 
 /**
- * `const FEED = immutable(IPriceFeed)`: a module-level name that helpers and entry points both use. It is
- * listed once on the contract, which fixes its constructor position and its name in `with({ … })`.
+ * `const FEED = immutable(IPriceFeed)`: a module-level name that helpers and lens methods both use. A lens
+ * that uses it lists it in its captures, which fix its constructor position and its name in `with({ … })`.
  */
 export const immutable = <T extends ImmutableType>(_type: T): Immutable<T> => Object.freeze({}) as Immutable<T>;
 
@@ -257,43 +257,6 @@ export const library = <const N extends string, F extends Record<string, Sig>>(
   _functions: F,
 ): { implementation(impl: Impl<F>): Library<F> } => ({
   implementation: () => Object.freeze({ kind: "library" }) as Library<F>,
-});
-
-/**
- * A lens: `contract('Name', { f: view(Query).returns(Position) }).implementation({ f(e) { … } })`.
- *
- * A build integration replaces the whole expression with the compiled lens. Reached at run time, it
- * means no integration ran, and the lens throws on first use.
- */
-export const contract = <
-  const N extends string,
-  F extends Record<string, Sig>,
-  Im extends Immutables = Record<never, never>,
->(
-  name: N,
-  _functions: F,
-  _options?: { immutables?: Im },
-): {
-  /** Entry points see the contract as `this`: `this.f(x)` is the external self-call Solidity spells the same way. */
-  implementation(impl: Impl<F> & ThisType<Handle<F>>): Lens<N, F, ImmutableTypes<Im>>;
-} => ({
-  implementation: () => {
-    const uncompiled = (): never => {
-      throw new Error(
-        `@morpho-org/viem-dlc/solidity: the lens ${name} was not compiled. contract(…).implementation(…) is replaced with bytecode at build time. ${REPAIR}`,
-      );
-    };
-    return {
-      name,
-      get abi() {
-        return uncompiled();
-      },
-      get bytecode() {
-        return uncompiled();
-      },
-      with: uncompiled,
-    };
-  },
 });
 
 /** The methods `lens` takes: one, whose name, parameters and return type are the entry point's. */
@@ -345,8 +308,8 @@ export interface CompiledLensArtifact {
   readonly bytecode: Hex;
   /** The names `with({ … })` takes, in constructor order. */
   readonly immutables: readonly string[];
-  /** The one method of a lens written `lens({ … })`, which `each` reads. Absent for `contract(…)`. */
-  readonly method?: string;
+  /** The lens's one method, which `each` reads. */
+  readonly method: string;
 }
 
 /**
@@ -354,7 +317,7 @@ export interface CompiledLensArtifact {
  *
  * @internal
  */
-export function compiledLens(artifact: CompiledLensArtifact): Lens<string, Record<string, Sig>, Record<string, never>> {
+export function compiledLens(artifact: CompiledLensArtifact): MethodLens<Methods, Record<never, never>> {
   const { name, abi, bytecode, immutables, method } = artifact;
   const constructorInputs = abi.find((item) => item.type === "constructor")?.inputs ?? [];
   const withImmutables = (values: Readonly<Record<string, unknown>> = {}): DeploylessCall<ViemAbi> => {
@@ -374,9 +337,6 @@ export function compiledLens(artifact: CompiledLensArtifact): Lens<string, Recor
       factoryData: `${CREATE2_SALT}${initcode.slice(2)}`,
     };
   };
-  type Compiled = Lens<string, Record<string, Sig>, Record<string, never>>;
-  if (method === undefined) return Object.freeze({ name, abi, bytecode, with: withImmutables }) as unknown as Compiled;
-
   const called = (): never => {
     throw new Error(
       `@morpho-org/viem-dlc/solidity: the lens ${name} is called as a function only inside the body of another lens, where the call is compiled. To read it, use ${name}.each(client, args), or pass ${name}.with(…) to viem.`,
@@ -395,7 +355,7 @@ export function compiledLens(artifact: CompiledLensArtifact): Lens<string, Recor
       with: { value: withImmutables, enumerable: true },
       each: { value: each, enumerable: true },
     }),
-  ) as unknown as Compiled;
+  ) as unknown as MethodLens<Methods, Record<never, never>>;
 }
 
 // ---- built-ins --------------------------------------------------------------------------------------------------

@@ -102,7 +102,7 @@ export type ModuleExport =
 /**
  * One parsed file. Produced by `module.ts`, which is the only module that calls the TypeScript parser.
  * Type annotations, generics and `as` are part of the tree and are skipped by every later stage, with
- * one exception: the method of a lens written `lens({ … })` declares its signature in its annotations,
+ * one exception: the method of a lens declares its signature in its annotations,
  * which `resolve` reads as names, never as TypeScript types. Everything else means the same read from
  * `.ts` source and from a package's built `.js`.
  */
@@ -153,44 +153,27 @@ export interface LensDiagnostic extends SourcePosition {
 // =====================================================================================================
 
 /**
- * One lens, in either of the two forms it is written in, where `lens` or `contract` is imported from
- * the package directly. Found at any nesting depth. `find` checks the shape (lens parts are literals
- * written in place) and nothing else.
- *
- * - `const name = lens({ method(x: uint256): uint256 { … } })`, or `lens({ vault }, { … })` with the
- *   immutables it captures first: `method` is set. The call is both `node` and `declaration`, and
- *   the object literal that holds the method is both `functions` and `implementation`.
- * - `contract(name, functions, options?).implementation({ … })`: `method` is absent.
- *
- * Both are front ends to one {@link ResolvedLens}: no printer reads which form was written. After
- * `resolve`, only two things do: the orchestrator's choice of which solc warnings to pass on, and the
- * rewrite, which tells the runtime the method's name so that the compiled lens can read it in batches.
+ * One lens, `const name = lens({ method(x: uint256): uint256 { … } })`, or `lens({ vault }, { … })` with
+ * the immutables it captures first, where `lens` is imported from the package directly. Found at any
+ * nesting depth. `find` checks the shape (the method and the captures are literals written in place)
+ * and nothing else.
  */
 export interface LensSite {
-  /** The whole expression, which `rewrite` replaces. */
+  /** The `lens(…)` call, which `rewrite` replaces. */
   readonly node: CallExpression;
-  /** The inner `contract(…)` call. */
-  readonly declaration: CallExpression;
-  /** The contract's name: the string literal given first to `contract`, or the const a `lens(…)` initializes. */
+  /** The contract's name: the const the call initializes, followed by `Lens` where the method has the const's name. */
   readonly name: string;
-  /** The entry-point signatures: the object literal given second. */
-  readonly functions: ObjectExpression;
-  /** The options object given third, if any. Its `immutables` lists the lens's immutables. */
-  readonly options: ObjectExpression | undefined;
-  /** The object literal given to `.implementation`. */
-  readonly implementation: ObjectExpression;
   /**
-   * The one method of a lens written `lens({ … })`: its name, the key that names it, and the function.
-   * Its signature is read from the annotations of `function`, which is why a module holding this form
-   * is read before a compiler erases them. `captures` is the object literal given before the method, if
-   * any: it lists the lens's immutables, as `immutables` of `options` does for the other form.
+   * The one method: its name, the key that names it, and the function. Its signature is read from the
+   * annotations of `function`, which is why a lens module is read before a compiler erases them.
    */
-  readonly method?: {
+  readonly method: {
     readonly name: string;
     readonly key: Span;
     readonly function: FunctionNode;
-    readonly captures: ObjectExpression | undefined;
   };
+  /** The object literal given before the method, if any: it lists the lens's immutables. */
+  readonly captures: ObjectExpression | undefined;
 }
 
 // =====================================================================================================
@@ -267,9 +250,17 @@ export interface InterfaceDeclaration extends DeclarationBase {
   readonly functions: readonly { readonly name: string; readonly signature: ResolvedSignature }[];
 }
 
-/** `const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => …)` */
+/**
+ * `const mulDivDown = internal(pure(uint256, uint256, uint256).returns(uint256), (x, y, d) => …)`, or the
+ * method of another lens, which this one calls.
+ */
 export interface HelperDeclaration extends DeclarationBase, ResolvedFunction {
   readonly kind: "helper";
+  /**
+   * True for the method of another lens. A `try` can call it, and the call is then external, as
+   * `this.f(…)`: the printer makes such a helper public.
+   */
+  readonly lens: boolean;
 }
 
 /** `const FEED = immutable(IPriceFeed)` */
@@ -333,8 +324,8 @@ export interface ResolvedLens {
   readonly module: SourceModule;
   /** The contract's name. */
   readonly name: string;
-  /** The entry points, in the order `contract` declares them. */
-  readonly entries: readonly ResolvedFunction[];
+  /** The entry point: the lens's method. */
+  readonly entry: ResolvedFunction;
   /** The lens's immutables in constructor order. `key` is the name `with({ … })` takes. */
   readonly immutables: readonly { readonly key: string; readonly declaration: ImmutableDeclaration }[];
   /**

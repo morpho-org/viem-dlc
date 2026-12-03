@@ -157,6 +157,8 @@ export function normalizeAst(node: unknown): unknown {
 export interface FixturePair {
   /** The TypeScript: one module, or several by file name with the lens's first. */
   ts: Snippet;
+  /** The contract compared, where the module holds several lenses. A module of one lens needs none. */
+  lens?: string;
   /** The Solidity a person wrote. The standard header is added when it has no pragma. */
   solidity: string;
 }
@@ -172,8 +174,18 @@ export interface CompiledPair {
 /** Prints the snippet's lens and compiles both sides of the pair the same way. */
 export async function compilePair(pair: FixturePair): Promise<CompiledPair> {
   const built = await buildSnippet(pair.ts);
-  const [lens] = built.lenses;
-  if (!lens || built.lenses.length !== 1) throw new Error("a fixture pair holds exactly one lens");
+  const lens =
+    pair.lens === undefined
+      ? built.lenses.length === 1
+        ? built.lenses[0]
+        : undefined
+      : built.lenses.find((candidate) => candidate.resolved.name === pair.lens);
+  if (!lens)
+    throw new Error(
+      pair.lens === undefined
+        ? "a fixture pair of several lenses names the one it compares"
+        : `the snippet has no lens ${pair.lens}`,
+    );
   const name = lens.resolved.name;
   const handwritten = /^\s*pragma solidity/m.test(pair.solidity)
     ? pair.solidity

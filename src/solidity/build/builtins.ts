@@ -40,7 +40,6 @@ export const DECLARATION_BUILTINS: ReadonlySet<string> = new Set([
   "internal",
   "immutable",
   "library",
-  "contract",
   "lens",
 ]);
 

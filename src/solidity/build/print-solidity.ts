@@ -26,8 +26,9 @@
  * each use, where solc treats it as the literal expression it is.
  *
  * The source unit is laid out as: the header, the structs, the interfaces, the libraries, then the
- * contract with its immutables, its entry points in declared order, and its helpers. Each kind is in the
- * order of {@link ResolvedLens.declarations}.
+ * contract with its immutables, its entry point, and its helpers. Each kind is in the order of
+ * {@link ResolvedLens.declarations}. A helper is internal, except the method of another lens that a `try`
+ * calls: that call is external, as `this.f(…)`, and the method is public.
  *
  * A construct no lens may contain stops the build through `fail`, at its TypeScript position. An assembly
  * block is handed to the Yul printer, which writes it into the same source unit.
@@ -54,6 +55,7 @@ import { printYul } from "./print-yul.js";
 import { usesModuleName } from "./scopes.js";
 import type {
   ConstantDeclaration,
+  HelperDeclaration,
   InterfaceDeclaration,
   LibraryDeclaration,
   PrintedLens,
@@ -121,13 +123,14 @@ const BUILTIN_OUTPUTS: ReadonlyMap<string, readonly TypeRef[]> = new Map([
   ["staticcall", [BOOL, BYTES]],
 ]);
 
-const THIS = "in a lens, this only calls an entry point: this.f(…)";
+const THIS =
+  "a lens has no this: it calls another lens by its name, and a try around that call makes it an external call";
 const INTERFACE_MEMBER =
   "an interface is used as I(address) for a handle, I.f.selector for a selector, or I.f.encode(…) for calldata";
 const HANDLE =
   "a handle is written I(address). The options of a call are written where the call is made: I(address, { gas: … }).f(…)";
 const TRY =
-  "the block of a try holds one external call, bare or assigned: try { x = feed.f(a) } catch { … }, with no finally";
+  "the block of a try holds one external call or one call of another lens, bare or assigned: try { x = feed.f(a) } catch { … }, with no finally";
 const ADDRESS: TypeRef = { kind: "elementary", name: "address" };
 
 /** `'0x…'` with 40 hexadecimal digits is an address literal, and with any other even number a hex literal. */
@@ -166,6 +169,8 @@ class Printer {
   #scopes: Map<string, TypeRef | undefined>[] = [];
   /** True while a library's functions are printed: they are outside the contract, and cannot reach into it. */
   #inLibrary = false;
+  /** The methods of other lenses that a `try` calls, which are public so that the call can be external. */
+  readonly #public = new Set<HelperDeclaration>();
 
   constructor(lens: ResolvedLens) {
     this.#lens = lens;
@@ -174,7 +179,14 @@ class Printer {
 
   print(): PrintedLens {
     const out = this.#out;
-    const { declarations } = this.#lens;
+    const { declarations, entry } = this.#lens;
+    const helpers = declarations.filter((declaration) => declaration.kind === "helper");
+    for (const fn of [entry, ...helpers])
+      walk(fn.body as unknown as AnyNode, (node) => {
+        const call = is(node, "TryStatement") ? this.#tried(node)?.call : undefined;
+        const called = call && this.#selfCall(call);
+        if (called) this.#public.add(called);
+      });
     out.write(SOLIDITY_HEADER);
     for (const declaration of declarations) if (declaration.kind === "struct") this.#struct(declaration);
     for (const declaration of declarations) if (declaration.kind === "interface") this.#interface(declaration);
@@ -193,14 +205,11 @@ class Printer {
           separate();
           this.#immutables();
         }
-        for (const entry of this.#lens.entries) {
+        separate();
+        this.#function(entry, "external");
+        for (const helper of helpers) {
           separate();
-          this.#function(entry, "external");
-        }
-        for (const declaration of declarations) {
-          if (declaration.kind !== "helper") continue;
-          separate();
-          this.#function(declaration, "internal");
+          this.#function(helper, this.#public.has(helper) ? "public" : "internal");
         }
       });
       out.line();
@@ -278,7 +287,7 @@ class Printer {
     const out = this.#out;
     const taken = new Set([
       this.#lens.name,
-      ...this.#lens.entries.map((entry) => entry.name),
+      this.#lens.entry.name,
       ...this.#lens.declarations.map((declaration) => declaration.name),
     ]);
     const immutables = this.#lens.immutables.map(({ declaration }) => {
@@ -309,7 +318,7 @@ class Printer {
     out.write("}");
   }
 
-  #function(fn: ResolvedFunction, visibility: "external" | "internal"): void {
+  #function(fn: ResolvedFunction, visibility: "external" | "public" | "internal"): void {
     const out = this.#out;
     const { signature, body } = fn;
     this.#module = fn.module;
@@ -539,25 +548,22 @@ class Printer {
    * `try { x = feed.f(a) } catch { … }` is `try feed.f(a) returns (T r) { x = r; } catch { … }`: Solidity's
    * try takes one external call, so the block holds exactly one, bare or assigned. T is the type the called
    * function declares. The returned value is named `r`, with `_` appended while the assigned target prints
-   * that name for something of its own.
+   * that name for something of its own. A call of another lens is the external self-call `this.f(…)`.
    */
   #try(node: AnyNode): void {
     const out = this.#out;
     const handler = node.handler as AnyNode | null;
     if (!handler || node.finalizer) this.#fail(node, TRY);
     if (handler.param) this.#fail(handler.param as Span, "catch binds nothing in a lens: write catch { … }");
-    const block = node.block as AnyNode;
-    const statements = (block.body as AnyNode[]).filter((statement) => !printsNothing(statement));
-    const [statement] = statements;
-    const expression =
-      statements.length === 1 && is(statement, "ExpressionStatement") ? this.#strip(statement.expression) : undefined;
-    const assignment = is(expression, "AssignmentExpression") ? expression : undefined;
-    const call = assignment ? this.#strip(assignment.right) : expression;
-    if (!call || !this.#isExternalCall(call) || (assignment && assignment.operator !== "=")) this.#fail(block, TRY);
+    const tried = this.#tried(node);
+    if (!tried || !this.#isExternalCall(tried.call) || (tried.assignment && tried.assignment.operator !== "="))
+      this.#fail(node.block as Span, TRY);
+    const { call, assignment } = tried;
     out.write("try ");
+    if (this.#selfCall(call)) out.write("this.");
     this.#expression(call);
     if (assignment) {
-      const target = unwrap(assignment.left);
+      const target = unwrap(assignment.left as Span);
       const [type, ...rest] = this.#outputs(call) ?? [];
       if (!type || rest.length)
         this.#fail(
@@ -590,13 +596,31 @@ class Printer {
     this.#block(handler.body as AnyNode);
   }
 
-  /** True for a call that leaves the contract: through a handle, or through `this`. */
+  /** The call a try's block holds, bare or assigned, and the assignment. Undefined where the block holds no one expression. */
+  #tried(node: AnyNode): { call: AnyNode; assignment: AnyNode | undefined } | undefined {
+    const statements = ((node.block as AnyNode).body as AnyNode[]).filter((statement) => !printsNothing(statement));
+    const [statement] = statements;
+    if (statements.length !== 1 || !is(statement, "ExpressionStatement")) return undefined;
+    const expression = this.#strip(statement.expression);
+    const assignment = is(expression, "AssignmentExpression") ? expression : undefined;
+    return { call: assignment ? this.#strip(assignment.right) : expression, assignment };
+  }
+
+  /** The method of another lens that `node` calls, when it is a call of one. */
+  #selfCall(node: AnyNode): HelperDeclaration | undefined {
+    const reference = is(node, "CallExpression") ? this.#lens.references.get(unwrap(node.callee)) : undefined;
+    return reference?.kind === "declaration" && reference.declaration.kind === "helper" && reference.declaration.lens
+      ? reference.declaration
+      : undefined;
+  }
+
+  /** True for a call that leaves the contract: through a handle, or of another lens. */
   #isExternalCall(node: AnyNode): boolean {
     if (!is(node, "CallExpression")) return false;
+    if (this.#selfCall(node)) return true;
     const callee = unwrap(node.callee);
     if (!is(callee, "MemberExpression") || callee.computed || this.#lens.references.has(callee)) return false;
     const object = this.#strip(callee.object);
-    if (is(object, "ThisExpression")) return true;
     if (this.#interfaceFunction(object)) return false;
     const named = this.#lens.references.get(object);
     return !(named?.kind === "builtin" || (named?.kind === "declaration" && named.declaration.kind === "library"));
@@ -810,7 +834,7 @@ class Printer {
 
   /**
    * The one answer to "what types does this call return", read from the declaration of what is called:
-   * a helper, a library function, an interface function, an entry point through `this`, or a built-in.
+   * a helper, a library function, an interface function, or a built-in.
    * A conversion returns the type it names, `array(T, n)` an array of `T`, and `abi.decode` the types it
    * lists. Undefined where the source declares none.
    */
@@ -834,7 +858,6 @@ class Printer {
     const declared = (functions: readonly { name: string; signature: ResolvedSignature }[], owner: string) =>
       functions.find((fn) => fn.name === name)?.signature.outputs ??
       this.#fail(callee, `${owner} declares no function "${name}"`);
-    if (is(object, "ThisExpression")) return declared(this.#lens.entries, `contract ${this.#lens.name}`);
     const named = this.#lens.references.get(object);
     if (named?.kind === "declaration" && named.declaration.kind === "library")
       return declared(named.declaration.functions, `library ${named.declaration.name}`);
@@ -965,7 +988,6 @@ class Printer {
           return;
         }
         const object = this.#strip(node.object as Span);
-        if (is(object, "ThisExpression")) this.#fail(node, THIS);
         const property = (node.property as { name: string }).name;
         const named = this.#lens.references.get(object);
         if (named?.kind === "builtin") {
@@ -1101,11 +1123,6 @@ class Printer {
     if (declaration.kind === "constant") this.#constant(declaration);
     else if (declaration.kind === "immutable") {
       if (this.#inLibrary) this.#outsideLibrary(node, declaration.name);
-      if (!this.#lens.immutables.some((listed) => listed.declaration === declaration))
-        this.#fail(
-          node,
-          `"${declaration.name}" is not listed in the immutables of ${this.#lens.name}: contract(name, functions, { immutables: { ${declaration.name} } })`,
-        );
       this.#out.write(this.#reach(node, declaration.name));
     } else if (declaration.kind === "interface") this.#fail(node, INTERFACE_MEMBER);
     else this.#fail(node, `"${declaration.name}" is a ${declaration.kind} and cannot be used as a value here`);
@@ -1206,11 +1223,6 @@ class Printer {
       );
     const object = this.#strip(callee.object);
     const { name } = callee.property;
-    if (is(object, "ThisExpression")) {
-      out.write(`this.${name}`);
-      this.#arguments(args);
-      return;
-    }
     const named = this.#lens.references.get(object);
     if (named?.kind === "declaration" && named.declaration.kind === "library") {
       out.write(`${this.#reach(object, named.declaration.name)}.${name}`);
@@ -1271,7 +1283,7 @@ class Printer {
       if (receiver.kind !== "interface")
         this.#fail(
           node,
-          `.${name}(…) is not a call a lens can make here. A member is called on a handle of a declared interface, on a library, on this, or as abi.encode, abi.decode and I.f.encode`,
+          `.${name}(…) is not a call a lens can make here. A member is called on a handle of a declared interface, on a library, or as abi.encode, abi.decode and I.f.encode`,
         );
       out.write(`.${name}`);
     }

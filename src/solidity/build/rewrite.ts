@@ -47,12 +47,12 @@ export function rewrite(module: SourceModule, lenses: readonly BuiltLens[]): str
   let wrapper = "__viemDlcCompiledLens";
   while (module.bindings.has(wrapper) || code.includes(wrapper)) wrapper += "_";
   const first = lenses[0] as BuiltLens;
-  const callee = unwrap(first.resolved.site.declaration.callee);
+  const callee = unwrap(first.resolved.site.node.callee);
   const root = is(callee, "MemberExpression") ? unwrap(callee.object) : callee;
   const packageImport = module.bindings.get((root as AnyNode).name as string);
   /* v8 ignore next -- @preserve: a lens is only found through the name an import of the package gives, so this guards a broken caller */
-  if (packageImport?.kind !== "import") throw new Error("rewrite: the lens's contract is not an import");
-  // On the line of the import that brought `contract`, so no line moves. The leading `;` ends that import
+  if (packageImport?.kind !== "import") throw new Error("rewrite: the lens's lens is not an import");
+  // On the line of the import that brought `lens`, so no line moves. The leading `;` ends that import
   // when it is written without one.
   edits.push([
     packageImport.statement.end,
@@ -66,7 +66,7 @@ export function rewrite(module: SourceModule, lenses: readonly BuiltLens[]): str
       abi: artifact.abi,
       bytecode: artifact.bytecode,
       immutables: resolved.immutables.map((immutable) => immutable.key),
-      method: resolved.site.method?.name,
+      method: resolved.site.method.name,
     };
     edits.push([node.start, node.end, `/*#__PURE__*/ ${wrapper}(${JSON.stringify(compiled)})`]);
     removed.push([node.start, node.end]);

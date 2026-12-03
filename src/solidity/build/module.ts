@@ -9,7 +9,7 @@
  * module exports decides what an `export *` of it passes on.
  *
  * An `export *` of the package is refused here, in every module the transform reads: it would pass
- * `contract` on, and a lens is found by the direct import of `contract` alone.
+ * `lens` on, and a lens is found by the direct import of `lens` alone.
  */
 import { parseSync, type Span, type Statement } from "oxc-parser";
 
@@ -133,12 +133,12 @@ export function parseModule(file: string, code: string): SourceModule {
       }
     } else if (is(statement, "ExportAllDeclaration")) {
       if (statement.exportKind === "type") continue;
-      // contract is only ever imported from the package itself, so a lens is found without following an import.
+      // lens is only ever imported from the package itself, so a lens is found without following an import.
       if (statement.source.value === SOLIDITY_SPECIFIER)
         fail(
           module,
           statement,
-          `export * from "${SOLIDITY_SPECIFIER}" passes contract on to every module that imports from this one, where a lens written with it is not found, and not compiled. Export the package's names by name, as export { pure, uint256 } from "…", and import contract from the package itself`,
+          `export * from "${SOLIDITY_SPECIFIER}" passes lens on to every module that imports from this one, where a lens written with it is not found, and not compiled. Export the package's names by name, as export { pure, uint256 } from "…", and import lens from the package itself`,
         );
       const exported = keyName(statement.exported);
       if (exported === undefined) starExports.push(statement.source.value);

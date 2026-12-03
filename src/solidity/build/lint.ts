@@ -48,7 +48,7 @@ export function refusedCalls(module: SourceModule, loader: ModuleLoader): Refuse
       files: new Set(),
       declarationOf: (_, binding) => binding,
     });
-    walk(site.implementation as unknown as AnyNode, (node) => {
+    walk(site.method.function as unknown as AnyNode, (node) => {
       if (!is(node, "CallExpression")) return;
       const written = unwrap(node.callee);
       const callee = module.code.slice(written.start, written.end);
@@ -57,7 +57,7 @@ export function refusedCalls(module: SourceModule, loader: ModuleLoader): Refuse
       let named: ReturnType<typeof nameOf>;
       try {
         // A parameter or a local of the lens is not a name the linker follows, and is none of this rule's.
-        named = nameOf(module, written, site.implementation);
+        named = nameOf(module, written, site.method.function);
       } catch (cause) {
         if (!(cause instanceof LensError)) throw cause;
         const [diagnostic] = cause.diagnostics;
