@@ -736,6 +736,112 @@ const block = await getDeploymentBlockNumber(client, {
 })
 ```
 
+## Solidity lenses
+
+`@morpho-org/viem-dlc/solidity` writes a lens as a TypeScript factory whose body is raw Solidity.
+A build step compiles each exported factory once; at runtime, binding it to contracts appends their
+addresses to the shared bytecode, and reads go through `readContract` or [`readLens`](#readlens).
+
+### Authoring
+
+```ts
+// src/lenses.ts
+import { struct, uint256, view, type Contract } from '@morpho-org/viem-dlc/solidity'
+import type { vaultAbi } from './abis'
+
+type Vault = Contract<typeof vaultAbi> // what viem's getContract returns, or any { address, abi }
+
+const Position = struct('Position', { shares: uint256, assets: uint256 })
+
+export const sharesFor = (vault: Vault) =>
+  view('sharesOf(address owner)', uint256).using({ vault })`
+    return vault.balanceOf(owner);
+  `
+
+export const positionFor = (vault: Vault) =>
+  view('positionOf(address owner)', Position).using({ vault, sharesOf: sharesFor(vault) })`
+    uint256 shares = sharesOf(owner);
+    return Position({ shares: shares, assets: vault.convertToAssets(shares) });
+  `
+```
+
+- `view(signature, output)` declares the lens's one public function. The signature has exactly one
+  named input, parsed by viem's `ParseAbiItem`. `output` is a scalar (`uint256`, `address`,
+  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars.
+- `.using({ ... })` names what the body reads: a factory argument becomes an interface-typed local,
+  and a child lens a typed internal function. Each body declares its own names, so a parent and a
+  child can both say `vault` and mean different contracts.
+- The template is copied verbatim into the contract. `${}` substitutions are refused by the types
+  and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
+
+### Building
+
+```ts
+// scripts/lenses.ts, run with `node scripts/lenses.ts` before your build and when lenses change
+import { buildLenses } from '@morpho-org/viem-dlc/solidity/build'
+import { positionFor, sharesFor } from '../src/lenses.ts'
+import { vaultAbi } from '../src/abis.ts'
+
+buildLenses({
+  sharesFor: { define: sharesFor, abis: [vaultAbi] },
+  positionFor: { define: positionFor, abis: [vaultAbi] },
+}, 'generated')
+```
+
+`abis` gives one ABI per factory argument, and is type-checked against the factory's parameters.
+The build calls each factory once with symbolic contracts, whose `address` throws if read: put
+anything that depends on the chain in Solidity. It needs `solc@0.8.36`, an optional peer
+dependency, and caches compiles by content in `node_modules/.cache/viem-dlc-solidity`.
+
+Per export, `generated/` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all
+of them an `index.js` and `index.d.ts`. A solc error inside a body points at the author file and
+line; one elsewhere points at the `.sol`. Every error starts with the export's name.
+
+### `#lenses`
+
+Compose by importing the source factories; read by importing the built ones. A package `imports`
+map does both under one name:
+
+```json
+"imports": {
+  "#lenses": {
+    "lens-source": "./src/lenses.ts",
+    "types": "./generated/index.d.ts",
+    "default": "./generated/index.js"
+  }
+}
+```
+
+Add `"customConditions": ["lens-source"]` to your `tsconfig.json`, so your own code type-checks
+against the sources before anything is built. Node runs the built JavaScript. Packages that depend
+on yours get the generated declarations and need neither your sources nor solc. Calling `.connect`
+on a lens imported straight from its source module throws.
+
+### Reading
+
+```ts
+import { positionFor } from '#lenses'
+
+const readPosition = positionFor(vault).connect(client)
+const { shares, assets } = await readPosition(owner)                        // bigint, bigint
+const { results, skipped } = await readPosition.each(owners, { blockNumber })
+```
+
+A direct read is viem's `readContract` against the lens's counterfactual address, created through
+the deterministic deployment proxy (`0x4e59…956c`) within the call. Its options are `blockNumber`,
+`blockTag` and `stateOverride`. `.each` calls [`readLens`](#readlens), so it needs the
+`deployless` or `cache` transport and also takes `batch` and `cache`; `results` is dense and
+ordered, and `skipped` holds indices into `inputs`.
+
+### Limits
+
+- One public input and one output per lens. Inputs are elementary types or arrays of them; outputs
+  are scalars or flat structs. Within one export, one struct name has one layout.
+- Each captured contract gets an interface declaring every `view` and `pure` function of its ABI,
+  overloads and tuple results included.
+- No `.sol` imports, and no composing lenses another package has already built.
+- Lenses compile for Cancun, and the chain needs the deterministic deployment proxy.
+
 ## Utilities
 
 Exported from `@morpho-org/viem-dlc/utils`:
@@ -752,15 +858,3 @@ Exported from `@morpho-org/viem-dlc/utils`:
 
 The envelope's codecs are exported separately, from `@morpho-org/viem-dlc/utils/deployless`, for
 building fixtures and mocks: everything needed to read a chunk off a request the transports sent and
-to answer it the way a node running the envelope would.
-
-- `unwrapDeploylessFactoryCall` / `encodeEnvelopeArgs` / `envelopeConfig` / `deliveryParams` — the
-  outbound request, both deliveries
-- `decodeEnvelopeRevert`, `FACTORY_BYTECODE_REVERT`, `ENVELOPE_ADDRESS`, `OK_SENTINEL` and the other
-  sentinels — what the envelope reverts with, and what identifies it
-- `arrayifiedAbi` / `resolveArrayFunction` / `abiToArray` / `arrayToAbi` — the caller's array
-- `arrayToWire` / `wireToArray` / `streamToPage` / `pageToStream` / `pageToAbi` — the envelope's wire
-  and the page it reverts
-
-The packer, the cost model and the FastLZ codec stay internal: their shapes follow the
-implementation rather than the wire.

@@ -1,0 +1,108 @@
+/**
+ * Distribution: a clean copy of the author package builds its lenses and an npm tarball, and an
+ * isolated consumer without solc type-checks and runs the packaged readers.
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { pad, toHex } from "viem";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { requireAnvil, startAnvil } from "./helpers/anvil.js";
+import { cleanCopy, REPOSITORY, TSC } from "./helpers/author.js";
+
+const run = (command: string, args: readonly string[], cwd: string) =>
+  execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, NODE_OPTIONS: "" } });
+
+/** Packs `directory` and returns the tarball's path. */
+const pack = (directory: string, into: string) =>
+  path.join(
+    into,
+    JSON.parse(run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", into], directory))[0].filename,
+  );
+
+const install = (project: string, name: string, tarball: string) => {
+  const target = path.join(project, "node_modules", name);
+  fs.mkdirSync(target, { recursive: true });
+  run("tar", ["-xzf", tarball, "--strip-components=1", "-C", target], project);
+};
+
+const link = (project: string, ...names: string[]) => {
+  for (const name of names) {
+    const target = path.join(project, "node_modules", name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(fs.realpathSync(path.join(REPOSITORY, "node_modules", name)), target);
+  }
+};
+
+const CONSUMER = `import { createPublicClient, defineChain, http, type Address } from "viem";
+import { foundry } from "viem/chains";
+import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
+import { deployless } from "@morpho-org/viem-dlc/transports";
+import { positionFor, vaultAbi } from "lens-author";
+
+const [url, vault, owner] = process.argv.slice(2) as [string, Address, Address];
+const chain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
+const client = createPublicClient({ chain, transport: deployless(http(url)) });
+const read = positionFor({ address: vault, abi: vaultAbi }).connect(client);
+
+const position = await read(owner);
+const { results, skipped } = await read.each([owner, owner]);
+const shares: bigint = position.shares;
+// @ts-expect-error the packaged reader is typed: Position has no such field
+position.balance;
+console.log(JSON.stringify({ shares: String(shares), assets: String(position.assets), batch: results.length, skipped }));
+`;
+
+describe.skipIf(!requireAnvil())("distribution", () => {
+  let anvil: Awaited<ReturnType<typeof startAnvil>>;
+  beforeAll(async () => {
+    anvil = await startAnvil();
+  }, 60_000);
+  afterAll(() => anvil?.stop());
+
+  it("packs built readers that run in a project with neither the author sources nor solc", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "lens-distribution-"));
+    const library = pack(REPOSITORY, root);
+
+    const author = cleanCopy(path.join(root, "author"));
+    install(author, "@morpho-org/viem-dlc", library);
+    link(author, "viem", "valibot", "solc");
+    run(process.execPath, ["build.ts"], author);
+    run(TSC, ["--project", author], author);
+    expect(fs.readFileSync(path.join(author, "generated/positionFor.sol"), "utf8")).toMatch(
+      /\/\/ positionOf\(address owner\) at src\/lenses\.ts:13:\d+\n/,
+    );
+    const authored = pack(author, root);
+
+    const consumer = path.join(root, "consumer");
+    fs.mkdirSync(consumer);
+    fs.writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ type: "module" }));
+    fs.writeFileSync(
+      path.join(consumer, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { module: "NodeNext", target: "ES2022", strict: true, noEmit: true, types: ["node"] },
+      }),
+    );
+    fs.writeFileSync(path.join(consumer, "index.ts"), CONSUMER);
+    install(consumer, "lens-author", authored);
+    install(consumer, "@morpho-org/viem-dlc", library);
+    link(consumer, "viem", "valibot", "@types/node");
+    expect(fs.readdirSync(path.join(consumer, "node_modules/lens-author")).sort()).toEqual([
+      "dist",
+      "generated",
+      "package.json",
+    ]);
+    expect(() => run(process.execPath, ["--input-type=module", "-e", "await import('solc')"], consumer)).toThrow();
+
+    run(TSC, ["--project", consumer], consumer);
+
+    const vault = await anvil.deployVault(4n);
+    const owner = pad(toHex(7), { size: 20 });
+    await anvil.write(vault, "setBalances", [[owner], [3n]]);
+    const output = run(process.execPath, ["index.ts", anvil.url, vault, owner], consumer);
+    expect(JSON.parse(output)).toEqual({ shares: "3", assets: "12", batch: 2, skipped: [] });
+  }, 120_000);
+});

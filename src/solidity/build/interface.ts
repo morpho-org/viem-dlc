@@ -1,0 +1,44 @@
+import type { Abi, AbiParameter } from "viem";
+
+const dynamic = (type: string) =>
+  type === "bytes" || type === "string" || type.endsWith("]") || type.startsWith("tuple");
+
+/** A Solidity parameter type, with `location` when the type needs one. */
+export const located = (type: string, location: "memory" | "calldata") =>
+  dynamic(type) ? `${type} ${location}` : type;
+
+/**
+ * An interface declaring every `view` and `pure` function of `abi`, overloads included. Tuples
+ * become structs inside the interface, named after their `internalType` where the ABI gives one.
+ */
+export function interfaceOf(id: string, abi: Abi): string {
+  const structs = new Map<string, string>();
+  const typeOf = (parameter: AbiParameter): string => {
+    const tuple = /^tuple((?:\[\d*\])*)$/.exec(parameter.type);
+    if (!tuple) return parameter.type;
+    const components = (parameter as { components: readonly AbiParameter[] }).components;
+    const fields = components.map((component, i) => `${typeOf(component)} ${component.name || `_${i}`};`).join(" ");
+    const base = /struct (?:[\w$]+\.)*([\w$]+)/.exec(parameter.internalType ?? "")?.[1] ?? "Tuple";
+    let name = base;
+    for (let n = 1; structs.has(name) && structs.get(name) !== fields; n++) name = `${base}_${n}`;
+    structs.set(name, fields);
+    return name + tuple[1];
+  };
+  const parameter = (location: "memory" | "calldata") => (p: AbiParameter) =>
+    dynamic(p.type) ? `${typeOf(p)} ${location}` : typeOf(p);
+
+  const functions = new Set<string>();
+  for (const item of abi) {
+    if (item.type !== "function" || (item.stateMutability !== "view" && item.stateMutability !== "pure")) continue;
+    const outputs = item.outputs.map(parameter("memory")).join(", ");
+    functions.add(
+      `  function ${item.name}(${item.inputs.map(parameter("calldata")).join(", ")}) external ${item.stateMutability}${outputs && ` returns (${outputs})`};`,
+    );
+  }
+  return [
+    `interface ${id} {`,
+    ...[...structs].map(([name, fields]) => `  struct ${name} { ${fields} }`),
+    ...functions,
+    "}",
+  ].join("\n");
+}

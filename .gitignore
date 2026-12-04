@@ -45,6 +45,9 @@ out/
 .env.*
 !.env.example
 
+# Lenses the solidity tests build
+test/solidity/.generated/
+
 # Foundry envelope tests
 test/forge/out/
 test/forge/cache/
