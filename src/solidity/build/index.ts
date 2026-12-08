@@ -15,6 +15,8 @@ export type BuildOptions = {
   cacheDir?: string;
   /** Compare with `outDir` instead of writing to it, and throw if anything there is stale or missing. */
   check?: boolean;
+  /** The EVM version solc targets. Defaults to "cancun", which most chains run. */
+  evmVersion?: string;
 };
 
 /** Every generated name contains `$`, which author names cannot. */
@@ -152,7 +154,11 @@ function emit(name: string, lens: unknown, abis: readonly Abi[], outDir: string)
 export function buildLenses(
   lenses: Readonly<Record<string, unknown>>,
   outDir: string,
-  { cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"), check = false }: BuildOptions = {},
+  {
+    cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
+    check = false,
+    evmVersion,
+  }: BuildOptions = {},
 ): Record<string, Artifact> {
   if (!check) fs.mkdirSync(outDir, { recursive: true });
   const files = new Map<string, string>();
@@ -170,7 +176,7 @@ export function buildLenses(
     // Written before compiling, so a lens solc rejects can be read.
     if (!check) fs.writeFileSync(file, solidity);
 
-    const compiled = compile(CONTRACT, solidity, cacheDir);
+    const compiled = compile(CONTRACT, solidity, cacheDir, evmVersion);
     if ("errors" in compiled) {
       const where = (error: SolcError) => {
         const start = error.sourceLocation?.start ?? -1;

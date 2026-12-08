@@ -269,3 +269,11 @@ describe("check", () => {
     }
   });
 });
+
+it("compiles for the EVM version asked, keyed in the cache", () => {
+  const cancun = buildLenses({ sharesFor }, `${OUT}-cancun`)!.sharesFor!.bytecode;
+  const paris = buildLenses({ sharesFor }, `${OUT}-paris`, { evmVersion: "paris" })!.sharesFor!.bytecode;
+
+  expect(paris).not.toBe(cancun);
+  expect(buildLenses({ sharesFor }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesFor!.bytecode).toBe(cancun);
+});
