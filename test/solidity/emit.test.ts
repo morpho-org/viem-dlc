@@ -233,3 +233,39 @@ describe("names", () => {
     );
   });
 });
+
+describe("check", () => {
+  const out = `${OUT}-check`;
+
+  it("passes on an unchanged tree, and names what is stale or missing without writing", () => {
+    fs.rmSync(out, { recursive: true, force: true });
+    buildLenses({ sharesFor, answer }, out);
+    expect(() => buildLenses({ sharesFor, answer }, out, { check: true })).not.toThrow();
+
+    const edited = view("answerOf(uint256 x)", uint256).using({})`return x + 43;`;
+    fs.rmSync(`${out}/sharesFor.json`);
+
+    expect(() => buildLenses({ sharesFor, answer: edited }, out, { check: true })).toThrow(
+      [
+        `the lenses in ${out} are out of date; build them again:`,
+        `  missing: ${out}/sharesFor.json`,
+        `  stale: ${out}/answer.sol`,
+        `  stale: ${out}/answer.json`,
+        `  stale: ${out}/index.js`,
+      ].join("\n"),
+    );
+    expect(fs.readFileSync(`${out}/answer.sol`, "utf8")).toContain("return x + 42;");
+    expect(fs.existsSync(`${out}/sharesFor.json`)).toBe(false);
+  });
+
+  it("writes the same tree from any working directory", () => {
+    buildLenses({ sharesFor, answer }, out);
+    const cwd = process.cwd();
+    try {
+      process.chdir("test");
+      expect(() => buildLenses({ sharesFor, answer }, `../${out}`, { check: true })).not.toThrow();
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+});

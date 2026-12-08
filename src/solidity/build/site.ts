@@ -19,7 +19,7 @@ export function siteOf({ stack, body }: Definition): Site | undefined {
   const frame = /(?:\(|at )([^()\s]+):(\d+):(\d+)\)?$/.exec(stack.split("\n")[1]?.trim() ?? "");
   if (!frame) return undefined;
   const file = frame[1]!.startsWith("file:") ? fileURLToPath(frame[1]!) : frame[1]!;
-  const site = { file: path.relative(process.cwd(), file), line: Number(frame[2]), column: Number(frame[3]) };
+  const site = { file, line: Number(frame[2]), column: Number(frame[3]) };
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -44,4 +44,5 @@ export function advance(start: Site, text: string, bytes: number): Site {
   return { file: start.file, line: start.line + line - 1, column: line === 1 ? start.column + column - 1 : column };
 }
 
-export const format = ({ file, line, column }: Site) => `${file}:${line}:${column}`;
+/** A site as file:line:column, with the file relative to the directory `from`. */
+export const format = ({ file, line, column }: Site, from: string) => `${path.relative(from, file)}:${line}:${column}`;

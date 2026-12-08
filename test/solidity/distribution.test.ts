@@ -80,7 +80,7 @@ describe.skipIf(!requireAnvil())("distribution", () => {
         .split("\n")
         .findIndex((text) => text.includes('view("positionOf')) + 1;
     expect(fs.readFileSync(path.join(author, "generated/positionFor.sol"), "utf8")).toMatch(
-      new RegExp(`// positionOf\\(address owner\\) at src/lenses\\.ts:${line}:\\d+\\n`),
+      new RegExp(`// positionOf\\(address owner\\) at \\.\\./src/lenses\\.ts:${line}:\\d+\\n`),
     );
     const authored = pack(author, root);
 

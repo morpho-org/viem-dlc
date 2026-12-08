@@ -13,6 +13,8 @@ import { advance, format, type Site, siteOf } from "./site.js";
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
   cacheDir?: string;
+  /** Compare with `outDir` instead of writing to it, and throw if anything there is stale or missing. */
+  check?: boolean;
 };
 
 /** Every generated name contains `$`, which author names cannot. */
@@ -40,7 +42,7 @@ const literal = (value: unknown): string =>
       : JSON.stringify(value);
 
 /** The readable Solidity of one export, the constructor's slots, and where each body landed in it. */
-function emit(name: string, lens: unknown, abis: readonly Abi[]) {
+function emit(name: string, lens: unknown, abis: readonly Abi[], outDir: string) {
   const handles = abis.map((abi, i) => ({
     abi,
     get address(): never {
@@ -128,7 +130,7 @@ function emit(name: string, lens: unknown, abis: readonly Abi[]) {
       const child = definitionOf(value)!;
       return `\n    function (${child.item.inputs.map((p) => located(p.type, "memory")).join(", ")}) internal view returns (${outputType(child.output)}) ${alias} = ${helpers.get(value)};`;
     });
-    solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site)}` : ""}`;
+    solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site, outDir)}` : ""}`;
     solidity += `\n  function ${helper}(${located(definition.item.inputs[0]!.type, "memory")} ${definition.item.inputs[0]!.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
     bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
     solidity += `${definition.body}\n  }`;
@@ -143,13 +145,17 @@ function emit(name: string, lens: unknown, abis: readonly Abi[]) {
  * are ignored. Per root it writes a readable `<name>.sol` and its compiled `<name>.json`, and for
  * all of them an `index.js` and `index.d.ts` to point `#lenses` at. Each factory runs once, on
  * symbolic contracts.
+ *
+ * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
+ * there, and throws listing the files that are stale or missing.
  */
 export function buildLenses(
   lenses: Readonly<Record<string, unknown>>,
   outDir: string,
-  { cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity") }: BuildOptions = {},
+  { cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"), check = false }: BuildOptions = {},
 ): Record<string, Artifact> {
-  fs.mkdirSync(outDir, { recursive: true });
+  if (!check) fs.mkdirSync(outDir, { recursive: true });
+  const files = new Map<string, string>();
   const artifacts: Record<string, Artifact> = {};
   const declarations: string[] = [];
   const exports: string[] = [];
@@ -158,27 +164,29 @@ export function buildLenses(
     const abis = contractsOf(lens) ?? (definitionOf(lens) ? [] : undefined);
     if (!abis) continue;
     if (name === "default") throw new Error("default: export each lens by name");
-    const { solidity, slots, bodies, signature, output } = emit(name, lens, abis);
+    const { solidity, slots, bodies, signature, output } = emit(name, lens, abis, outDir);
     const file = path.join(outDir, `${name}.sol`);
-    fs.writeFileSync(file, solidity);
+    files.set(`${name}.sol`, solidity);
+    // Written before compiling, so a lens solc rejects can be read.
+    if (!check) fs.writeFileSync(file, solidity);
 
     const compiled = compile(CONTRACT, solidity, cacheDir);
     if ("errors" in compiled) {
       const where = (error: SolcError) => {
         const start = error.sourceLocation?.start ?? -1;
         const body = bodies.find((body) => body.start <= start && start < body.start + Buffer.byteLength(body.text));
-        const generated = { file: path.relative(process.cwd(), file), line: 1, column: 1 };
-        if (start < 0) return generated.file;
-        return format(
-          body?.site ? advance(body.site, body.text, start - body.start) : advance(generated, solidity, start),
-        );
+        if (start < 0) return path.relative(process.cwd(), file);
+        const site = body?.site
+          ? advance(body.site, body.text, start - body.start)
+          : advance({ file, line: 1, column: 1 }, solidity, start);
+        return format(site, process.cwd());
       };
       throw new Error(
         `${name}: solc rejected the lens\n${compiled.errors.map((error) => `  ${where(error)}: ${error.type}: ${error.message}`).join("\n")}`,
       );
     }
     artifacts[name] = { ...compiled, slots };
-    fs.writeFileSync(path.join(outDir, `${name}.json`), `${JSON.stringify(artifacts[name], null, 2)}\n`);
+    files.set(`${name}.json`, `${JSON.stringify(artifacts[name], null, 2)}\n`);
     const type = `Lens<${JSON.stringify(signature)}, ${declaredType(output)}>`;
     const factory = contractsOf(lens) !== undefined;
     declarations.push(
@@ -188,12 +196,9 @@ export function buildLenses(
   }
 
   const header = "// Generated by buildLenses. Do not edit.";
-  fs.writeFileSync(
-    path.join(outDir, "index.js"),
-    [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"),
-  );
-  fs.writeFileSync(
-    path.join(outDir, "index.d.ts"),
+  files.set("index.js", [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"));
+  files.set(
+    "index.d.ts",
     [
       header,
       `import type { Contract, Lens, Scalar, Struct } from "${RUNTIME}";`,
@@ -203,5 +208,17 @@ export function buildLenses(
       "",
     ].join("\n"),
   );
+
+  if (!check) {
+    for (const [name, text] of files) fs.writeFileSync(path.join(outDir, name), text);
+    return artifacts;
+  }
+  const problems = [...files].flatMap(([name, text]) => {
+    const file = path.join(outDir, name);
+    if (!fs.existsSync(file)) return [`  missing: ${file}`];
+    return fs.readFileSync(file, "utf8") === text ? [] : [`  stale: ${file}`];
+  });
+  if (problems.length > 0)
+    throw new Error(`the lenses in ${outDir} are out of date; build them again:\n${problems.join("\n")}`);
   return artifacts;
 }
