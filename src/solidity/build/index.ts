@@ -70,7 +70,6 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
       for (const [from, to] of Object.entries(child.rename)) {
         const rename = `${alias}.using({ ${from}: '${to}' }) in ${signature}`;
         if (!childSlots.has(from)) throw fail(`${rename} renames a slot ${child.definition.signature} doesn't have`);
-        if (!isAbi(using[to])) throw fail(`${rename} binds to ${to}, which ${signature} doesn't declare`);
       }
       for (const [slot, abi] of childSlots) merge(slots, child.rename[slot] ?? slot, abi, signature);
     }

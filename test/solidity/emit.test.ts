@@ -234,19 +234,28 @@ describe("refusals", () => {
     expect(build({ reordered })().reordered!.slots).toEqual(["vault"]);
   });
 
-  it("refuses a rename to a slot the parent doesn't declare, or of a slot the child doesn't have", () => {
-    const orphan = view("orphanOf(address owner)", uint256).using({
+  it("gives a renamed child's slot the child's ABI, which must match the parent's", () => {
+    const inheritedSource = view("inheritedSourceOf(address owner)", uint256).using({
       vault: vaultAbi,
       sharesOf: sharesOf.using({ vault: "source" }),
-    })`return sharesOf(owner);`;
+    })`return sharesOf(owner) + vault.balanceOf(owner);`;
+    const conflicting = view("conflictingOf(address owner)", uint256).using({
+      source: tokenAbi,
+      sharesOf: sharesOf.using({ vault: "source" }),
+    })`return sharesOf(owner) + source.balanceOf(owner);`;
+
+    expect(build({ inheritedSource })().inheritedSource!.slots).toEqual(["source", "vault"]);
+    expect(build({ conflicting })).toThrow(
+      "conflicting: slot source has two different ABIs in conflictingOf(address owner)",
+    );
+  });
+
+  it("refuses a rename of a slot the child doesn't have", () => {
     const unknown = view("unknownOf(address owner)", uint256).using({
       vault: vaultAbi,
       sharesOf: sharesOf.using({ nope: "vault" } as never),
     })`return sharesOf(owner);`;
 
-    expect(build({ orphan })).toThrow(
-      "orphan: sharesOf.using({ vault: 'source' }) in orphanOf(address owner) binds to source, which orphanOf(address owner) doesn't declare",
-    );
     expect(build({ unknown })).toThrow(
       "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) renames a slot sharesOf(address owner) doesn't have",
     );

@@ -16,7 +16,6 @@ export const positionOf = view("positionOf(address owner)", Position).using({ va
 /** Shares held in the `source` vault, valued at `vault`'s rate. */
 export const splitOf = view("splitOf(address owner)", Position).using({
   vault: vaultAbi,
-  source: vaultAbi,
   sharesOf: sharesOf.using({ vault: "source" }),
 })`
     uint256 shares = sharesOf(owner);
