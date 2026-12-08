@@ -66,6 +66,10 @@ function recording(url: string) {
   return { transport, calls };
 }
 
+it("exports from #lenses at runtime exactly what the source module exports", () => {
+  expect(Object.keys(built)).toEqual(Object.keys(lenses));
+});
+
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   let anvil: Awaited<ReturnType<typeof startAnvil>>;
   let vaultA: Vault;

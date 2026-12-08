@@ -4,7 +4,7 @@ import { vaultAbi } from "./vault.ts";
 
 const withVault = withContracts(vaultAbi);
 
-export const Position = struct("Position", { shares: uint256, assets: uint256 });
+const Position = struct("Position", { shares: uint256, assets: uint256 });
 
 export const sharesFor = withVault(
   (vault) => view("sharesOf(address owner)", uint256).using({ vault })`
@@ -30,7 +30,7 @@ export const splitFor = withContracts(
   `,
 );
 
-export const Exposure = struct("Exposure", { redeemable: uint256, cap: uint256, enabled: bool });
+const Exposure = struct("Exposure", { redeemable: uint256, cap: uint256, enabled: bool });
 
 /** Reads an overloaded method, a tuple and a nested tuple. */
 export const exposureFor = withVault(
