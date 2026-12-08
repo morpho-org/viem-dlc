@@ -4,7 +4,16 @@ import type { Abi, Address, Client, Hex } from "viem";
 
 import { sharesOf as sourceSharesOf } from "./lenses.ts";
 import { tokenAbi, vaultAbi } from "./vault.ts";
-import { type balancesOf, type legsOf, type MockVault, positionOf, sharesOf, splitOf } from "#lenses";
+import {
+  type adaptersOf,
+  type balancesOf,
+  type legsOf,
+  type MockVault,
+  type nameOf,
+  positionOf,
+  sharesOf,
+  splitOf,
+} from "#lenses";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
@@ -26,6 +35,10 @@ export async function reads(client: Client, vault: Address, owner: Address) {
   type _results = Expect<Equal<typeof one, { results: { shares: bigint; assets: bigint }[]; skipped: number[] }>>;
   type _split = Expect<Equal<typeof split.results, { shares: bigint; assets: bigint }[]>>;
   type _contract = Expect<Equal<typeof MockVault, { abi: Abi; bytecode: Hex; deployedBytecode: Hex }>>;
+  type _perItem = Expect<Equal<Parameters<typeof adaptersOf>[1]["contracts"], undefined>>;
+  type _addresses = Expect<Equal<Awaited<ReturnType<typeof adaptersOf>>["results"], (readonly Address[])[]>>;
+  type _library = Expect<Equal<Awaited<ReturnType<typeof nameOf>>["results"], string[]>>;
+  type _contractSlot = Expect<Equal<Parameters<typeof legsOf>[1]["contracts"], { vault: Address }>>;
   type Leg = { token: Address; amount: bigint };
   type _key = Expect<Equal<Parameters<typeof balancesOf>[1]["args"], readonly { id: Hex; user: Address }[]>>;
   type _nested = Expect<

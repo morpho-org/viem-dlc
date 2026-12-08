@@ -27,27 +27,38 @@ export function resolveContract({ path: given, name, stack }: ContractSource): {
 }
 
 /**
- * Where a template's body starts in its author file. The stack captured when the template ran
- * names the file and the call; the body's exact start is the occurrence of the template nearest it.
+ * Where each of a template's raw strings starts in its author file. The stack captured when the
+ * template ran names the file and the call; the template starts at the occurrence of its first string
+ * nearest that call, and each later string is the next occurrence after the one before.
  */
-export function siteOf({ stack, body }: Definition): Site | undefined {
+export function sitesOf({ stack, strings }: Definition): (Site | undefined)[] {
   const site = caller(stack);
-  if (!site) return undefined;
-  let text: string;
+  let text: string | undefined;
   try {
-    text = fs.readFileSync(site.file, "utf8");
-  } catch {
-    return site;
-  }
+    text = site && fs.readFileSync(site.file, "utf8");
+  } catch {}
+  if (!site || text === undefined) return strings.map(() => site);
+  const source = text;
+  const end = (i: number) => (i === strings.length - 1 ? "`" : "${");
   const reported =
-    text
+    source
       .split("\n")
       .slice(0, site.line - 1)
       .join("\n").length + site.column;
-  let nearest = -1;
-  for (let at = text.indexOf(`\`${body}\``); at >= 0; at = text.indexOf(`\`${body}\``, at + 1))
-    if (nearest < 0 || Math.abs(at - reported) < Math.abs(nearest - reported)) nearest = at;
-  return nearest < 0 ? site : { file: site.file, ...position(text.slice(0, nearest + 1)) };
+  const first = `\`${strings[0]}${end(0)}`;
+  let at = -1;
+  for (let found = source.indexOf(first); found >= 0; found = source.indexOf(first, found + 1))
+    if (at < 0 || Math.abs(found - reported) < Math.abs(at - reported)) at = found;
+  if (at < 0) return strings.map(() => site);
+  at += 1;
+  return strings.map((string, i) => {
+    if (at < 0) return undefined;
+    if (i > 0) at = source.indexOf(string + end(i), at);
+    if (at < 0) return undefined;
+    const found = { file: site.file, ...position(source.slice(0, at)) };
+    at += string.length;
+    return found;
+  });
 }
 
 /** The position `bytes` UTF-8 bytes into `text`, which starts at `start`. */

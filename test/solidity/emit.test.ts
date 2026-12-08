@@ -10,6 +10,7 @@ import { buildLenses } from "../../src/solidity/build/index.js";
 import {
   address,
   bool,
+  type ContractSource,
   contract,
   type Descriptor,
   type LensSource,
@@ -19,7 +20,17 @@ import {
   view,
 } from "../../src/solidity/index.js";
 
-import { balancesOf, IVault, MockVault, positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
+import {
+  adaptersOf,
+  balancesOf,
+  IVault,
+  legsOf,
+  MockVault,
+  positionOf,
+  sharesOf,
+  splitOf,
+  timelockOf,
+} from "./fixtures/author/src/lenses.ts";
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
@@ -29,7 +40,7 @@ const Position = struct("Position", { shares: uint256, assets: uint256 });
 /** A lens whose body is a string, for lenses the tests only build or refuse. */
 const lens = (
   signature: string,
-  using: Readonly<Record<string, Abi | LensSource | Struct>>,
+  using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>,
   body = "return 0;",
   output: Descriptor = uint256,
 ) =>
@@ -45,6 +56,9 @@ describe("emitted source", () => {
       positionOf,
       splitOf,
       balancesOf,
+      legsOf,
+      adaptersOf,
+      timelockOf,
       shared: lens(
         "sharedOf(address owner)",
         { first: sharesOf, second: sharesOf },
@@ -85,6 +99,9 @@ describe("emitted source", () => {
       positionOf: ["vault"],
       splitOf: ["source", "vault"],
       balancesOf: ["vault"],
+      legsOf: ["vault"],
+      adaptersOf: [],
+      timelockOf: [],
       shared: ["vault"],
       pair: ["source", "vault"],
       inherited: ["vault"],
@@ -119,6 +136,23 @@ describe("emitted source", () => {
     ["pair", [helper("sharesOf$", "vault"), helper("sharesOf$1", "source")]],
     ["shared", ["first = sharesOf$;", "second = sharesOf$;"]],
     ["inherited", [`${helper("sharesOf$", "vault")}\n    return vault.balanceOf(owner);`]],
+    [
+      "legsOf",
+      [
+        'import {IVault} from "../../fixtures/author/src/contracts/IVault.sol";',
+        "  IVault private immutable slot$vault;",
+        "  constructor(IVault vault) {",
+        "    IVault vault = slot$vault;",
+      ],
+    ],
+    ["adaptersOf", ["    return IVault(vault).adapters();"]],
+    [
+      "timelockOf",
+      [
+        "  function submitCap(Tuple_1 calldata, uint256) external;",
+        "    return IVault(vault).timelock($I0.submitCap.selector);",
+      ],
+    ],
   ])("binds each helper in %s to the root's slots, once per lens and binding", (name, snippets) => {
     for (const snippet of snippets) expect(solidity(name)).toContain(snippet);
     if (name === "shared") expect(solidity(name)).not.toContain("sharesOf$1");
@@ -258,6 +292,21 @@ describe("what builds and what doesn't", () => {
       "mixed: slot vault has two different ABIs in mixedOf(address owner)",
     ],
     [
+      "a slot that is a contract in one lens and an ABI in another",
+      { typed: lens("typedOf(address owner)", { vault: vaultAbi, legsOf }) },
+      "typed: slot vault has two different ABIs in typedOf(address owner)",
+    ],
+    [
+      "two contracts of one name from different files",
+      {
+        twins: lens("twinsOf(address owner)", {
+          vault: IVault,
+          other: contract("./fixtures/author/src/contracts/MetadataLib.sol", "IVault"),
+        }),
+      },
+      "twins: two contracts named IVault: test/solidity/fixtures/author/src/contracts/IVault.sol and test/solidity/fixtures/author/src/contracts/MetadataLib.sol",
+    ],
+    [
       "two children's slots with different ABIs",
       {
         siblings: lens("siblingsOf(address owner)", {
@@ -296,7 +345,7 @@ describe("what builds and what doesn't", () => {
           other: { address: "0x01", abi: vaultAbi },
         }),
       },
-      "captured: .using({ other }) in capturedOf(address owner) is neither an ABI nor a source lens.",
+      "captured: .using({ other }) in capturedOf(address owner) is neither an ABI, a contract nor a source lens.",
     ],
   ])("refuses %s, naming the export", (_, lenses, message) => {
     expect(() => build(lenses)).toThrow(message);
@@ -322,6 +371,19 @@ describe("what builds and what doesn't", () => {
       `broken: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
     );
     expect(fs.readFileSync(`${OUT}-refused/broken.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
+  });
+
+  it("maps a solc error after a substitution to the author file and line", () => {
+    const afterIVault = view("afterOf(address vault)", uint256).using({})`
+      return ${IVault}(vault).adapters().length + nope;
+    `;
+    const source = fs.readFileSync("test/solidity/emit.test.ts", "utf8").split("\n");
+    const line = source.findIndex((text) => text.includes("adapters().length + nope")) + 1;
+    const column = source[line - 1]!.indexOf("nope;") + 1;
+
+    expect(() => build({ afterIVault })).toThrow(
+      `afterIVault: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: DeclarationError: Undeclared identifier.`,
+    );
   });
 
   it.each([
@@ -350,10 +412,10 @@ describe("what builds and what doesn't", () => {
       /\.using\(\{ \$I0 \}\) is not a name without \$/,
     ],
     [
-      "a substitution",
-      // @ts-expect-error the body is raw Solidity, with no substitutions
+      "a substitution that is neither an ABI nor a contract",
+      // @ts-expect-error a substitution is an ABI or a contract() value
       () => view("f(uint256 x)", uint256).using({})`return ${1};`,
-      /substitutions are refused/,
+      /a \$\{\} substitution is an ABI or a contract\(\) value/,
     ],
   ])("refuses %s where the lens is defined", (_, define, message) => {
     expect(define).toThrow(message);

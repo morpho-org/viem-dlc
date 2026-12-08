@@ -13,6 +13,7 @@ import {
   numberToHex,
   pad,
   parseAbiParameters,
+  toFunctionSelector,
   toHex,
   zeroHash,
 } from "viem";
@@ -73,6 +74,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       [5n, 11n],
     ]);
     await anvil.write(vaultA, "setConfig", [pad(bob, { size: 32 }), { cap: 1000n, enabled: true, removableAt: 0n }]);
+    await anvil.write(vaultA, "setAdapters", [[bob, alice]]);
     await anvil.write(vaultB, "setBalances", [
       [bob, alice],
       [19n, 7n],
@@ -225,6 +227,25 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       skipped: [],
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it("reads a contract found per item, a library, and a selector, in one eth_call each", async () => {
+    await anvil.write(vaultB, "setAdapters", [[alice]]);
+    const { client, calls } = deploylessClient();
+    const selector = BigInt(toFunctionSelector("submitCap((uint184,bool,uint64),uint256)"));
+
+    expect(
+      await Promise.all([
+        built.adaptersOf(client, { args: [vaultA, vaultB] }),
+        built.nameOf(client, { args: [vaultA, bob] }),
+        built.timelockOf(client, { args: [vaultA] }),
+      ]),
+    ).toEqual([
+      { results: [[getAddress(bob), getAddress(alice)], [getAddress(alice)]], skipped: [] },
+      { results: ["Mock Vault", ""], skipped: [] },
+      { results: [selector], skipped: [] },
+    ]);
+    expect(calls).toHaveLength(3);
   });
 
   it("emits contracts whose deployed bytecode runs where setCode puts it", async () => {

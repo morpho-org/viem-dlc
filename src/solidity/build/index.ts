@@ -18,7 +18,7 @@ import type { Artifact } from "../runtime.js";
 
 import { compile, SOLC_RANGE, solcVersion } from "./compile.js";
 import { interfaceOf } from "./interface.js";
-import { advance, format, resolveContract, type Site, siteOf } from "./site.js";
+import { advance, format, resolveContract, type Site, sitesOf } from "./site.js";
 
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
@@ -33,7 +33,10 @@ export type BuildOptions = {
 const CONTRACT = "$Lens";
 const RUNTIME = "@morpho-org/viem-dlc/solidity";
 
-const isAbi = (value: Definition["using"][string]): value is Abi => Array.isArray(value);
+const isAbi = (value: unknown): value is Abi => Array.isArray(value);
+
+/** What a slot holds: an ABI, for a generated interface, or a contract value. */
+type Slot = Abi | ContractSource;
 
 /** A descriptor's Solidity type. */
 const solidityType = (type: Descriptor): string =>
@@ -82,33 +85,50 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     }
     return names;
   };
-  // ABIs are the same contract when the interfaces they declare are: key order and unread items don't matter.
-  const shapeOf = (abi: Abi) => interfaceOf("$I", abi);
-  const merge = (slots: Map<string, Abi>, slot: string, abi: Abi, where: string) => {
+  // Every contract the lens names, by name, to import from its file.
+  const imports = new Map<string, string>();
+  const named = (value: ContractSource) => {
+    const { file, name: contract } = resolveContract(value);
+    const known = imports.get(contract);
+    if (known && known !== file)
+      throw fail(
+        `two contracts named ${contract}: ${path.relative(process.cwd(), known)} and ${path.relative(process.cwd(), file)}`,
+      );
+    imports.set(contract, file);
+    return contract;
+  };
+  // A slot is the same contract as another when both name it, or both are ABIs declaring the same interface:
+  // key order and unread items don't matter.
+  const keyOf = (slot: Slot) => (isContract(slot) ? `contract ${named(slot)}` : interfaceOf("$I", slot));
+  const merge = (slots: Map<string, Slot>, slot: string, value: Slot, where: string) => {
     const known = slots.get(slot);
-    if (known && known !== abi && shapeOf(known) !== shapeOf(abi))
+    if (known && known !== value && keyOf(known) !== keyOf(value))
       throw fail(`slot ${slot} has two different ABIs in ${where}`);
-    slots.set(slot, abi);
+    slots.set(slot, value);
   };
 
-  // Each definition's slots by its own names, merged from its ABIs and its children's slots.
-  const slotsOf = new Map<Definition, Map<string, Abi>>();
+  // Each definition's slots by its own names, merged from its own slots and its children's.
+  const slotsOf = new Map<Definition, Map<string, Slot>>();
   const structs = new Map<string, string>();
+  const substituted: Abi[] = [];
   const visiting = new Set<Definition>();
-  const visit = (definition: Definition, trail: readonly string[]): Map<string, Abi> => {
+  const visit = (definition: Definition, trail: readonly string[]): Map<string, Slot> => {
     if (visiting.has(definition)) throw fail(`the lenses form a cycle: ${trail.join(" → ")}`);
     const known = slotsOf.get(definition);
     if (known) return known;
     visiting.add(definition);
-    const { signature, using, input, output } = definition;
-    const slots = new Map<string, Abi>();
-    for (const [alias, value] of Object.entries(using)) if (isAbi(value)) slots.set(alias, value);
+    const { signature, using, input, output, substitutions } = definition;
+    for (const value of substitutions)
+      if (isContract(value)) named(value);
+      else substituted.push(value);
+    const slots = new Map<string, Slot>();
+    for (const [alias, value] of Object.entries(using)) if (isAbi(value) || isContract(value)) slots.set(alias, value);
     for (const [alias, value] of Object.entries(using)) {
-      if (isAbi(value) || isStruct(value)) continue;
+      if (isAbi(value) || isContract(value) || isStruct(value)) continue;
       const child = sourceOf(value);
       if (!child)
         throw fail(
-          `.using({ ${alias} }) in ${signature} is neither an ABI nor a source lens. Compose source lenses, not #lenses.`,
+          `.using({ ${alias} }) in ${signature} is neither an ABI, a contract nor a source lens. Compose source lenses, not #lenses.`,
         );
       const childSlots = visit(child.definition, [...trail, alias]);
       const names = renamed(
@@ -117,7 +137,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
         (from, to) =>
           `${alias}.using({ ${from}: '${to}' }) in ${signature} renames a slot ${child.definition.signature} doesn't have`,
       );
-      for (const [slot, abi] of childSlots) merge(slots, names.get(slot)!, abi, signature);
+      for (const [slot, value] of childSlots) merge(slots, names.get(slot)!, value, signature);
     }
     const declare = (type: Descriptor) => {
       if (type.kind === "array") return declare(type.of);
@@ -135,21 +155,21 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     return slots;
   };
 
-  const rootSlots = new Map<string, Abi>();
+  const rootSlots = new Map<string, Slot>();
   const own = visit(root.definition, [name]);
   const rootNames = renamed(
     own.keys(),
     root.renames,
     (from) => `.using({ ${from} }) renames a slot ${root.definition.signature} doesn't have`,
   );
-  for (const [slot, abi] of own) merge(rootSlots, rootNames.get(slot)!, abi, name);
+  for (const [slot, value] of own) merge(rootSlots, rootNames.get(slot)!, value, name);
   const slots = [...rootSlots.keys()].sort();
+  // One interface per distinct ABI, slots' first, then the ones the bodies substitute.
   const interfaces = new Map<string, { id: string; abi: Abi }>();
-  for (const slot of slots) {
-    const abi = rootSlots.get(slot)!;
-    if (!interfaces.has(shapeOf(abi))) interfaces.set(shapeOf(abi), { id: `$I${interfaces.size}`, abi });
-  }
-  const iface = (slot: string) => interfaces.get(shapeOf(rootSlots.get(slot)!))!.id;
+  for (const abi of [...slots.map((slot) => rootSlots.get(slot)!).filter(isAbi), ...substituted])
+    if (!interfaces.has(keyOf(abi))) interfaces.set(keyOf(abi), { id: `$I${interfaces.size}`, abi });
+  const typeOf = (value: Slot) => (isContract(value) ? named(value) : interfaces.get(keyOf(value))!.id);
+  const slotType = (slot: string) => typeOf(rootSlots.get(slot)!);
 
   // One helper per definition and binding of its slots to the root's, children first.
   const helpers = new Map<string, string>();
@@ -162,7 +182,8 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     if (known) return known;
     const aliases = Object.entries(definition.using).map(([alias, value]) => {
       if (isStruct(value)) return "";
-      if (isAbi(value)) return `\n    ${iface(binding.get(alias)!)} ${alias} = slot$${binding.get(alias)};`;
+      if (isAbi(value) || isContract(value))
+        return `\n    ${slotType(binding.get(alias)!)} ${alias} = slot$${binding.get(alias)};`;
       const child = sourceOf(value)!;
       const names = renamed(slotsOf.get(child.definition)!.keys(), child.renames, () => "checked by visit");
       const childBinding = new Map([...names].map(([slot, name]) => [slot, binding.get(name)!]));
@@ -180,17 +201,24 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
   const top = helperOf(root.definition, rootNames);
   const { name: entry, param, input, output } = root.definition;
 
+  const importsByFile = new Map<string, string[]>();
+  for (const [contract, file] of imports) importsByFile.set(file, [...(importsByFile.get(file) ?? []), contract]);
   let solidity = [
     "// SPDX-License-Identifier: UNLICENSED",
     `// Generated by buildLenses from \`${name}\` for solc ${solcVersion()}. Do not edit.`,
     `pragma solidity ${SOLC_RANGE};`,
     "",
+    ...[...importsByFile].map(([file, contracts]) => {
+      const relative = path.relative(outDir, file).split(path.sep).join("/");
+      return `import {${contracts.join(", ")}} from "${relative.startsWith(".") ? relative : `./${relative}`}";`;
+    }),
+    ...(importsByFile.size > 0 ? [""] : []),
     ...[...interfaces.values()].map(({ id, abi }) => `${interfaceOf(id, abi)}\n`),
     `contract ${CONTRACT} {`,
     ...[...structs.values()].map((declaration) => `  ${declaration}`),
-    ...slots.map((slot) => `  ${iface(slot)} private immutable slot$${slot};`),
+    ...slots.map((slot) => `  ${slotType(slot)} private immutable slot$${slot};`),
     "",
-    `  constructor(${slots.map((slot) => `${iface(slot)} ${slot}`).join(", ")}) {`,
+    `  constructor(${slots.map((slot) => `${slotType(slot)} ${slot}`).join(", ")}) {`,
     ...slots.map((slot) => `    slot$${slot} = ${slot};`),
     "  }",
     "",
@@ -201,11 +229,16 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
 
   const bodies: { start: number; text: string; site: Site | undefined }[] = [];
   for (const { helper, definition, aliases } of functions) {
-    const site = siteOf(definition);
-    solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site, outDir)}` : ""}`;
+    const sites = sitesOf(definition);
+    solidity += `\n\n  // ${definition.signature}${sites[0] ? ` at ${format(sites[0], outDir)}` : ""}`;
     solidity += `\n  function ${helper}(${located(definition.input)} ${definition.param}) internal view returns (${located(definition.output)}) {${aliases.join("")}`;
-    bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
-    solidity += `${definition.body}\n  }`;
+    definition.strings.forEach((text, i) => {
+      bodies.push({ start: Buffer.byteLength(solidity), text, site: sites[i] });
+      solidity += text;
+      const substitution = definition.substitutions[i];
+      if (substitution) solidity += typeOf(substitution);
+    });
+    solidity += "\n  }";
   }
   solidity += "\n}\n";
   return { solidity, slots, bodies, input, output };

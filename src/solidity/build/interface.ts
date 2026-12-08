@@ -3,12 +3,9 @@ import type { Abi, AbiParameter } from "viem";
 const dynamic = (type: string) =>
   type === "bytes" || type === "string" || type.endsWith("]") || type.startsWith("tuple");
 
-/** A Solidity parameter type, with `location` when the type needs one. */
-export const located = (type: string, location: "memory" | "calldata") =>
-  dynamic(type) ? `${type} ${location}` : type;
-
 /**
- * An interface declaring every `view` and `pure` function of `abi`, overloads included. Tuples
+ * An interface declaring every function of `abi`, overloads included, so a body can call its views
+ * and take any function's `.selector`. Tuples
  * become structs inside the interface, named after their `internalType` where the ABI gives one.
  */
 export function interfaceOf(id: string, abi: Abi): string {
@@ -32,10 +29,11 @@ export function interfaceOf(id: string, abi: Abi): string {
 
   const functions = new Set<string>();
   for (const item of abi) {
-    if (item.type !== "function" || (item.stateMutability !== "view" && item.stateMutability !== "pure")) continue;
+    if (item.type !== "function") continue;
     const outputs = item.outputs.map(parameter("memory")).join(", ");
+    const mutability = item.stateMutability === "nonpayable" ? "" : ` ${item.stateMutability}`;
     functions.add(
-      `  function ${item.name}(${item.inputs.map(parameter("calldata")).join(", ")}) external ${item.stateMutability}${outputs && ` returns (${outputs})`};`,
+      `  function ${item.name}(${item.inputs.map(parameter("calldata")).join(", ")}) external${mutability}${outputs && ` returns (${outputs})`};`,
     );
   }
   return [
