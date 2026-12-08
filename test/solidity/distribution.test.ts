@@ -41,7 +41,7 @@ const CONSUMER = `import { createPublicClient, defineChain, http, type Address }
 import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { positionFor, vaultAbi } from "lens-author";
+import { positionFor, tokenAbi, vaultAbi } from "lens-author";
 
 const [url, vault, owner] = process.argv.slice(2) as [string, Address, Address];
 const chain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
@@ -53,6 +53,8 @@ const { results, skipped } = await read.each([owner, owner]);
 const shares: bigint = position.shares;
 // @ts-expect-error the packaged reader is typed: Position has no such field
 position.balance;
+// @ts-expect-error the packaged factory keeps its ABI: a token is not a vault
+positionFor({ address: vault, abi: tokenAbi });
 console.log(JSON.stringify({ shares: String(shares), assets: String(position.assets), batch: results.length, skipped }));
 `;
 

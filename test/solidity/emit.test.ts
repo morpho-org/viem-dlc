@@ -116,7 +116,10 @@ describe("emitted source", () => {
 
   it("emits a typed module for #lenses", () => {
     expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
-      'export declare const splitFor: (contract0: Contract, contract1: Contract) => Lens<"splitOf(address owner)", Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>>;',
+      'type Abi0 = readonly [{ readonly "type": "constructor"; readonly "stateMutability": "nonpayable";',
+    );
+    expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
+      'export declare const splitFor: (contract0: Contract<Abi0>, contract1: Contract<Abi0>) => Lens<"splitOf(address owner)", Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>>;',
     );
     expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitFor = compiled\(\{"abi":/m);
     expect(JSON.parse(fs.readFileSync(`${OUT}/splitFor.json`, "utf8"))).toEqual(artifacts.splitFor);

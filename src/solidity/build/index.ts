@@ -28,6 +28,16 @@ const declaredType = (output: Output) =>
         .map(([field, { type }]) => `${JSON.stringify(field)}: Scalar<${JSON.stringify(type)}>`)
         .join("; ")} }>`;
 
+/** A JSON value as the readonly literal type `as const` would give it. */
+const literal = (value: unknown): string =>
+  Array.isArray(value)
+    ? `readonly [${value.map(literal).join(", ")}]`
+    : typeof value === "object" && value !== null
+      ? `{ ${Object.entries(value)
+          .map(([key, field]) => `readonly ${JSON.stringify(key)}: ${literal(field)}`)
+          .join("; ")} }`
+      : JSON.stringify(value);
+
 /** The readable Solidity of one export, the constructor's slots, and where each body landed in it. */
 function emit(name: string, lens: unknown, abis: readonly Abi[]) {
   const handles = abis.map((abi, i) => ({
@@ -142,6 +152,7 @@ export function buildLenses(
   const artifacts: Record<string, Artifact> = {};
   const declarations: string[] = [];
   const exports: string[] = [];
+  const abiTypes = new Map<Abi, string>();
   for (const [name, lens] of Object.entries(lenses)) {
     const abis = contractsOf(lens) ?? (definitionOf(lens) ? [] : undefined);
     if (!abis) continue;
@@ -170,7 +181,7 @@ export function buildLenses(
     const type = `Lens<${JSON.stringify(signature)}, ${declaredType(output)}>`;
     const factory = contractsOf(lens) !== undefined;
     declarations.push(
-      `export declare const ${name}: ${factory ? `(${abis.map((_, i) => `contract${i}: Contract`).join(", ")}) => ` : ""}${type};`,
+      `export declare const ${name}: ${factory ? `(${abis.map((abi, i) => `contract${i}: Contract<${abiTypes.get(abi) ?? abiTypes.set(abi, `Abi${abiTypes.size}`).get(abi)}>`).join(", ")}) => ` : ""}${type};`,
     );
     exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])})${factory ? "" : "()"};`);
   }
@@ -182,7 +193,14 @@ export function buildLenses(
   );
   fs.writeFileSync(
     path.join(outDir, "index.d.ts"),
-    [header, `import type { Contract, Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
+    [
+      header,
+      `import type { Contract, Lens, Scalar, Struct } from "${RUNTIME}";`,
+      "",
+      ...[...abiTypes].map(([abi, type]) => `type ${type} = ${literal(abi)};`),
+      ...declarations,
+      "",
+    ].join("\n"),
   );
   return artifacts;
 }
