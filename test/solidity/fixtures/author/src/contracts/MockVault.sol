@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.36;
+pragma solidity ^0.8.24;
+
+import {IVault} from "./IVault.sol";
 
 /// A vault the fixture lenses read: settable balances, rate and configs, and owners whose balance reverts.
-contract MockVault {
+contract MockVault is IVault {
     struct Config {
         uint184 cap;
         bool enabled;
@@ -25,6 +27,7 @@ contract MockVault {
     mapping(bytes32 => Config) internal configs;
     /// Storage slot 3, which the state-override test rewrites.
     uint256 internal rate;
+    address[] internal adapterList;
 
     constructor(uint256 rate_) {
         rate = rate_;
@@ -32,6 +35,10 @@ contract MockVault {
 
     function setBalances(address[] calldata owners, uint256[] calldata amounts) external {
         for (uint256 i; i < owners.length; i++) shares[owners[i]] = amounts[i];
+    }
+
+    function setAdapters(address[] calldata list) external {
+        adapterList = list;
     }
 
     function setBlocked(address owner, bool value) external {
@@ -45,6 +52,18 @@ contract MockVault {
     function balanceOf(address owner) external view returns (uint256) {
         require(!blocked[owner], "blocked");
         return shares[owner];
+    }
+
+    function adapters() external view returns (address[] memory) {
+        return adapterList;
+    }
+
+    function timelock(bytes4 selector) external pure returns (uint256) {
+        return uint32(selector);
+    }
+
+    function name() external pure returns (string memory) {
+        return "Mock Vault";
     }
 
     function convertToAssets(uint256 amount) external view returns (uint256) {

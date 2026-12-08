@@ -3,12 +3,22 @@ import path from "node:path";
 
 import type { Abi } from "viem";
 
-import { type Definition, type Descriptor, isStruct, type LensSource, type Rename, sourceOf } from "../lens.js";
+import {
+  type BuiltContract,
+  type ContractSource,
+  type Definition,
+  type Descriptor,
+  isContract,
+  isStruct,
+  type LensSource,
+  type Rename,
+  sourceOf,
+} from "../lens.js";
 import type { Artifact } from "../runtime.js";
 
-import { compile, SOLC_RANGE, type SolcError, solcVersion } from "./compile.js";
+import { compile, SOLC_RANGE, solcVersion } from "./compile.js";
 import { interfaceOf } from "./interface.js";
-import { advance, format, type Site, siteOf } from "./site.js";
+import { advance, format, resolveContract, type Site, siteOf } from "./site.js";
 
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
@@ -44,6 +54,16 @@ const declaredType = (type: Descriptor): string =>
       : `Struct<${JSON.stringify(type.name)}, { ${Object.entries(type.fields)
           .map(([field, of]) => `${JSON.stringify(field)}: ${declaredType(of)}`)
           .join("; ")} }>`;
+
+/** A JSON value as the readonly literal type `as const` would give it. */
+const literal = (value: unknown): string =>
+  Array.isArray(value)
+    ? `readonly [${value.map(literal).join(", ")}]`
+    : typeof value === "object" && value !== null
+      ? `{ ${Object.entries(value)
+          .map(([key, field]) => `readonly ${JSON.stringify(key)}: ${literal(field)}`)
+          .join("; ")} }`
+      : JSON.stringify(value);
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
 function emit(name: string, root: { definition: Definition; renames: readonly Rename[] }, outDir: string) {
@@ -200,7 +220,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
  * there, and throws listing the files that are stale, missing or left from a removed lens.
  */
-export function buildLenses<const lenses extends Readonly<Record<string, LensSource>>>(
+export function buildLenses<const lenses extends Readonly<Record<string, LensSource | ContractSource>>>(
   lenses: lenses,
   outDir: string,
   {
@@ -208,57 +228,100 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     check = false,
     evmVersion,
   }: BuildOptions = {},
-): { [name in keyof lenses]: Artifact } {
-  const others = Object.keys(lenses).filter((name) => !sourceOf(lenses[name]));
+): { [name in keyof lenses]: lenses[name] extends ContractSource ? BuiltContract : Artifact } {
+  const others = Object.keys(lenses).filter((name) => !sourceOf(lenses[name]) && !isContract(lenses[name]));
   if (others.length > 0)
-    throw new Error(`the lenses module exports lenses only, and these exports aren't: ${others.join(", ")}`);
+    throw new Error(
+      `the lenses module exports lenses and contracts only, and these exports aren't: ${others.join(", ")}`,
+    );
   // The roots the last build wrote, read from its index.js, so files of removed lenses can go.
   const index = path.join(outDir, "index.js");
   const previous = fs.existsSync(index)
-    ? [...fs.readFileSync(index, "utf8").matchAll(/^export const (\S+) = compiled\(/gm)].map(([, name]) => name!)
+    ? [...fs.readFileSync(index, "utf8").matchAll(/^export const (\S+) = /gm)].map(([, name]) => name!)
     : [];
   if (!check) fs.mkdirSync(outDir, { recursive: true });
+
+  // Every lens and contract compiles in one solc pass, over source units named by absolute path.
   const files = new Map<string, string>();
-  const artifacts: Record<string, Artifact> = {};
-  const declarations: string[] = [];
-  const exports: string[] = [];
-  for (const [name, lens] of Object.entries(lenses)) {
-    const root = sourceOf(lens)!;
-    if (name === "default") throw new Error("default: export each lens by name");
-    const { solidity, slots, bodies, input, output } = emit(name, root, outDir);
-    const file = path.join(outDir, `${name}.sol`);
-    files.set(`${name}.sol`, solidity);
+  const sources: Record<string, string> = {};
+  const targets: { root: string; file: string; name: string }[] = [];
+  const units = new Map<string, { root: string; bodies: ReturnType<typeof emit>["bodies"] }>();
+  const lensTypes = new Map<string, Pick<ReturnType<typeof emit>, "slots" | "input" | "output">>();
+  for (const [root, value] of Object.entries(lenses)) {
+    if (root === "default") throw new Error("default: export each lens by name");
+    if (isContract(value)) {
+      const { file, name } = resolveContract(value);
+      if (!fs.existsSync(file)) throw new Error(`${root}: cannot read ${path.relative(process.cwd(), file)}`);
+      sources[file] = fs.readFileSync(file, "utf8");
+      targets.push({ root, file, name });
+      continue;
+    }
+    const { solidity, slots, bodies, input, output } = emit(root, sourceOf(value)!, outDir);
+    const file = path.resolve(outDir, `${root}.sol`);
+    files.set(`${root}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
     if (!check) fs.writeFileSync(file, solidity);
-
-    const compiled = compile(CONTRACT, solidity, cacheDir, evmVersion);
-    if ("errors" in compiled) {
-      const where = (error: SolcError) => {
-        const start = error.sourceLocation?.start ?? -1;
-        const body = bodies.find((body) => body.start <= start && start < body.start + Buffer.byteLength(body.text));
-        if (start < 0) return path.relative(process.cwd(), file);
-        const site = body?.site
-          ? advance(body.site, body.text, start - body.start)
-          : advance({ file, line: 1, column: 1 }, solidity, start);
-        return format(site, process.cwd());
-      };
-      throw new Error(
-        `${name}: solc rejected the lens\n${compiled.errors.map((error) => `  ${where(error)}: ${error.type}: ${error.message}`).join("\n")}`,
-      );
-    }
-    artifacts[name] = { ...compiled, slots };
-    files.set(`${name}.json`, `${JSON.stringify(artifacts[name], null, 2)}\n`);
-    const slot = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
-    declarations.push(`export declare const ${name}: Lens<${declaredType(input)}, ${declaredType(output)}, ${slot}>;`);
-    exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])});`);
+    sources[file] = solidity;
+    targets.push({ root, file, name: CONTRACT });
+    units.set(file, { root, bodies });
+    lensTypes.set(root, { slots, input, output });
   }
-  const built = artifacts as { [name in keyof lenses]: Artifact };
+
+  const result = compile(sources, targets, { cacheDir, evmVersion });
+  if ("errors" in result) {
+    const owners = new Set<string>();
+    const lines = result.errors.map(({ sourceLocation, type, message }) => {
+      const unit = sourceLocation && units.get(sourceLocation.file);
+      owners.add(unit?.root ?? (sourceLocation ? path.relative(process.cwd(), sourceLocation.file) : "solc"));
+      if (!sourceLocation || sourceLocation.start < 0) return `  ${type}: ${message}`;
+      const { file, start } = sourceLocation;
+      const body = unit?.bodies.find(
+        (body) => body.start <= start && start < body.start + Buffer.byteLength(body.text),
+      );
+      const site = body?.site
+        ? advance(body.site, body.text, start - body.start)
+        : advance({ file, line: 1, column: 1 }, result.sources[file] ?? "", start);
+      return `  ${format(site, process.cwd())}: ${type}: ${message}`;
+    });
+    throw new Error(`${[...owners].join(", ")}: solc rejected the lens\n${lines.join("\n")}`);
+  }
+
+  const artifacts: Record<string, Artifact | BuiltContract> = {};
+  const declarations: string[] = [];
+  const exports: string[] = [];
+  for (const { root, file, name } of targets) {
+    const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
+    const types = lensTypes.get(root);
+    if (types) {
+      artifacts[root] = { abi, bytecode, slots: types.slots };
+      const slot = types.slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
+      declarations.push(
+        `export declare const ${root}: Lens<${declaredType(types.input)}, ${declaredType(types.output)}, ${slot}>;`,
+      );
+      exports.push(`export const ${root} = compiled(${JSON.stringify(artifacts[root])});`);
+    } else {
+      artifacts[root] = { abi, bytecode, deployedBytecode };
+      declarations.push(
+        `export declare const ${root}: { readonly abi: ${literal(abi)}; readonly bytecode: Hex; readonly deployedBytecode: Hex };`,
+      );
+      exports.push(`export const ${root} = ${JSON.stringify(artifacts[root])};`);
+    }
+    files.set(`${root}.json`, `${JSON.stringify(artifacts[root], null, 2)}\n`);
+  }
+  const built = artifacts as { [name in keyof lenses]: lenses[name] extends ContractSource ? BuiltContract : Artifact };
 
   const header = "// Generated by buildLenses. Do not edit.";
   files.set("index.js", [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"));
   files.set(
     "index.d.ts",
-    [header, `import type { ArrayOf, Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
+    [
+      header,
+      'import type { Hex } from "viem";',
+      `import type { ArrayOf, Lens, Scalar, Struct } from "${RUNTIME}";`,
+      "",
+      ...declarations,
+      "",
+    ].join("\n"),
   );
 
   const extra = previous

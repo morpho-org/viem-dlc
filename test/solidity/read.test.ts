@@ -65,7 +65,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   let vaultB: Address;
 
   beforeAll(async () => {
-    anvil = await startAnvil();
+    anvil = await startAnvil(built.MockVault);
     vaultA = await anvil.deployVault(2n);
     vaultB = await anvil.deployVault(3n);
     await anvil.write(vaultA, "setBalances", [
@@ -225,6 +225,16 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       skipped: [],
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it("emits contracts whose deployed bytecode runs where setCode puts it", async () => {
+    const at = owner(5000);
+    await anvil.setCode(at, built.MockVault.deployedBytecode);
+    const client = createPublicClient({ chain: anvilChain, transport: http(anvil.url) });
+
+    expect(await client.readContract({ address: at, abi: built.MockVault.abi, functionName: "name" })).toBe(
+      "Mock Vault",
+    );
   });
 
   it("names a missing contract", async () => {

@@ -41,7 +41,7 @@ const CONSUMER = `import { createPublicClient, defineChain, http, type Address, 
 import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { balancesOf, positionOf, splitOf } from "lens-author";
+import { balancesOf, MockVault, positionOf, splitOf } from "lens-author";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
@@ -57,6 +57,7 @@ type _args = Expect<Equal<Parameters<typeof positionOf>[1]["args"], readonly Add
 type _contracts = Expect<Equal<Parameters<typeof positionOf>[1]["contracts"], { vault: Address }>>;
 type _merged = Expect<Equal<Parameters<typeof splitOf>[1]["contracts"], { source: Address; vault: Address }>>;
 type _results = Expect<Equal<typeof results, { shares: bigint; assets: bigint }[]>>;
+type _abi = Expect<Equal<Extract<(typeof MockVault)["abi"][number], { name: "adapters" }>["outputs"], readonly [{ readonly name: ""; readonly type: "address[]"; readonly internalType: "address[]" }]>>;
 type _key = Expect<Equal<Parameters<typeof balancesOf>[1]["args"], readonly { id: Hex; user: Address }[]>>;
 type _nested = Expect<
   Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly { token: Address; amount: bigint }[] }[]>
@@ -118,7 +119,7 @@ it("type-checks a clean author checkout before any build, and packs readers that
   run(TSC, ["--project", consumer], consumer);
 
   if (!requireAnvil()) return;
-  const anvil = await startAnvil();
+  const anvil = await startAnvil(JSON.parse(fs.readFileSync(path.join(author, "generated/MockVault.json"), "utf8")));
   try {
     const vault = await anvil.deployVault(4n);
     const owner = pad(toHex(7), { size: 20 });

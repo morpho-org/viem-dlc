@@ -1,6 +1,7 @@
 /** The Solidity the build emits, and how it refuses what it cannot build. */
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 
 import type { Abi } from "viem";
 import { describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import { buildLenses } from "../../src/solidity/build/index.js";
 import {
   address,
   bool,
+  contract,
   type Descriptor,
   type LensSource,
   type Struct,
@@ -17,7 +19,7 @@ import {
   view,
 } from "../../src/solidity/index.js";
 
-import { balancesOf, positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
+import { balancesOf, IVault, MockVault, positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
@@ -303,7 +305,7 @@ describe("what builds and what doesn't", () => {
   it("refuses exports that aren't lenses, naming each", () => {
     // @ts-expect-error the lenses module exports lenses only
     expect(() => build({ answer, Position, version: 7 })).toThrow(
-      "the lenses module exports lenses only, and these exports aren't: Position, version",
+      "the lenses module exports lenses and contracts only, and these exports aren't: Position, version",
     );
   });
 
@@ -358,6 +360,58 @@ describe("what builds and what doesn't", () => {
   });
 });
 
+describe("contracts", () => {
+  const file = "test/solidity/fixtures/author/src/contracts/MockVault.sol";
+  const artifacts = buildLenses(
+    {
+      MockVault,
+      IVault,
+      ViaUrl: contract(new URL("./fixtures/author/src/contracts/IVault.sol", import.meta.url), "IVault"),
+    },
+    `${OUT}-contracts`,
+  );
+
+  it("emits each exported contract's ABI as solc does, with its bytecode, typed as const", () => {
+    const solc: { compile(input: string, callbacks: object): string } = createRequire(import.meta.url)("solc");
+    const input = {
+      language: "Solidity",
+      sources: { [path.resolve(file)]: { content: fs.readFileSync(file, "utf8") } },
+      settings: { outputSelection: { "*": { MockVault: ["abi"] } } },
+    };
+    const output = JSON.parse(
+      solc.compile(JSON.stringify(input), { import: (unit: string) => ({ contents: fs.readFileSync(unit, "utf8") }) }),
+    );
+
+    expect(artifacts.MockVault.abi).toEqual(output.contracts[path.resolve(file)].MockVault.abi);
+    expect([artifacts.MockVault.bytecode, artifacts.MockVault.deployedBytecode]).toEqual([
+      expect.stringMatching(/^0x60/),
+      expect.stringMatching(/^0x60/),
+    ]);
+    expect(artifacts.ViaUrl).toEqual(artifacts.IVault);
+    expect(fs.readFileSync(`${OUT}-contracts/index.d.ts`, "utf8")).toContain(
+      'export declare const IVault: { readonly abi: readonly [{ readonly "inputs": readonly []; readonly "name": "adapters";',
+    );
+    expect(fs.readFileSync(`${OUT}-contracts/index.js`, "utf8")).toMatch(
+      /^export const MockVault = \{"abi":\[.*\],"bytecode":"0x.*","deployedBytecode":"0x.*"\};$/m,
+    );
+  });
+
+  it.each([
+    [
+      "a contract the file doesn't declare",
+      { Missing: contract("./fixtures/author/src/contracts/IVault.sol", "Nope") },
+      /IVault\.sol has no contract named Nope/,
+    ],
+    [
+      "a file that isn't there",
+      { Missing: contract("./fixtures/author/src/contracts/Nope.sol") },
+      "Missing: cannot read test/solidity/fixtures/author/src/contracts/Nope.sol",
+    ],
+  ])("refuses %s", (_, lenses, message) => {
+    expect(() => buildLenses(lenses, `${OUT}-contracts-refused`)).toThrow(message);
+  });
+});
+
 describe("check", () => {
   const out = `${OUT}-check`;
   const report = (...lines: string[]) =>
@@ -379,8 +433,8 @@ describe("check", () => {
       buildLenses({ sharesOf, answer: lens("answerOf(uint256 x)", {}, "return x + 43;") }, out, { check: true }),
     ).toThrow(
       report(
-        `missing: ${out}/sharesOf.json`,
         `stale: ${out}/answer.sol`,
+        `missing: ${out}/sharesOf.json`,
         `stale: ${out}/answer.json`,
         `stale: ${out}/index.js`,
       ),

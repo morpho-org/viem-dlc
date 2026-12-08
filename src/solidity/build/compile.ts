@@ -15,18 +15,33 @@ export const SOLC_RANGE = "^0.8.24";
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
   metadata: { bytecodeHash: "none", appendCBOR: false },
-  outputSelection: { "*": { "*": ["abi", "evm.bytecode.object"] } },
 };
 
-export type SolcError = { severity: string; type: string; message: string; sourceLocation?: { start: number } };
+export type SolcError = {
+  severity: string;
+  type: string;
+  message: string;
+  sourceLocation?: { file: string; start: number };
+};
 
-type Solc = { version(): string; compile(input: string): string };
+export type Compiled = { abi: Abi; bytecode: Hex; deployedBytecode: Hex };
+
+type Solc = {
+  version(): string;
+  compile(input: string, callbacks: { import(file: string): { contents: string } | { error: string } }): string;
+};
 
 /** The part of solc's standard JSON output the build reads. */
 type SolcOutput = {
   errors?: SolcError[];
-  contracts: Record<string, Record<string, { abi: Abi; evm: { bytecode: { object: string } } }>>;
+  contracts?: Record<
+    string,
+    Record<string, { abi: Abi; evm: { bytecode: { object: string }; deployedBytecode: { object: string } } }>
+  >;
 };
+
+/** A cache entry: the contracts, and the hash of every file solc imported from disk to build them. */
+type Entry = { imports: Record<string, string>; compiled: Record<string, Compiled> };
 
 let solc: Solc | undefined;
 
@@ -49,38 +64,77 @@ export function solcVersion(): string {
   return solc.version();
 }
 
-/** Compiles `source`, one source unit, to its contract named `contract`. */
-export function compile(
-  contract: string,
-  source: string,
-  cacheDir: string,
-  evmVersion = "cancun",
-): { abi: Abi; bytecode: Hex } | { errors: SolcError[] } {
-  const settings = { ...SETTINGS, evmVersion };
-  const key = createHash("sha256")
-    .update(JSON.stringify([solcVersion(), settings, contract, source]))
-    .digest("hex");
-  const file = path.join(cacheDir, `${key}.json`);
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** Reads a source unit solc imports: units are absolute paths. */
+const read = (file: string) => {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Compiles `sources` (absolute path to content) in one solc pass, reading what they import from
+ * disk, and returns each of `contracts` by `file:name`. On failure, `sources` holds every unit solc
+ * saw, so errors can be placed.
+ */
+export function compile(
+  sources: Record<string, string>,
+  contracts: readonly { file: string; name: string }[],
+  { cacheDir, evmVersion = "cancun" }: { cacheDir: string; evmVersion?: string | undefined },
+): { compiled: Record<string, Compiled> } | { errors: SolcError[]; sources: Record<string, string> } {
+  const outputSelection: Record<string, Record<string, string[]>> = {};
+  for (const { file, name } of contracts)
+    outputSelection[file] = {
+      ...outputSelection[file],
+      [name]: ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
+    };
+  const settings = { ...SETTINGS, evmVersion, outputSelection };
+  const cached = path.join(cacheDir, `${hash(JSON.stringify([solcVersion(), settings, sources]))}.json`);
+  try {
+    const entry: Entry = JSON.parse(fs.readFileSync(cached, "utf8"));
+    if (Object.entries(entry.imports).every(([file, digest]) => hash(read(file) ?? "") === digest))
+      return { compiled: entry.compiled };
   } catch {}
 
   solc ??= load();
-  const unit = `${contract}.sol`;
+  const imported: Record<string, string> = {};
+  const input = {
+    language: "Solidity",
+    sources: Object.fromEntries(Object.entries(sources).map(([file, content]) => [file, { content }])),
+    settings,
+  };
   const output: SolcOutput = JSON.parse(
-    solc.compile(JSON.stringify({ language: "Solidity", sources: { [unit]: { content: source } }, settings })),
+    solc.compile(JSON.stringify(input), {
+      import(file) {
+        const contents = read(file);
+        if (contents === undefined) return { error: `cannot read ${file}` };
+        imported[file] = contents;
+        return { contents };
+      },
+    }),
   );
   const errors = (output.errors ?? []).filter((error) => error.severity === "error");
-  if (errors.length > 0) return { errors };
-  const compiled = output.contracts[unit]?.[contract];
-  if (!compiled) throw new Error(`solc compiled no contract ${contract} in ${unit}`);
-  const bytecode: Hex = `0x${compiled.evm.bytecode.object}`;
-  const artifact = { abi: compiled.abi, bytecode };
+  if (errors.length > 0) return { errors, sources: { ...sources, ...imported } };
+
+  const compiled: Record<string, Compiled> = {};
+  for (const { file, name } of contracts) {
+    const found = output.contracts?.[file]?.[name];
+    if (!found) throw new Error(`${file} has no contract named ${name}`);
+    compiled[`${file}:${name}`] = {
+      abi: found.abi,
+      bytecode: `0x${found.evm.bytecode.object}`,
+      deployedBytecode: `0x${found.evm.deployedBytecode.object}`,
+    };
+  }
 
   fs.mkdirSync(cacheDir, { recursive: true });
   // Renamed into place, so a concurrent build never reads half an entry.
-  const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(artifact));
-  fs.renameSync(temporary, file);
-  return artifact;
+  const temporary = `${cached}.${process.pid}.tmp`;
+  const imports = Object.fromEntries(Object.entries(imported).map(([file, content]) => [file, hash(content)]));
+  fs.writeFileSync(temporary, JSON.stringify({ imports, compiled } satisfies Entry));
+  fs.renameSync(temporary, cached);
+  return { compiled };
 }

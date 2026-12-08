@@ -1,15 +1,13 @@
 /**
- * One Anvil per test file, on a port Anvil binds itself, with the vault fixture compiled by the
- * same solc the build uses.
+ * One Anvil per test file, on a port Anvil binds itself.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
+  type Abi,
   type Address,
   createPublicClient,
+  createTestClient,
   createWalletClient,
   type Hash,
   type Hex,
@@ -18,8 +16,6 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
-
-import { compile } from "../../../src/solidity/build/compile.js";
 
 const ANVIL_ACCOUNT_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
@@ -74,18 +70,12 @@ const notYet = (cause: unknown): undefined => {
   throw cause;
 };
 
-const compiled = compile(
-  "MockVault",
-  fs.readFileSync(fileURLToPath(new URL("../fixtures/MockVault.sol", import.meta.url)), "utf8"),
-  path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
-);
-if ("errors" in compiled) throw new Error(JSON.stringify(compiled.errors));
-const mockVault = compiled;
-
-export async function startAnvil() {
+/** Starts Anvil, deploying and writing to `vault`: the fixture's `MockVault`, as the lens build emits it. */
+export async function startAnvil(vault: { abi: Abi; bytecode: Hex }) {
   const { child, port } = await listen();
   const url = `http://127.0.0.1:${port}`;
   const client = createPublicClient({ chain: foundry, transport: http(url), pollingInterval: 10 });
+  const testClient = createTestClient({ chain: foundry, mode: "anvil", transport: http(url) });
   const wallet = createWalletClient({
     chain: foundry,
     transport: http(url),
@@ -108,14 +98,15 @@ export async function startAnvil() {
     url,
     /** Deploys a `MockVault` at `rate` assets per share. */
     async deployVault(rate: bigint): Promise<Address> {
-      const hash = await wallet.deployContract({ abi: mockVault.abi, bytecode: mockVault.bytecode, args: [rate] });
+      const hash = await wallet.deployContract({ abi: vault.abi, bytecode: vault.bytecode, args: [rate] });
       return (await mined(hash)).contractAddress!;
     },
     async write(address: Address, functionName: string, args: readonly unknown[]): Promise<bigint> {
-      const hash = await wallet.writeContract({ address, abi: mockVault.abi, functionName, args });
+      const hash = await wallet.writeContract({ address, abi: vault.abi, functionName, args });
       return (await mined(hash)).blockNumber;
     },
     getCode: (address: Address): Promise<Hex | undefined> => client.getCode({ address }),
+    setCode: (address: Address, bytecode: Hex) => testClient.setCode({ address, bytecode }),
     stop: () => void child.kill(),
   };
 }

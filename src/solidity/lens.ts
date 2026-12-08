@@ -1,4 +1,4 @@
-import type { Abi, AbiParameterToPrimitiveType, Address, Client } from "viem";
+import type { Abi, AbiParameterToPrimitiveType, Address, Client, Hex } from "viem";
 
 import type { ReadLensParameters } from "../actions/read-lens.js";
 
@@ -118,7 +118,9 @@ export type BuiltLens<source> =
   source extends LensSource<infer input, infer output, infer slot> ? Lens<input, output, slot> : never;
 
 /** The built types of a lenses module's exports: `Built<typeof import('./lenses.ts')>`. */
-export type Built<module> = { [name in keyof module]: BuiltLens<module[name]> };
+export type Built<module> = {
+  [name in keyof module]: module[name] extends ContractSource ? BuiltContract : BuiltLens<module[name]>;
+};
 
 /** The slots a `.using` record declares: its ABIs' names, and every child's slots. */
 type Slots<using> = {
@@ -148,7 +150,35 @@ const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
 const renamed = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
 
 export const isStruct = (value: Definition["using"][string]): value is Struct =>
-  !Array.isArray(value) && "kind" in value;
+  !Array.isArray(value) && "kind" in value && value.kind === "struct";
+
+/** A contract, interface or library in a `.sol` file, as `contract()` recorded it. */
+export interface ContractSource<name extends string = string> {
+  readonly kind: "contract";
+  /** As given: relative to the module that called `contract()`, absolute, or a `file:` URL. */
+  readonly path: string;
+  /** The contract's name; the file's basename when not given. */
+  readonly name: name | undefined;
+  /** The stack where `contract()` was called, to resolve a relative path against its module. */
+  readonly stack: string;
+}
+
+export const isContract = (value: unknown): value is ContractSource =>
+  typeof value === "object" && value !== null && "kind" in value && value.kind === "contract";
+
+/**
+ * A contract, interface or library from a `.sol` file. `path` is relative to the calling module, or
+ * a `URL`; `name` defaults to the file's basename. The file may import others by relative path.
+ * Export it from the lenses module to get its ABI and bytecode from the build.
+ */
+export function contract<const name extends string = string>(path: string | URL, name?: name): ContractSource<name> {
+  const site: { stack?: string } = {};
+  Error.captureStackTrace(site, contract);
+  return { kind: "contract", path: path instanceof URL ? path.href : path, name, stack: site.stack ?? "" };
+}
+
+/** What the build makes of an exported contract. */
+export type BuiltContract = { abi: Abi; bytecode: Hex; deployedBytecode: Hex };
 
 /** A slot rename, as `.using` records it: `undefined` keeps the slot's name. */
 export type Rename = Readonly<Record<string, string | undefined>>;

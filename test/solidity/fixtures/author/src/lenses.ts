@@ -1,6 +1,10 @@
-import { address, array, bool, bytes32, struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
+import { address, array, bool, bytes32, contract, struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
 
 import { vaultAbi } from "./vault.ts";
+
+/** The vault the tests deploy, and the interface it implements, which it imports. */
+export const MockVault = contract("./contracts/MockVault.sol");
+export const IVault = contract("./contracts/IVault.sol");
 
 const Position = struct("Position", { shares: uint256, assets: uint256 });
 
