@@ -1,5 +1,6 @@
 /** The Solidity the build emits, and how it refuses what it cannot build. */
 import fs from "node:fs";
+import { createRequire } from "node:module";
 
 import type { Abi } from "viem";
 import { describe, expect, it } from "vitest";
@@ -358,6 +359,20 @@ describe("check", () => {
     );
     expect(fs.readFileSync(`${out}/answer.sol`, "utf8")).toContain("return x + 42;");
     expect(fs.existsSync(`${out}/sharesOf.json`)).toBe(false);
+  });
+
+  it("reports every lens stale when solc's version changes", () => {
+    buildLenses({ sharesOf, answer }, out);
+    const solc: { version(): string } = createRequire(import.meta.url)("solc");
+    const version = solc.version;
+    solc.version = () => "0.8.99+commit.00000000";
+    try {
+      expect(() => buildLenses({ sharesOf, answer }, out, { check: true })).toThrow(
+        report(`stale: ${out}/sharesOf.sol`, `stale: ${out}/answer.sol`),
+      );
+    } finally {
+      solc.version = version;
+    }
   });
 
   it("removes the files of a removed lens, and check mode names them", () => {

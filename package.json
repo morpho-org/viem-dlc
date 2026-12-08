@@ -104,7 +104,7 @@
   "peerDependencies": {
     "@upstash/redis": "^1.0.0",
     "@vercel/blob": "^2.3.0",
-    "solc": "0.8.36",
+    "solc": "^0.8.24",
     "viem": "^2.43.0"
   },
   "peerDependenciesMeta": {

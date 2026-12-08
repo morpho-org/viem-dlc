@@ -800,8 +800,10 @@ buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
 ```
 
 `buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every export must be a
-lens, and each is a root; type-only exports are fine. It needs `solc@0.8.36`, an optional peer dependency, and caches
-compiles by content in `node_modules/.cache/viem-dlc-solidity`.
+lens, and each is a root; type-only exports are fine. It compiles with the solc your project
+installs, an optional peer dependency (solc `^0.8.24`), and caches compiles by content in
+`node_modules/.cache/viem-dlc-solidity`. The compiler's version is part of the cache key and of each
+generated `.sol` header, so `check` reports a version change.
 
 It refuses, naming the export: a slot whose ABIs differ between a parent and a child or between two
 children (ABIs merge when they declare the same interface, whatever their key order), a rename of a

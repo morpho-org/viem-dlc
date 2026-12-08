@@ -1,6 +1,6 @@
 /**
- * solc behind a content-addressed cache. solc is an optional peer dependency, loaded on a cache miss
- * only, so a warm cache needs no compiler.
+ * solc behind a content-addressed cache. solc is an optional peer dependency: the build uses the one
+ * the project installs, and its version is part of the cache key.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -9,7 +9,8 @@ import path from "node:path";
 
 import type { Abi, Hex } from "viem";
 
-export const SOLC_VERSION = "0.8.36";
+/** The oldest solc the generated code compiles with: the first to know the default EVM version, Cancun. */
+export const SOLC_RANGE = "^0.8.24";
 
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
@@ -35,13 +36,17 @@ function load(): Solc {
     loaded = createRequire(import.meta.url)("solc");
   } catch (cause) {
     throw new Error(
-      `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@${SOLC_VERSION} as a devDependency.`,
+      `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@"${SOLC_RANGE}" as a devDependency.`,
       { cause },
     );
   }
-  if (!loaded.version().startsWith(`${SOLC_VERSION}+`))
-    throw new Error(`lenses build with solc ${SOLC_VERSION}, and solc ${loaded.version()} is installed`);
   return loaded;
+}
+
+/** The installed solc's version, like `0.8.36+commit.5b8e7ff0.Emscripten.clang`. */
+export function solcVersion(): string {
+  solc ??= load();
+  return solc.version();
 }
 
 /** Compiles `source`, one source unit, to its contract named `contract`. */
@@ -53,7 +58,7 @@ export function compile(
 ): { abi: Abi; bytecode: Hex } | { errors: SolcError[] } {
   const settings = { ...SETTINGS, evmVersion };
   const key = createHash("sha256")
-    .update(JSON.stringify([SOLC_VERSION, settings, contract, source]))
+    .update(JSON.stringify([solcVersion(), settings, contract, source]))
     .digest("hex");
   const file = path.join(cacheDir, `${key}.json`);
   try {
