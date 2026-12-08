@@ -15,7 +15,8 @@ export type BuildOptions = {
   cacheDir?: string;
 };
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+/** Every generated name contains `$`, which author names cannot. */
+const CONTRACT = "$Lens";
 const RUNTIME = "@morpho-org/viem-dlc/solidity";
 
 const outputType = (output: Output) =>
@@ -84,16 +85,16 @@ function emit(name: string, lens: unknown, abis: readonly Abi[]) {
       structs.set(struct, declaration);
     }
     visiting.delete(lens);
-    const base = `$${definition.item.name}`;
+    const base = `${definition.item.name}$`;
     let helper = base;
-    for (let n = 1; [...helpers.values()].includes(helper); n++) helper = `${base}_${n}`;
+    for (let n = 1; [...helpers.values()].includes(helper); n++) helper = `${base}${n}`;
     helpers.set(lens, helper);
   };
   visit(root, [name]);
 
   const slots = [...used].sort((a, b) => a - b);
   const interfaces = new Map<Abi, string>();
-  for (const slot of slots) if (!interfaces.has(abis[slot]!)) interfaces.set(abis[slot]!, `I${interfaces.size}`);
+  for (const slot of slots) if (!interfaces.has(abis[slot]!)) interfaces.set(abis[slot]!, `$I${interfaces.size}`);
   const iface = (slot: number) => interfaces.get(abis[slot]!)!;
   const { signature, item, output } = definitionOf(root)!;
   const input = item.inputs[0]!;
@@ -104,7 +105,7 @@ function emit(name: string, lens: unknown, abis: readonly Abi[]) {
     `pragma solidity ${SOLC_VERSION};`,
     "",
     ...[...interfaces].map(([abi, id]) => `${interfaceOf(id, abi)}\n`),
-    `contract ${name} {`,
+    `contract ${CONTRACT} {`,
     ...[...structs.values()].map((declaration) => `  ${declaration}`),
     ...slots.map((slot) => `  ${iface(slot)} private immutable $slot${slot};`),
     "",
@@ -156,12 +157,12 @@ export function buildLenses(
   for (const [name, lens] of Object.entries(lenses)) {
     const abis = contractsOf(lens) ?? (definitionOf(lens) ? [] : undefined);
     if (!abis) continue;
-    if (!IDENTIFIER.test(name)) throw new Error(`${name}: an export's name must be a Solidity identifier`);
+    if (name === "default") throw new Error("default: export each lens by name");
     const { solidity, slots, bodies, signature, output } = emit(name, lens, abis);
     const file = path.join(outDir, `${name}.sol`);
     fs.writeFileSync(file, solidity);
 
-    const compiled = compile(name, solidity, cacheDir);
+    const compiled = compile(CONTRACT, solidity, cacheDir);
     if ("errors" in compiled) {
       const where = (error: SolcError) => {
         const start = error.sourceLocation?.start ?? -1;

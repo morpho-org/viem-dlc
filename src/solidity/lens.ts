@@ -128,7 +128,8 @@ export const int64 = scalar("int64");
 export const int128 = scalar("int128");
 export const int256 = scalar("int256");
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+/** A name an author gives the generated Solidity. Generated names all contain `$`, so no author name can. */
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
 
 /** A named struct output; its fields are ABI tuple components in key order. */
 export function struct<const name extends string, const fields extends Record<string, Scalar>>(
@@ -153,12 +154,19 @@ export function view<const signature extends string, const output extends Output
 ) {
   const item = parseAbiItem(`function ${signature}` as string) as AbiFunction;
   const input = item.inputs[0];
-  if (item.inputs.length !== 1 || !input?.name || input.type.startsWith("tuple"))
+  if (
+    item.inputs.length !== 1 ||
+    !IDENTIFIER.test(item.name) ||
+    !IDENTIFIER.test(input?.name ?? "") ||
+    input!.type.startsWith("tuple")
+  )
     throw new Error(`view('${signature}'): a lens takes exactly one named input of an elementary or array type`);
 
   return {
     using: (using: Readonly<Record<string, Contract | { connect(client: Client): unknown }>>) =>
       function body(strings: TemplateStringsArray, ...substitutions: never[]): Lens<signature, output> {
+        const misnamed = Object.keys(using).find((alias) => !IDENTIFIER.test(alias));
+        if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
         if (substitutions.length > 0)
           throw new Error(`${signature}: \${} substitutions are refused; pass values through .using({ ... })`);
         const site: { stack?: string } = {};

@@ -72,19 +72,19 @@ describe("emitted source", () => {
   });
 
   it("emits one helper per descriptor object", () => {
-    expect(count(solidity("sharedFor"), "function $sharesOf(")).toBe(1);
-    expect(solidity("sharedFor")).toContain("first = $sharesOf;");
-    expect(solidity("sharedFor")).toContain("second = $sharesOf;");
-    expect(count(solidity("separateFor"), "function $sharesOf(")).toBe(1);
-    expect(count(solidity("separateFor"), "function $sharesOf_1(")).toBe(1);
+    expect(count(solidity("sharedFor"), "function sharesOf$(")).toBe(1);
+    expect(solidity("sharedFor")).toContain("first = sharesOf$;");
+    expect(solidity("sharedFor")).toContain("second = sharesOf$;");
+    expect(count(solidity("separateFor"), "function sharesOf$(")).toBe(1);
+    expect(count(solidity("separateFor"), "function sharesOf$1(")).toBe(1);
   });
 
   it("declares each helper's own aliases, so one name can mean different contracts", () => {
     const text = solidity("splitFor");
     const [, child, parent] = text.split(/\n {2}\/\/ /);
-    expect(child).toMatch(/^sharesOf\(address owner\)[\s\S]*I0 vault = \$slot1;/);
-    expect(parent).toMatch(/^splitOf\(address owner\)[\s\S]*I0 vault = \$slot0;/);
-    expect(text).toContain("constructor(I0 slot0, I0 slot1) {");
+    expect(child).toMatch(/^sharesOf\(address owner\)[\s\S]*\$I0 vault = \$slot1;/);
+    expect(parent).toMatch(/^splitOf\(address owner\)[\s\S]*\$I0 vault = \$slot0;/);
+    expect(text).toContain("constructor($I0 slot0, $I0 slot1) {");
     expect(artifacts.splitFor!.abi.find((item) => item.type === "constructor")).toMatchObject({
       inputs: [{ type: "address" }, { type: "address" }],
     });
@@ -93,9 +93,9 @@ describe("emitted source", () => {
   it("copies each body verbatim, before one external function", () => {
     const text = solidity("positionFor");
     expect(text).toContain(
-      "    I0 vault = $slot0;\n    function (address) internal view returns (uint256) sharesOf = $sharesOf;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  }",
+      "    $I0 vault = $slot0;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  }",
     );
-    expect(count(text.slice(text.indexOf("contract positionFor")), " external ")).toBe(1);
+    expect(count(text.slice(text.indexOf("contract $Lens")), " external ")).toBe(1);
     expect(artifacts.positionFor!.abi.filter((item) => item.type === "function")).toMatchObject([
       { name: "positionOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }] },
     ]);
@@ -107,7 +107,7 @@ describe("emitted source", () => {
       outputs: [
         {
           type: "tuple",
-          internalType: "struct orderedFor.Ordered",
+          internalType: "struct $Lens.Ordered",
           components: [{ name: "z" }, { name: "a" }, { name: "m" }],
         },
       ],
@@ -191,5 +191,39 @@ describe("refusals", () => {
     );
     expect(() => view("f(uint256 x, uint256 y)" as string, uint256)).toThrow(/exactly one named input/);
     expect(() => view("f(uint256)", uint256)).toThrow(/exactly one named input/);
+  });
+});
+
+describe("names", () => {
+  const Position = struct("Position", { shares: uint256, assets: uint256 });
+  /** An export, its contract and its entry point can share a name, and authors can name things like generated ones. */
+  const named = {
+    balanceOf: withVault(
+      (vault) => view("balanceOf(address owner)", uint256).using({ vault })`
+      return vault.balanceOf(owner);
+    `,
+    ),
+    Position: withVault(
+      (I0) => view("positionOf(address slot0)", Position).using({ I0, sharesOf: sharesFor(I0) })`
+      uint256 shares = sharesOf(slot0);
+      return Position(shares, I0.convertToAssets(shares));
+    `,
+    ),
+  };
+
+  it("never collides with generated names", () => {
+    const artifacts = buildLenses(named, `${OUT}-names`);
+
+    expect(artifacts.balanceOf!.abi).toContainEqual(expect.objectContaining({ type: "function", name: "balanceOf" }));
+    expect(artifacts.Position!.abi).toContainEqual(expect.objectContaining({ type: "function", name: "positionOf" }));
+  });
+
+  it("refuses author names with $, which generated names use", () => {
+    expect(() => struct("$Lens", { x: uint256 })).toThrow(/not a Solidity identifier/);
+    expect(() => view("f$(uint256 x)", uint256)).toThrow(/exactly one named input/);
+    expect(() => view("f(uint256 $x)", uint256)).toThrow(/exactly one named input/);
+    expect(() => view("f(uint256 x)", uint256).using({ $I0: answer })`return x;`).toThrow(
+      /\.using\(\{ \$I0 \}\) is not a name without \$/,
+    );
   });
 });
