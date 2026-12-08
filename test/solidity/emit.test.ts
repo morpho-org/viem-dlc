@@ -52,12 +52,9 @@ const broken = view("brokenOf(address owner)", uint256).using({ vault: vaultAbi 
   `;
 
 describe("emitted source", () => {
-  const artifacts = buildLenses(
-    { positionOf, splitOf, shared, pair, inherited, ratio, ordered, answer, notALens: uint256, alsoNot: 7 },
-    OUT,
-  );
+  const artifacts = buildLenses({ positionOf, splitOf, shared, pair, inherited, ratio, ordered, answer }, OUT);
 
-  it("builds every exported lens, and ignores other exports", () => {
+  it("builds every exported lens", () => {
     expect(Object.keys(artifacts)).toEqual([
       "positionOf",
       "splitOf",
@@ -261,6 +258,12 @@ describe("refusals", () => {
     );
     expect(() => sharesOf.using({ vault: "a" }).using({ a: "b" } as never)).toThrow(
       "sharesOf(address owner): rename a lens's slots in one .using({ ... })",
+    );
+  });
+
+  it("refuses exports that aren't lenses, naming each", () => {
+    expect(build({ answer, Position: struct("Position", { x: uint256 }), version: 7 })).toThrow(
+      "the lenses module exports lenses only, and these exports aren't: Position, version",
     );
   });
 

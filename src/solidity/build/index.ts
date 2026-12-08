@@ -162,9 +162,9 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
 }
 
 /**
- * Builds the lenses `lenses` exports into `outDir`. Pass the module namespace: every exported lens
- * is a root, and other exports are ignored. Per root it writes a readable `<name>.sol` and its
- * compiled `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at.
+ * Builds the lenses `lenses` exports into `outDir`. Pass the module namespace: every export must be
+ * a lens, and each is a root. Per root it writes a readable `<name>.sol` and its compiled
+ * `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at.
  *
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
  * there, and throws listing the files that are stale or missing.
@@ -178,14 +178,16 @@ export function buildLenses(
     evmVersion,
   }: BuildOptions = {},
 ): Record<string, Artifact> {
+  const others = Object.keys(lenses).filter((name) => !sourceOf(lenses[name]));
+  if (others.length > 0)
+    throw new Error(`the lenses module exports lenses only, and these exports aren't: ${others.join(", ")}`);
   if (!check) fs.mkdirSync(outDir, { recursive: true });
   const files = new Map<string, string>();
   const artifacts: Record<string, Artifact> = {};
   const declarations: string[] = [];
   const exports: string[] = [];
   for (const [name, lens] of Object.entries(lenses)) {
-    const root = sourceOf(lens);
-    if (!root) continue;
+    const root = sourceOf(lens)!;
     if (name === "default") throw new Error("default: export each lens by name");
     const { solidity, slots, bodies, signature, output } = emit(name, root, outDir);
     const file = path.join(outDir, `${name}.sol`);
