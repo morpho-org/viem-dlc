@@ -24,7 +24,7 @@ import { compile } from "../../../src/solidity/build/compile.js";
 
 const ANVIL_ACCOUNT_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
-export const hasAnvil = (() => {
+const hasAnvil = (() => {
   try {
     execFileSync("anvil", ["--version"], { stdio: "ignore" });
     return true;
@@ -75,13 +75,12 @@ const notYet = (cause: unknown): undefined => {
   throw cause;
 };
 
-const vault = compile(
+const mockVault = compile(
   "MockVault",
   fs.readFileSync(fileURLToPath(new URL("../fixtures/MockVault.sol", import.meta.url)), "utf8"),
   path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
 );
-if ("errors" in vault) throw new Error(JSON.stringify(vault.errors));
-export const mockVault = vault;
+if ("errors" in mockVault) throw new Error(JSON.stringify(mockVault.errors));
 
 export async function startAnvil() {
   const { child, port } = await listen();
@@ -107,7 +106,6 @@ export async function startAnvil() {
 
   return {
     url,
-    client,
     /** Deploys a `MockVault` at `rate` assets per share. */
     async deployVault(rate: bigint): Promise<Address> {
       const hash = await wallet.deployContract({ abi: mockVault.abi, bytecode: mockVault.bytecode, args: [rate] });
