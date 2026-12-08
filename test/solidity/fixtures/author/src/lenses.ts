@@ -1,4 +1,4 @@
-import { bool, struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
+import { address, array, bool, bytes32, struct, uint256, view } from "@morpho-org/viem-dlc/solidity";
 
 import { vaultAbi } from "./vault.ts";
 
@@ -32,4 +32,22 @@ export const exposureOf = view("exposureOf(address owner)", Exposure).using({ va
       cap: vault.config(id).cap,
       enabled: vault.market(id).config.enabled && sharesOf(owner) > 0
     });
+  `;
+
+const Key = struct("Key", { id: bytes32, user: address });
+const Leg = struct("Leg", { token: address, amount: uint256 });
+const Balances = struct("Balances", { total: uint256, legs: array(Leg) });
+
+/** A struct input and a root array of structs. */
+export const legsOf = view("legsOf(Key key)", array(Leg)).using({ Key, vault: vaultAbi })`
+    Leg[] memory legs = new Leg[](2);
+    legs[0] = Leg({ token: address(vault), amount: vault.balanceOf(key.user) });
+    legs[1] = Leg({ token: key.user, amount: uint256(key.id) });
+    return legs;
+  `;
+
+/** A struct input, through a child, and a struct holding an array of structs. */
+export const balancesOf = view("balancesOf(Key key)", Balances).using({ Key, legsOf })`
+    Leg[] memory legs = legsOf(key);
+    return Balances({ total: legs[0].amount + legs[1].amount, legs: legs });
   `;

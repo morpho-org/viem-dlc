@@ -1,56 +1,91 @@
-import type { Abi, AbiFunction, AbiParameter, AbiParameterToPrimitiveType, Address, Client, ParseAbiItem } from "viem";
-import { parseAbiItem } from "viem";
+import type { Abi, AbiParameterToPrimitiveType, Address, Client } from "viem";
 
 import type { ReadLensParameters } from "../actions/read-lens.js";
 
-export type Scalar<type extends string = string> = { readonly kind: "scalar"; readonly type: type };
-export type Struct<name extends string = string, fields extends Record<string, Scalar> = Record<string, Scalar>> = {
+/** An elementary Solidity type: `scalar("uint96")`, or one of the named ones below. */
+export interface Scalar<type extends string = string> {
+  readonly kind: "scalar";
+  readonly type: type;
+}
+/** A named Solidity struct; its fields are ABI tuple components in key order. */
+export interface Struct<name extends string = string, fields extends Fields = Fields> {
   readonly kind: "struct";
   readonly name: name;
   readonly fields: fields;
-};
-export type Output = Scalar | Struct;
+}
+/** A dynamic Solidity array: `array(address)` is `address[]`. */
+export interface ArrayOf<of extends Descriptor = Descriptor> {
+  readonly kind: "array";
+  readonly of: of;
+}
+export type Fields = { readonly [field: string]: Descriptor };
+/** A Solidity type a lens takes or returns: elementary, a struct, or an array of either. */
+export type Descriptor = Scalar | Struct | ArrayOf;
 
-type Inputs<signature extends string> =
-  ParseAbiItem<`function ${signature}`> extends { inputs: infer inputs } ? inputs : never;
+/** A value of `descriptor`'s type, as viem encodes and decodes it. */
+export type Value<descriptor> =
+  descriptor extends ArrayOf<infer of>
+    ? readonly Value<of>[]
+    : descriptor extends Struct<string, infer fields>
+      ? { -readonly [name in keyof fields]: Value<fields[name]> }
+      : descriptor extends Scalar<infer type>
+        ? AbiParameterToPrimitiveType<{ type: type }>
+        : never;
 
-/** The one input a lens signature declares, as viem encodes it. */
-export type LensInput<signature extends string> =
-  Inputs<signature> extends readonly [infer input extends { type: string }]
-    ? AbiParameterToPrimitiveType<input>
-    : never;
-
-/** What a lens returns, as viem decodes it: a scalar's primitive, or a struct's named fields. */
-export type LensOutput<output extends Output> =
-  output extends Struct<string, infer fields>
-    ? { -readonly [name in keyof fields]: AbiParameterToPrimitiveType<{ type: fields[name]["type"] }> }
-    : output extends Scalar<infer type>
-      ? AbiParameterToPrimitiveType<{ type: type }>
-      : never;
+/** A signature's parts, when it declares exactly one named input. */
+type Signature<signature extends string> = signature extends `${infer name}(${infer type} ${infer param})`
+  ? `${name}${type}${param}` extends `${string}${" " | "," | "(" | ")"}${string}`
+    ? never
+    : { name: name; type: type; param: param }
+  : never;
 
 type CheckSignature<signature extends string> = string extends signature
   ? unknown
-  : [Inputs<signature>] extends [never]
-    ? "invalid lens signature: write it like 'sharesOf(address owner)'"
-    : Inputs<signature> extends readonly [{ name: string; type: infer type extends string }]
-      ? type extends `tuple${string}`
-        ? "a lens input is of an elementary or array type"
-        : unknown
-      : "a lens signature declares exactly one named input";
+  : [Signature<signature>] extends [never]
+    ? "a lens signature declares exactly one named input, like 'sharesOf(address owner)'"
+    : unknown;
 
-export type LensParameters<signature extends string, slot extends string> = Pick<
+type Elementary = "address" | "bool" | "string" | "bytes" | `bytes${number}` | `uint${number}` | `int${number}`;
+
+/** The descriptor a signature's type names: elementary, a struct in `structs`, or an array of either. */
+type TypeOf<type extends string, structs> = type extends `${infer of}[]`
+  ? TypeOf<of, structs> extends infer element extends Descriptor
+    ? [element] extends [never]
+      ? never
+      : ArrayOf<element>
+    : never
+  : type extends Elementary
+    ? Scalar<type>
+    : type extends keyof structs
+      ? structs[type] extends infer struct extends Descriptor
+        ? struct
+        : never
+      : never;
+
+type StructsOf<using> = {
+  [name in keyof using as using[name] extends Struct<infer struct> ? struct : never]: using[name];
+};
+
+type InputOf<signature extends string, using> =
+  Signature<signature> extends { type: infer type extends string } ? TypeOf<type, StructsOf<using>> : never;
+
+export type LensParameters<input extends Descriptor, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
   "blockNumber" | "blockTag" | "stateOverride" | "batch" | "cache"
 > & {
   /** One item per call of the lens's entry point. */
-  args: readonly LensInput<signature>[];
+  args: readonly Value<input>[];
 } & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
 /** A lens: a viem-style action over its items, through `readLens`. */
-export type Lens<signature extends string = string, output extends Output = Output, slot extends string = string> = (
+export type Lens<
+  input extends Descriptor = Descriptor,
+  output extends Descriptor = Descriptor,
+  slot extends string = string,
+> = (
   client: Client,
-  parameters: LensParameters<signature, slot>,
-) => Promise<{ results: LensOutput<output>[]; skipped: number[] }>;
+  parameters: LensParameters<input, slot>,
+) => Promise<{ results: Value<output>[]; skipped: number[] }>;
 
 declare const shape: unique symbol;
 
@@ -59,12 +94,12 @@ declare const shape: unique symbol;
  * `#lenses`, whose types are `Built<typeof import('./lenses.ts')>`.
  */
 export interface LensSource<
-  signature extends string = string,
-  output extends Output = Output,
+  input extends Descriptor = Descriptor,
+  output extends Descriptor = Descriptor,
   slot extends string = string,
 > {
   /** What the built lens is, for the types. Never set. */
-  readonly [shape]?: { signature: signature; output: output; slot: slot };
+  readonly [shape]?: { input: input; output: output; slot: slot };
   /**
    * This lens with some slots bound to the parent's slots of other names:
    * `sharesOf.using({ vault: 'source' })`. Renames chain, and an `undefined` name keeps the slot's.
@@ -72,7 +107,7 @@ export interface LensSource<
   using<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
   ): LensSource<
-    signature,
+    input,
     output,
     { [name in slot]: name extends keyof rename ? (rename[name] extends string ? rename[name] : name) : name }[slot]
   >;
@@ -80,7 +115,7 @@ export interface LensSource<
 
 /** The built lens a source lens becomes. */
 export type BuiltLens<source> =
-  source extends LensSource<infer signature, infer output, infer slot> ? Lens<signature, output, slot> : never;
+  source extends LensSource<infer input, infer output, infer slot> ? Lens<input, output, slot> : never;
 
 /** The built types of a lenses module's exports: `Built<typeof import('./lenses.ts')>`. */
 export type Built<module> = { [name in keyof module]: BuiltLens<module[name]> };
@@ -89,7 +124,7 @@ export type Built<module> = { [name in keyof module]: BuiltLens<module[name]> };
 type Slots<using> = {
   [name in keyof using]: using[name] extends Abi
     ? name & string
-    : using[name] extends LensSource<string, Output, infer slot>
+    : using[name] extends LensSource<Descriptor, Descriptor, infer slot>
       ? slot
       : never;
 }[keyof using];
@@ -97,11 +132,13 @@ type Slots<using> = {
 /** What `view`, `.using` and the template recorded. The build reads it; nothing at runtime does. */
 export type Definition = {
   signature: string;
-  item: AbiFunction;
-  /** The one input of `item`. */
-  input: AbiParameter;
-  output: Output;
-  using: Readonly<Record<string, Abi | LensSource>>;
+  /** The entry point's name. */
+  name: string;
+  /** The input's name. */
+  param: string;
+  input: Descriptor;
+  output: Descriptor;
+  using: Readonly<Record<string, Abi | LensSource | Struct>>;
   body: string;
   /** The stack where the template was written, to map solc errors back to it. */
   stack: string;
@@ -109,6 +146,9 @@ export type Definition = {
 
 const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
 const renamed = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
+
+export const isStruct = (value: Definition["using"][string]): value is Struct =>
+  !Array.isArray(value) && "kind" in value;
 
 /** A slot rename, as `.using` records it: `undefined` keeps the slot's name. */
 export type Rename = Readonly<Record<string, string | undefined>>;
@@ -120,14 +160,17 @@ export const sourceOf = (value: unknown): { definition: Definition; renames: rea
 };
 
 const sized = (n: string | undefined, step: number, max: number) =>
-  n === undefined || (!n.startsWith("0") && Number(n) % step === 0 && Number(n) <= max);
+  n !== undefined && !n.startsWith("0") && Number(n) % step === 0 && Number(n) <= max;
 
-/** An elementary Solidity type as a lens output or struct field: `scalar("uint96")`. */
-export function scalar<const type extends string>(type: type): Scalar<type> {
+const elementary = (type: string) => {
   const [, kind, n] = /^(address|bool|string|bytes|u?int)(\d+)?$/.exec(type) ?? [];
-  const valid =
-    kind === "bytes" ? sized(n, 1, 32) : kind === "int" || kind === "uint" ? sized(n, 8, 256) : n === undefined;
-  if (!kind || !valid) throw new Error(`scalar(${JSON.stringify(type)}): not an elementary Solidity type`);
+  if (kind === "bytes") return n === undefined || sized(n, 1, 32);
+  return kind === "int" || kind === "uint" ? sized(n, 8, 256) : kind !== undefined && n === undefined;
+};
+
+/** An elementary Solidity type as a lens input, output or struct field: `scalar("uint96")`. */
+export function scalar<const type extends string>(type: type): Scalar<type> {
+  if (!elementary(type)) throw new Error(`scalar(${JSON.stringify(type)}): not an elementary Solidity type`);
   return { kind: "scalar", type };
 }
 
@@ -150,18 +193,23 @@ export const int64 = scalar("int64");
 export const int128 = scalar("int128");
 export const int256 = scalar("int256");
 
+/** A dynamic array of `of`: `array(address)` is `address[]`, `array(Leg)` is `Leg[]`. */
+export function array<const of extends Descriptor>(of: of): ArrayOf<of> {
+  return { kind: "array", of };
+}
+
 /** A name an author gives the generated Solidity. Generated names all contain `$`, so no author name can. */
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
 
-/** A named struct output; its fields are ABI tuple components in key order. */
-export function struct<const name extends string, const fields extends Record<string, Scalar>>(
+/** A named struct, usable as a lens's output, in its signature once it is in `.using`, and in the body. */
+export function struct<const name extends string, const fields extends Fields>(
   name: name,
   fields: fields,
 ): Struct<name, fields> {
   if (!IDENTIFIER.test(name)) throw new Error(`struct(${JSON.stringify(name)}): not a Solidity identifier`);
   const names = Object.keys(fields);
-  if (names.length === 0 || names.some((field) => !IDENTIFIER.test(field) || fields[field]?.kind !== "scalar"))
-    throw new Error(`struct ${name}: fields are named scalars, like { shares: uint256 }`);
+  if (names.length === 0 || names.some((field) => !IDENTIFIER.test(field)))
+    throw new Error(`struct ${name}: fields are named descriptors, like { shares: uint256 }`);
   return { kind: "struct", name, fields };
 }
 
@@ -180,47 +228,54 @@ function source(found: Definition, renames: readonly Rename[] = []): LensSource 
 }
 
 /**
- * Declares a lens. `signature` is its one public function, with exactly one named input, and
- * `output` what it returns. `.using` names what the body reads: an ABI declares a slot, a contract
- * the caller names by address, and a lens is a child. The tagged template is the body: raw
- * Solidity, copied verbatim into the generated contract.
+ * Declares a lens. `signature` is its one public function, with exactly one named input whose type
+ * is elementary, a struct in `.using`, or an array of either; `output` is what it returns. `.using`
+ * names what the body reads: an ABI declares a slot, a contract the caller names by address; a lens
+ * is a child; a struct is declared for the signature and the body. The tagged template is the body:
+ * raw Solidity, copied verbatim into the generated contract.
  */
-export function view<const signature extends string, const output extends Output>(
+export function view<const signature extends string, const output extends Descriptor>(
   signature: signature & CheckSignature<signature>,
   output: output,
 ) {
-  const item = parseAbiItem(`function ${signature}` as string);
-  const input = item.type === "function" && item.inputs.length === 1 ? item.inputs[0] : undefined;
-  if (
-    item.type !== "function" ||
-    !IDENTIFIER.test(item.name) ||
-    !input ||
-    !IDENTIFIER.test(input.name ?? "") ||
-    input.type.startsWith("tuple")
-  )
-    throw new Error(`view('${signature}'): a lens takes exactly one named input of an elementary or array type`);
+  const [, name, type, param] = /^([A-Za-z_]\w*)\(([A-Za-z_]\w*(?:\[\])*) ([A-Za-z_]\w*)\)$/.exec(signature) ?? [];
+  if (!name || !type || !param)
+    throw new Error(`view('${signature}'): a lens takes exactly one named input, like 'sharesOf(address owner)'`);
 
   return {
-    using: <const using extends Readonly<Record<string, Abi | LensSource>>>(using: using) =>
+    using: <const using extends Readonly<Record<string, Abi | LensSource | Struct>>>(using: using) =>
       function body(
         strings: TemplateStringsArray,
         ...substitutions: never[]
-      ): LensSource<signature, output, Slots<using>> {
+      ): LensSource<InputOf<signature, using>, output, Slots<using>> {
         const misnamed = Object.keys(using).find((alias) => !IDENTIFIER.test(alias));
         if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
         if (substitutions.length > 0)
           throw new Error(`${signature}: \${} substitutions are refused; pass values through .using({ ... })`);
+        const structs = new Map<string, Struct>();
+        for (const [alias, value] of Object.entries(using)) {
+          if (!isStruct(value)) continue;
+          if (value.name !== alias) throw new Error(`${signature}: .using({ ${alias} }) names struct ${value.name}`);
+          structs.set(alias, value);
+        }
+        const resolve = (type: string): Descriptor => {
+          if (type.endsWith("[]")) return array(resolve(type.slice(0, -2)));
+          const found = structs.get(type) ?? (elementary(type) ? scalar(type) : undefined);
+          if (!found) throw new Error(`${signature}: ${type} is neither elementary nor a struct in .using`);
+          return found;
+        };
         const site: { stack?: string } = {};
         Error.captureStackTrace(site, body);
         return source({
           signature,
-          item,
-          input,
+          name,
+          param,
+          input: resolve(type),
           output,
           using,
           body: strings.raw[0]!,
           stack: site.stack ?? "",
-        }) as LensSource<signature, output, Slots<using>>;
+        }) as LensSource<InputOf<signature, using>, output, Slots<using>>;
       },
   };
 }

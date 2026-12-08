@@ -3,7 +3,7 @@ import { concat, encodeDeployData, getContractAddress, zeroHash } from "viem";
 
 import { readLens } from "../actions/read-lens.js";
 
-import type { Lens, LensParameters } from "./lens.js";
+import type { Descriptor, Lens, LensParameters } from "./lens.js";
 
 /** The deterministic deployment proxy: `salt || initcode` in, CREATE2 out. Most chains carry it. */
 export const DEPLOYMENT_PROXY: Address = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
@@ -24,7 +24,7 @@ export function compiled({ abi, bytecode, slots }: Artifact): Lens {
   const entry = abi.find((item) => item.type === "function");
   if (!entry) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = entry.name;
-  return async (client: Client, { contracts, ...parameters }: LensParameters<string, string>) => {
+  return async (client: Client, { contracts, ...parameters }: LensParameters<Descriptor, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });

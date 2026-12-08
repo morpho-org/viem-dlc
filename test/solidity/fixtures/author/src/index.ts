@@ -1,2 +1,2 @@
 export { tokenAbi, vaultAbi } from "./vault.ts";
-export { exposureOf, positionOf, sharesOf, splitOf } from "#lenses";
+export { balancesOf, exposureOf, legsOf, positionOf, sharesOf, splitOf } from "#lenses";

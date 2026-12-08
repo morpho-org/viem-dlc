@@ -6,9 +6,18 @@ import type { Abi } from "viem";
 import { describe, expect, it } from "vitest";
 
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { address, bool, type LensSource, type Output, struct, uint256, view } from "../../src/solidity/index.js";
+import {
+  address,
+  bool,
+  type Descriptor,
+  type LensSource,
+  type Struct,
+  struct,
+  uint256,
+  view,
+} from "../../src/solidity/index.js";
 
-import { positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
+import { balancesOf, positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
@@ -18,9 +27,9 @@ const Position = struct("Position", { shares: uint256, assets: uint256 });
 /** A lens whose body is a string, for lenses the tests only build or refuse. */
 const lens = (
   signature: string,
-  using: Readonly<Record<string, Abi | LensSource>>,
+  using: Readonly<Record<string, Abi | LensSource | Struct>>,
   body = "return 0;",
-  output: Output = uint256,
+  output: Descriptor = uint256,
 ) =>
   view(signature as "f(uint256 x)", output).using(using)(
     Object.assign([body], { raw: [body] }) as unknown as TemplateStringsArray,
@@ -33,6 +42,7 @@ describe("emitted source", () => {
     {
       positionOf,
       splitOf,
+      balancesOf,
       shared: lens(
         "sharedOf(address owner)",
         { first: sharesOf, second: sharesOf },
@@ -72,6 +82,7 @@ describe("emitted source", () => {
     expect(Object.fromEntries(Object.entries(artifacts).map(([name, { slots }]) => [name, slots]))).toEqual({
       positionOf: ["vault"],
       splitOf: ["source", "vault"],
+      balancesOf: ["vault"],
       shared: ["vault"],
       pair: ["source", "vault"],
       inherited: ["vault"],
@@ -139,11 +150,18 @@ describe("emitted source", () => {
   it("emits a typed module for #lenses", () => {
     const declarations = fs.readFileSync(`${OUT}/index.d.ts`, "utf8");
     expect(declarations).toContain(
-      'export declare const splitOf: Lens<"splitOf(address owner)", Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>, "source" | "vault">;',
+      'export declare const splitOf: Lens<Scalar<"address">, Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>, "source" | "vault">;',
     );
     expect(declarations).toContain(
-      'export declare const answer: Lens<"answerOf(uint256 x)", Scalar<"uint256">, never>;',
+      'export declare const balancesOf: Lens<Struct<"Key", { "id": Scalar<"bytes32">; "user": Scalar<"address"> }>, Struct<"Balances", { "total": Scalar<"uint256">; "legs": ArrayOf<Struct<"Leg", { "token": Scalar<"address">; "amount": Scalar<"uint256"> }>> }>, "vault">;',
     );
+    expect(solidity("balancesOf")).toContain(
+      "  struct Key { bytes32 id; address user; }\n  struct Leg { address token; uint256 amount; }\n  struct Balances { uint256 total; Leg[] legs; }\n",
+    );
+    expect(solidity("balancesOf")).toContain(
+      "  function balancesOf(Key memory key) external view returns (Balances memory) {",
+    );
+    expect(declarations).toContain('export declare const answer: Lens<Scalar<"uint256">, Scalar<"uint256">, never>;');
     expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = compiled\(\{"abi":.*\}\);$/m);
     expect(JSON.parse(fs.readFileSync(`${OUT}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
@@ -314,6 +332,16 @@ describe("what builds and what doesn't", () => {
     ["an unnamed input", () => view("f(uint256)", uint256), /exactly one named input/],
     // @ts-expect-error a lens input is of an elementary or array type
     ["a tuple input", () => view("f((uint256 a) x)", uint256), /exactly one named input/],
+    [
+      "a struct the signature names but .using doesn't hold",
+      () => lens("f(Key key)", {}),
+      "f(Key key): Key is neither elementary nor a struct in .using",
+    ],
+    [
+      "a struct under another name in .using",
+      () => lens("f(uint256 x)", { Other: Position }),
+      "f(uint256 x): .using({ Other }) names struct Position",
+    ],
     [
       "a .using name with $",
       () => lens("f(uint256 x)", { $I0: answer }),

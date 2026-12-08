@@ -196,6 +196,37 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     });
   });
 
+  it("takes struct items and returns structs holding arrays of structs", async () => {
+    const { client, calls } = deploylessClient();
+    const keys = [
+      { id: pad("0x07", { size: 32 }), user: bob },
+      { id: pad("0x02", { size: 32 }), user: alice },
+    ];
+    const legs = [
+      [
+        { token: getAddress(vaultA), amount: 5n },
+        { token: getAddress(bob), amount: 7n },
+      ],
+      [
+        { token: getAddress(vaultA), amount: 11n },
+        { token: getAddress(alice), amount: 2n },
+      ],
+    ];
+
+    expect(await built.balancesOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
+      results: [
+        { total: 12n, legs: legs[0] },
+        { total: 13n, legs: legs[1] },
+      ],
+      skipped: [],
+    });
+    expect(await built.legsOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
+      results: legs,
+      skipped: [],
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   it("names a missing contract", async () => {
     const { client } = deploylessClient();
 

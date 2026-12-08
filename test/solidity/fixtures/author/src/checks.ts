@@ -1,10 +1,10 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
 import { type BuiltLens, uint256, view } from "@morpho-org/viem-dlc/solidity";
-import type { Address, Client } from "viem";
+import type { Address, Client, Hex } from "viem";
 
 import { sharesOf as sourceSharesOf } from "./lenses.ts";
 import { tokenAbi, vaultAbi } from "./vault.ts";
-import { positionOf, sharesOf, splitOf } from "#lenses";
+import { type balancesOf, type legsOf, positionOf, sharesOf, splitOf } from "#lenses";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
@@ -25,6 +25,12 @@ export async function reads(client: Client, vault: Address, owner: Address) {
   type _none = Expect<Equal<ContractsOf<typeof answer>, undefined>>;
   type _results = Expect<Equal<typeof one, { results: { shares: bigint; assets: bigint }[]; skipped: number[] }>>;
   type _split = Expect<Equal<typeof split.results, { shares: bigint; assets: bigint }[]>>;
+  type Leg = { token: Address; amount: bigint };
+  type _key = Expect<Equal<Parameters<typeof balancesOf>[1]["args"], readonly { id: Hex; user: Address }[]>>;
+  type _nested = Expect<
+    Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly Leg[] }[]>
+  >;
+  type _rootArray = Expect<Equal<Awaited<ReturnType<typeof legsOf>>["results"], (readonly Leg[])[]>>;
 
   // @ts-expect-error the items are addresses
   await positionOf(client, { args: [1n], contracts: { vault } });

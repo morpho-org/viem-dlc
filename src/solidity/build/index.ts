@@ -3,11 +3,11 @@ import path from "node:path";
 
 import type { Abi } from "viem";
 
-import { type Definition, type LensSource, type Output, type Rename, sourceOf } from "../lens.js";
+import { type Definition, type Descriptor, isStruct, type LensSource, type Rename, sourceOf } from "../lens.js";
 import type { Artifact } from "../runtime.js";
 
 import { compile, SOLC_RANGE, type SolcError, solcVersion } from "./compile.js";
-import { interfaceOf, located } from "./interface.js";
+import { interfaceOf } from "./interface.js";
 import { advance, format, type Site, siteOf } from "./site.js";
 
 export type BuildOptions = {
@@ -25,15 +25,25 @@ const RUNTIME = "@morpho-org/viem-dlc/solidity";
 
 const isAbi = (value: Definition["using"][string]): value is Abi => Array.isArray(value);
 
-const outputType = (output: Output) =>
-  output.kind === "struct" ? `${output.name} memory` : located(output.type, "memory");
+/** A descriptor's Solidity type. */
+const solidityType = (type: Descriptor): string =>
+  type.kind === "array" ? `${solidityType(type.of)}[]` : type.kind === "struct" ? type.name : type.type;
 
-const declaredType = (output: Output) =>
-  output.kind === "scalar"
-    ? `Scalar<${JSON.stringify(output.type)}>`
-    : `Struct<${JSON.stringify(output.name)}, { ${Object.entries(output.fields)
-        .map(([field, { type }]) => `${JSON.stringify(field)}: Scalar<${JSON.stringify(type)}>`)
-        .join("; ")} }>`;
+/** A descriptor's Solidity type as a parameter, with `memory` where it needs a location. */
+const located = (type: Descriptor) =>
+  type.kind !== "scalar" || type.type === "bytes" || type.type === "string"
+    ? `${solidityType(type)} memory`
+    : solidityType(type);
+
+/** A descriptor's TypeScript type, for the generated declarations. */
+const declaredType = (type: Descriptor): string =>
+  type.kind === "array"
+    ? `ArrayOf<${declaredType(type.of)}>`
+    : type.kind === "scalar"
+      ? `Scalar<${JSON.stringify(type.type)}>`
+      : `Struct<${JSON.stringify(type.name)}, { ${Object.entries(type.fields)
+          .map(([field, of]) => `${JSON.stringify(field)}: ${declaredType(of)}`)
+          .join("; ")} }>`;
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
 function emit(name: string, root: { definition: Definition; renames: readonly Rename[] }, outDir: string) {
@@ -70,11 +80,11 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     const known = slotsOf.get(definition);
     if (known) return known;
     visiting.add(definition);
-    const { signature, using, output } = definition;
+    const { signature, using, input, output } = definition;
     const slots = new Map<string, Abi>();
     for (const [alias, value] of Object.entries(using)) if (isAbi(value)) slots.set(alias, value);
     for (const [alias, value] of Object.entries(using)) {
-      if (isAbi(value)) continue;
+      if (isAbi(value) || isStruct(value)) continue;
       const child = sourceOf(value);
       if (!child)
         throw fail(
@@ -89,14 +99,17 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
       );
       for (const [slot, abi] of childSlots) merge(slots, names.get(slot)!, abi, signature);
     }
-    if (output.kind === "struct") {
-      const declaration = `struct ${output.name} { ${Object.entries(output.fields)
-        .map(([field, { type }]) => `${type} ${field};`)
-        .join(" ")} }`;
-      if ((structs.get(output.name) ?? declaration) !== declaration)
-        throw fail(`struct ${output.name} has two layouts: ${structs.get(output.name)} and ${declaration}`);
-      structs.set(output.name, declaration);
-    }
+    const declare = (type: Descriptor) => {
+      if (type.kind === "array") return declare(type.of);
+      if (type.kind !== "struct") return;
+      const fields = Object.entries(type.fields);
+      const declaration = `struct ${type.name} { ${fields.map(([field, of]) => `${solidityType(of)} ${field};`).join(" ")} }`;
+      if ((structs.get(type.name) ?? declaration) !== declaration)
+        throw fail(`struct ${type.name} has two layouts: ${structs.get(type.name)} and ${declaration}`);
+      structs.set(type.name, declaration);
+      for (const [, of] of fields) declare(of);
+    };
+    for (const type of [input, output, ...Object.values(using).filter(isStruct)]) declare(type);
     visiting.delete(definition);
     slotsOf.set(definition, slots);
     return slots;
@@ -128,15 +141,16 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     const known = helpers.get(key);
     if (known) return known;
     const aliases = Object.entries(definition.using).map(([alias, value]) => {
+      if (isStruct(value)) return "";
       if (isAbi(value)) return `\n    ${iface(binding.get(alias)!)} ${alias} = slot$${binding.get(alias)};`;
       const child = sourceOf(value)!;
       const names = renamed(slotsOf.get(child.definition)!.keys(), child.renames, () => "checked by visit");
       const childBinding = new Map([...names].map(([slot, name]) => [slot, binding.get(name)!]));
       const helper = helperOf(child.definition, childBinding);
       const { input, output } = child.definition;
-      return `\n    function (${located(input.type, "memory")}) internal view returns (${outputType(output)}) ${alias} = ${helper};`;
+      return `\n    function (${located(input)}) internal view returns (${located(output)}) ${alias} = ${helper};`;
     });
-    const base = `${definition.item.name}$`;
+    const base = `${definition.name}$`;
     let helper = base;
     for (let n = 1; [...helpers.values()].includes(helper); n++) helper = `${base}${n}`;
     helpers.set(key, helper);
@@ -144,7 +158,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     return helper;
   };
   const top = helperOf(root.definition, rootNames);
-  const { signature, item, input, output } = root.definition;
+  const { name: entry, param, input, output } = root.definition;
 
   let solidity = [
     "// SPDX-License-Identifier: UNLICENSED",
@@ -160,22 +174,21 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     ...slots.map((slot) => `    slot$${slot} = ${slot};`),
     "  }",
     "",
-    `  function ${item.name}(${located(input.type, "memory")} ${input.name}) external view returns (${outputType(output)}) {`,
-    `    return ${top}(${input.name});`,
+    `  function ${entry}(${located(input)} ${param}) external view returns (${located(output)}) {`,
+    `    return ${top}(${param});`,
     "  }",
   ].join("\n");
 
   const bodies: { start: number; text: string; site: Site | undefined }[] = [];
   for (const { helper, definition, aliases } of functions) {
     const site = siteOf(definition);
-    const parameter = definition.input;
     solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site, outDir)}` : ""}`;
-    solidity += `\n  function ${helper}(${located(parameter.type, "memory")} ${parameter.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
+    solidity += `\n  function ${helper}(${located(definition.input)} ${definition.param}) internal view returns (${located(definition.output)}) {${aliases.join("")}`;
     bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
     solidity += `${definition.body}\n  }`;
   }
   solidity += "\n}\n";
-  return { solidity, slots, bodies, signature, output };
+  return { solidity, slots, bodies, input, output };
 }
 
 /**
@@ -212,7 +225,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
   for (const [name, lens] of Object.entries(lenses)) {
     const root = sourceOf(lens)!;
     if (name === "default") throw new Error("default: export each lens by name");
-    const { solidity, slots, bodies, signature, output } = emit(name, root, outDir);
+    const { solidity, slots, bodies, input, output } = emit(name, root, outDir);
     const file = path.join(outDir, `${name}.sol`);
     files.set(`${name}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
@@ -236,9 +249,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     artifacts[name] = { ...compiled, slots };
     files.set(`${name}.json`, `${JSON.stringify(artifacts[name], null, 2)}\n`);
     const slot = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
-    declarations.push(
-      `export declare const ${name}: Lens<${JSON.stringify(signature)}, ${declaredType(output)}, ${slot}>;`,
-    );
+    declarations.push(`export declare const ${name}: Lens<${declaredType(input)}, ${declaredType(output)}, ${slot}>;`);
     exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])});`);
   }
   const built = artifacts as { [name in keyof lenses]: Artifact };
@@ -247,7 +258,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
   files.set("index.js", [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"));
   files.set(
     "index.d.ts",
-    [header, `import type { Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
+    [header, `import type { ArrayOf, Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
   );
 
   const extra = previous
