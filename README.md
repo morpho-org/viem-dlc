@@ -745,62 +745,76 @@ addresses to the shared bytecode, and reads go through `readContract` or [`readL
 ### Authoring
 
 ```ts
-// src/lenses.ts
-import { struct, uint256, view, type Contract } from '@morpho-org/viem-dlc/solidity'
-import type { vaultAbi } from './abis'
+// src/lenses.ts: the lenses module, which exports lenses only
+import { struct, uint256, view, withContracts } from '@morpho-org/viem-dlc/solidity'
+import { vaultAbi } from './abis.ts'
 
-type Vault = Contract<typeof vaultAbi> // what viem's getContract returns, or any { address, abi }
+const withVault = withContracts(vaultAbi)
 
 const Position = struct('Position', { shares: uint256, assets: uint256 })
 
-export const sharesFor = (vault: Vault) =>
+export const sharesFor = withVault((vault) =>
   view('sharesOf(address owner)', uint256).using({ vault })`
     return vault.balanceOf(owner);
-  `
+  `)
 
-export const positionFor = (vault: Vault) =>
+export const positionFor = withVault((vault) =>
   view('positionOf(address owner)', Position).using({ vault, sharesOf: sharesFor(vault) })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
-  `
+  `)
 ```
 
+- `withContracts(...abis)` declares the contracts a factory captures, one ABI per parameter in
+  order. Each parameter is typed as `{ address, abi }` with that ABI, which is what viem's
+  `getContract` returns, so the factory refuses a contract with another ABI. `withContracts(vaultAbi,
+  vaultAbi)` makes a factory of two vaults.
 - `view(signature, output)` declares the lens's one public function. The signature has exactly one
   named input, parsed by viem's `ParseAbiItem`. `output` is a scalar (`uint256`, `address`,
-  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars.
-- `.using({ ... })` names what the body reads: a factory argument becomes an interface-typed local,
+  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars. A lens that captures no
+  contract can be exported as it is, without `withContracts`.
+- `.using({ ... })` names what the body reads: a captured contract becomes an interface-typed local,
   and a child lens a typed internal function. Each body declares its own names, so a parent and a
   child can both say `vault` and mean different contracts.
 - The template is copied verbatim into the contract. `${}` substitutions are refused by the types
   and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
+- Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
+  may not. An export may share its name with its entry point.
 
 ### Building
 
 ```ts
-// scripts/lenses.ts, run with `node scripts/lenses.ts` before your build and when lenses change
+// scripts/lenses.ts: run with `node scripts/lenses.ts` before your build and when lenses change
 import { buildLenses } from '@morpho-org/viem-dlc/solidity/build'
-import { positionFor, sharesFor } from '../src/lenses.ts'
-import { vaultAbi } from '../src/abis.ts'
+import * as lenses from '../src/lenses.ts'
 
-buildLenses({
-  sharesFor: { define: sharesFor, abis: [vaultAbi] },
-  positionFor: { define: positionFor, abis: [vaultAbi] },
-}, 'generated')
+buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
 ```
 
-`abis` gives one ABI per factory argument, and is type-checked against the factory's parameters.
-The build calls each factory once with symbolic contracts, whose `address` throws if read: put
-anything that depends on the chain in Solidity. It needs `solc@0.8.36`, an optional peer
-dependency, and caches compiles by content in `node_modules/.cache/viem-dlc-solidity`.
+`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every `withContracts`
+factory and every lens without contracts is a root; other exports are ignored. The build calls each
+factory once with symbolic contracts, whose `address` throws if read: put anything that depends on
+the chain in Solidity. It needs `solc@0.8.36`, an optional peer dependency, and caches compiles by
+content in `node_modules/.cache/viem-dlc-solidity`.
 
-Per export, `generated/` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all
-of them an `index.js` and `index.d.ts`. A solc error inside a body points at the author file and
-line; one elsewhere points at the `.sol`. Every error starts with the export's name.
+Per root, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all of them
+an `index.js` and `index.d.ts`. The declarations keep each captured ABI, so a package built from
+them refuses the wrong contract too. A solc error inside a body points at the author file and line;
+one elsewhere points at the `.sol`. Every error starts with the export's name.
+
+Options:
+
+- `check`: build without writing, compare with `outDir`, and throw listing the files that are stale
+  or missing. Run it in CI so the committed `generated/` can't drift from the sources:
+  `node scripts/lenses.ts --check`.
+- `evmVersion`: the EVM version solc targets. Defaults to `"cancun"`, which most chains run; set an
+  older one, such as `"paris"`, for a chain without `PUSH0` or `MCOPY`.
+- `cacheDir`: where compiles are cached.
 
 ### `#lenses`
 
 Compose by importing the source factories; read by importing the built ones. A package `imports`
-map does both under one name:
+map does both under one name, and the source condition names the same module the build reads:
 
 ```json
 "imports": {
@@ -813,9 +827,10 @@ map does both under one name:
 ```
 
 Add `"customConditions": ["lens-source"]` to your `tsconfig.json`, so your own code type-checks
-against the sources before anything is built. Node runs the built JavaScript. Packages that depend
-on yours get the generated declarations and need neither your sources nor solc. Calling `.connect`
-on a lens imported straight from its source module throws.
+against the sources before anything is built. Node runs the built JavaScript. Keep that module to
+lenses only: the built one exports nothing else. Packages that depend on yours get the generated
+declarations and need neither your sources nor solc. Calling `.connect` on a lens imported straight
+from its source module throws.
 
 ### Reading
 
@@ -840,7 +855,7 @@ ordered, and `skipped` holds indices into `inputs`.
 - Each captured contract gets an interface declaring every `view` and `pure` function of its ABI,
   overloads and tuple results included.
 - No `.sol` imports, and no composing lenses another package has already built.
-- Lenses compile for Cancun, and the chain needs the deterministic deployment proxy.
+- The chain needs the deterministic deployment proxy.
 
 ## Utilities
 
