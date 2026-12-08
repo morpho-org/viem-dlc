@@ -341,6 +341,32 @@ describe("check", () => {
     expect(fs.existsSync(`${out}/sharesOf.json`)).toBe(false);
   });
 
+  it("removes the files of a removed lens, and check mode names them", () => {
+    fs.rmSync(out, { recursive: true, force: true });
+    buildLenses({ sharesOf, answer }, out);
+    fs.writeFileSync(`${out}/notes.json`, "{}");
+
+    expect(() => buildLenses({ sharesOf }, out, { check: true })).toThrow(
+      [
+        `the lenses in ${out} are out of date; build them again:`,
+        `  stale: ${out}/index.js`,
+        `  stale: ${out}/index.d.ts`,
+        `  extra: ${out}/answer.sol`,
+        `  extra: ${out}/answer.json`,
+      ].join("\n"),
+    );
+    buildLenses({ sharesOf }, out);
+
+    expect(fs.readdirSync(out).sort()).toEqual([
+      "index.d.ts",
+      "index.js",
+      "notes.json",
+      "sharesOf.json",
+      "sharesOf.sol",
+    ]);
+    expect(() => buildLenses({ sharesOf }, out, { check: true })).not.toThrow();
+  });
+
   it("writes the same tree from any working directory", () => {
     buildLenses({ sharesOf, answer }, out);
     const cwd = process.cwd();

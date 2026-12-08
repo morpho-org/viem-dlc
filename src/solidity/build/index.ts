@@ -164,10 +164,11 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
 /**
  * Builds the lenses `lenses` exports into `outDir`. Pass the module namespace: every export must be
  * a lens, and each is a root. Per root it writes a readable `<name>.sol` and its compiled
- * `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at.
+ * `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at. It
+ * removes the files the last build wrote for lenses that are gone.
  *
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
- * there, and throws listing the files that are stale or missing.
+ * there, and throws listing the files that are stale, missing or left from a removed lens.
  */
 export function buildLenses(
   lenses: Readonly<Record<string, unknown>>,
@@ -181,6 +182,11 @@ export function buildLenses(
   const others = Object.keys(lenses).filter((name) => !sourceOf(lenses[name]));
   if (others.length > 0)
     throw new Error(`the lenses module exports lenses only, and these exports aren't: ${others.join(", ")}`);
+  // The roots the last build wrote, read from its index.js, so files of removed lenses can go.
+  const index = path.join(outDir, "index.js");
+  const previous = fs.existsSync(index)
+    ? [...fs.readFileSync(index, "utf8").matchAll(/^export const (\S+) = compiled\(/gm)].map(([, name]) => name!)
+    : [];
   if (!check) fs.mkdirSync(outDir, { recursive: true });
   const files = new Map<string, string>();
   const artifacts: Record<string, Artifact> = {};
@@ -226,8 +232,14 @@ export function buildLenses(
     [header, `import type { Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
   );
 
+  const extra = previous
+    .filter((name) => !(name in artifacts))
+    .flatMap((name) => [`${name}.sol`, `${name}.json`])
+    .map((name) => path.join(outDir, name))
+    .filter((file) => fs.existsSync(file));
   if (!check) {
     for (const [name, text] of files) fs.writeFileSync(path.join(outDir, name), text);
+    for (const file of extra) fs.rmSync(file);
     return artifacts;
   }
   const problems = [...files].flatMap(([name, text]) => {
@@ -235,6 +247,7 @@ export function buildLenses(
     if (!fs.existsSync(file)) return [`  missing: ${file}`];
     return fs.readFileSync(file, "utf8") === text ? [] : [`  stale: ${file}`];
   });
+  problems.push(...extra.map((file) => `  extra: ${file}`));
   if (problems.length > 0)
     throw new Error(`the lenses in ${outDir} are out of date; build them again:\n${problems.join("\n")}`);
   return artifacts;
