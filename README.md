@@ -738,48 +738,54 @@ const block = await getDeploymentBlockNumber(client, {
 
 ## Solidity lenses
 
-`@morpho-org/viem-dlc/solidity` writes a lens as a TypeScript factory whose body is raw Solidity.
-A build step compiles each exported factory once; at runtime, binding it to contracts appends their
-addresses to the shared bytecode, and reads go through `readContract` or [`readLens`](#readlens).
+`@morpho-org/viem-dlc/solidity` writes a lens in TypeScript with a body of raw Solidity. A build
+step compiles each exported lens once. At runtime a lens is a viem-style action: the contracts you
+name are appended to the shared bytecode as constructor arguments, and the items go through
+[`readLens`](#readlens).
 
 ### Authoring
 
 ```ts
 // src/lenses.ts: the lenses module, which exports lenses only
-import { struct, uint256, view, withContracts } from '@morpho-org/viem-dlc/solidity'
+import { struct, uint256, view } from '@morpho-org/viem-dlc/solidity'
 import { vaultAbi } from './abis.ts'
-
-const withVault = withContracts(vaultAbi)
 
 const Position = struct('Position', { shares: uint256, assets: uint256 })
 
-export const sharesFor = withVault((vault) =>
-  view('sharesOf(address owner)', uint256).using({ vault })`
+export const sharesOf = view('sharesOf(address owner)', uint256)
+  .using({ vault: vaultAbi })`
     return vault.balanceOf(owner);
-  `)
+  `
 
-export const positionFor = withVault((vault) =>
-  view('positionOf(address owner)', Position).using({ vault, sharesOf: sharesFor(vault) })`
+export const positionOf = view('positionOf(address owner)', Position)
+  .using({ vault: vaultAbi, sharesOf })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
-  `)
+  `
 ```
 
-- `withContracts(...abis)` declares the contracts a factory captures, one ABI per parameter in
-  order. Each parameter is typed as `{ address, abi }` with that ABI, which is what viem's
-  `getContract` returns, so the factory refuses a contract with another ABI. `withContracts(vaultAbi,
-  vaultAbi)` makes a factory of two vaults.
 - `view(signature, output)` declares the lens's one public function. The signature has exactly one
   named input, parsed by viem's `ParseAbiItem`. `output` is a scalar (`uint256`, `address`,
-  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars. A lens that captures no
-  contract can be exported as it is, without `withContracts`.
-- `.using({ ... })` names what the body reads: a captured contract becomes an interface-typed local,
-  and a child lens a typed internal function. Each body declares its own names, so a parent and a
-  child can both say `vault` and mean different contracts.
+  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars.
+- `.using({ ... })` names what the body reads. An ABI declares a slot: a contract the caller names
+  by address, which the body sees as an interface-typed local. A lens is a child, which the body
+  calls as a typed internal function.
+- Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
+  To bind a child's slot to a parent's slot of another name, rename it:
+  `sharesOf.using({ vault: 'source' })`. The parent must declare `source` itself.
 - The template is copied verbatim into the contract. `${}` substitutions are refused by the types
   and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
   may not. An export may share its name with its entry point.
+
+```ts
+/** Shares held in the source vault, valued at vault's rate. */
+export const splitOf = view('splitOf(address owner)', Position)
+  .using({ vault: vaultAbi, source: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
+    uint256 shares = sharesOf(owner);
+    return Position({ shares: shares, assets: vault.convertToAssets(shares) });
+  `
+```
 
 ### Building
 
@@ -791,16 +797,17 @@ import * as lenses from '../src/lenses.ts'
 buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
 ```
 
-`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every `withContracts`
-factory and every lens without contracts is a root; other exports are ignored. The build calls each
-factory once with symbolic contracts, whose `address` throws if read: put anything that depends on
-the chain in Solidity. It needs `solc@0.8.36`, an optional peer dependency, and caches compiles by
-content in `node_modules/.cache/viem-dlc-solidity`.
+`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every exported lens is a
+root; other exports are ignored. It needs `solc@0.8.36`, an optional peer dependency, and caches
+compiles by content in `node_modules/.cache/viem-dlc-solidity`.
 
-Per root, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all of them
-an `index.js` and `index.d.ts`. The declarations keep each captured ABI, so a package built from
-them refuses the wrong contract too. A solc error inside a body points at the author file and line;
-one elsewhere points at the `.sol`. Every error starts with the export's name.
+It refuses, naming the export: a slot whose ABIs differ between a parent and a child or between two
+children (equal ABIs merge), a rename to a slot the parent doesn't declare or of a slot the child
+doesn't have, a cycle, and one struct name with two layouts. A solc error inside a body points at
+the author file and line; one elsewhere points at the generated `.sol`.
+
+Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all of them
+an `index.js` and `index.d.ts`. The constructor takes the lens's merged slots in alphabetical order.
 
 Options:
 
@@ -813,8 +820,8 @@ Options:
 
 ### `#lenses`
 
-Compose by importing the source factories; read by importing the built ones. A package `imports`
-map does both under one name, and the source condition names the same module the build reads:
+Compose source lenses; read built ones. A package `imports` map gives both one name, and the
+source condition names the same module the build reads:
 
 ```json
 "imports": {
@@ -829,31 +836,33 @@ map does both under one name, and the source condition names the same module the
 Add `"customConditions": ["lens-source"]` to your `tsconfig.json`, so your own code type-checks
 against the sources before anything is built. Node runs the built JavaScript. Keep that module to
 lenses only: the built one exports nothing else. Packages that depend on yours get the generated
-declarations and need neither your sources nor solc. Calling `.connect` on a lens imported straight
-from its source module throws.
+declarations and need neither your sources nor solc. Calling a lens imported straight from its
+source module throws.
 
 ### Reading
 
 ```ts
-import { positionFor } from '#lenses'
+import { positionOf } from '#lenses'
 
-const readPosition = positionFor(vault).connect(client)
-const { shares, assets } = await readPosition(owner)                        // bigint, bigint
-const { results, skipped } = await readPosition.each(owners, { blockNumber })
+const { results, skipped } = await positionOf(client, {
+  args: owners,                     // one item per call of positionOf(address owner)
+  contracts: { vault: vaultAddress }, // exactly the lens's slots
+  blockNumber,
+})
 ```
 
-A direct read is viem's `readContract` against the lens's counterfactual address, created through
-the deterministic deployment proxy (`0x4e59…956c`) within the call. Its options are `blockNumber`,
-`blockTag` and `stateOverride`. `.each` calls [`readLens`](#readlens), so it needs the
-`deployless` or `cache` transport and also takes `batch` and `cache`; `results` is dense and
-ordered, and `skipped` holds indices into `inputs`.
+A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
+deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
+`deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
+options are `blockNumber`, `blockTag`, `stateOverride`, `batch` and `cache`. `results` is dense and
+ordered, and `skipped` holds indices into `args`.
 
 ### Limits
 
 - One public input and one output per lens. Inputs are elementary types or arrays of them; outputs
   are scalars or flat structs. Within one export, one struct name has one layout.
-- Each captured contract gets an interface declaring every `view` and `pure` function of its ABI,
-  overloads and tuple results included.
+- Each slot gets an interface declaring every `view` and `pure` function of its ABI, overloads and
+  tuple results included.
 - No `.sol` imports, and no composing lenses another package has already built.
 - The chain needs the deterministic deployment proxy.
 
