@@ -4,6 +4,7 @@ import type {
   AbiParameter,
   Address,
   BlockTag,
+  CallParameters,
   Client,
   ContractFunctionArgs,
   ContractFunctionName,
@@ -57,6 +58,8 @@ export type ReadLensParameters<abi extends Abi, functionName extends LensFunctio
   blockTag?: BlockTag;
   /** Appended to the `policy` entry the action adds. */
   stateOverride?: StateOverride;
+  /** Block fields to override for the call, such as `time` or `number`. */
+  blockOverrides?: CallParameters["blockOverrides"];
 };
 
 export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctionName<abi>> = {
@@ -93,6 +96,7 @@ export async function readLens(
     blockNumber,
     blockTag,
     stateOverride,
+    blockOverrides,
     ...policyOpts
   }: ReadLensParameters<Abi, string>,
 ): Promise<ReadLensReturnType<Abi, string>> {
@@ -113,6 +117,7 @@ export async function readLens(
     factoryData,
     data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
     stateOverride: [...(stateOverride ?? []), policy({ abi: fragment, ...policyOpts })],
+    blockOverrides,
     ...block,
   });
   if (data === undefined) throw new Error("readLens: empty response");

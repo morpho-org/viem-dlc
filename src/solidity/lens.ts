@@ -71,7 +71,7 @@ type InputOf<signature extends string, using> =
 
 export type LensParameters<input extends Descriptor, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
-  "blockNumber" | "blockTag" | "stateOverride" | "batch" | "cache"
+  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "cache"
 > & {
   /** One item per call of the lens's entry point. */
   args: readonly Value<input>[];

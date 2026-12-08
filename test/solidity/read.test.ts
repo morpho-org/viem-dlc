@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
-import type { Built } from "../../src/solidity/index.js";
+import { type Built, uint256, view } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
@@ -33,6 +33,11 @@ import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 const artifacts = buildLenses(lenses, "test/solidity/.generated/read");
 // Imported by URL, so the types come from the source module instead of a build that may not exist yet.
 const built: Built<typeof lenses> = await import(new URL("./.generated/read/index.js", import.meta.url).href);
+const timeOf = view("timeOf(uint256 x)", uint256).using({})`return block.timestamp + x;`;
+buildLenses({ timeOf }, "test/solidity/.generated/time");
+const time: Built<{ timeOf: typeof timeOf }> = await import(
+  new URL("./.generated/time/index.js", import.meta.url).href
+);
 
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 const owner = (i: number) => pad(toHex(i + 1), { size: 20 });
@@ -256,6 +261,15 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(await client.readContract({ address: at, abi: built.MockVault.abi, functionName: "name" })).toBe(
       "Mock Vault",
     );
+  });
+
+  it("applies block overrides to what the body reads", async () => {
+    const { client } = deploylessClient();
+
+    expect(await time.timeOf(client, { args: [1n, 2n], blockOverrides: { time: 1_000n } })).toEqual({
+      results: [1_001n, 1_002n],
+      skipped: [],
+    });
   });
 
   it("names a missing contract", async () => {
