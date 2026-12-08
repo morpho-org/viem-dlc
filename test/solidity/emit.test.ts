@@ -210,6 +210,30 @@ describe("refusals", () => {
     expect(build({ copy })().copy!.slots).toEqual(["vault"]);
   });
 
+  it("merges ABIs that differ only in key order", () => {
+    const permute = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? value.map(permute)
+        : typeof value === "object" && value !== null
+          ? Object.fromEntries(
+              Object.entries(value)
+                .reverse()
+                .map(([key, field]) => [key, permute(field)]),
+            )
+          : value;
+    const permuted = permute(vaultAbi) as typeof vaultAbi;
+    const market = permuted.find((item) => item.type === "function" && item.name === "market");
+    expect(Object.keys(market!)[0]).toBe("outputs");
+    expect(
+      Object.keys((market as { outputs: readonly { components: readonly object[] }[] }).outputs[0]!.components[0]!)[0],
+    ).toBe("components");
+    const reordered = view("reorderedOf(address owner)", uint256).using({ vault: permuted, sharesOf })`
+        return sharesOf(owner) + vault.balanceOf(owner);
+      `;
+
+    expect(build({ reordered })().reordered!.slots).toEqual(["vault"]);
+  });
+
   it("refuses a rename to a slot the parent doesn't declare, or of a slot the child doesn't have", () => {
     const orphan = view("orphanOf(address owner)", uint256).using({
       vault: vaultAbi,
