@@ -1,5 +1,3 @@
-import type { Contract } from "@morpho-org/viem-dlc/solidity";
-
 /**
  * A production-style ERC-4626 vault ABI: ERC-20 and ERC-4626 methods, events and errors, an
  * overloaded preview, and tuple, nested-tuple and tuple-array results.
@@ -754,6 +752,3 @@ export const tokenAbi = [
     ],
   },
 ] as const;
-
-export type Vault = Contract<typeof vaultAbi>;
-export type Token = Contract<typeof tokenAbi>;

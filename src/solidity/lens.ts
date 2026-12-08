@@ -1,19 +1,7 @@
-import type {
-  Abi,
-  AbiFunction,
-  AbiParameterToPrimitiveType,
-  Address,
-  BlockTag,
-  Client,
-  ParseAbiItem,
-  StateOverride,
-} from "viem";
+import type { Abi, AbiFunction, AbiParameterToPrimitiveType, Address, Client, ParseAbiItem } from "viem";
 import { parseAbiItem } from "viem";
 
 import type { ReadLensParameters } from "../actions/read-lens.js";
-
-/** A contract a lens reads: viem's `getContract` handle, or any `{ address, abi }`. */
-export type Contract<abi extends Abi = Abi> = { readonly address: Address; readonly abi: abi };
 
 export type Scalar<type extends string = string> = { readonly kind: "scalar"; readonly type: type };
 export type Struct<name extends string = string, fields extends Record<string, Scalar> = Record<string, Scalar>> = {
@@ -48,18 +36,44 @@ type CheckSignature<signature extends string> = string extends signature
       ? unknown
       : "a lens signature declares exactly one input";
 
-export type ReadOptions = { blockNumber?: bigint; blockTag?: BlockTag; stateOverride?: StateOverride };
-export type EachOptions = ReadOptions & Pick<ReadLensParameters<Abi, string>, "batch" | "cache">;
+export type LensParameters<signature extends string, slot extends string> = Pick<
+  ReadLensParameters<Abi, string>,
+  "blockNumber" | "blockTag" | "stateOverride" | "batch" | "cache"
+> & {
+  /** One item per call of the lens's entry point. */
+  args: readonly LensInput<signature>[];
+} & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
-export interface Reader<input, output> {
-  (input: input, options?: ReadOptions): Promise<output>;
-  /** One element per input, through `readLens`: `results` dense and ordered, `skipped` indices into `inputs`. */
-  each(inputs: readonly input[], options?: EachOptions): Promise<{ results: output[]; skipped: number[] }>;
+/** A lens: a viem-style action over its items, through `readLens`. */
+export type Lens<signature extends string = string, output extends Output = Output, slot extends string = string> = (
+  client: Client,
+  parameters: LensParameters<signature, slot>,
+) => Promise<{ results: LensOutput<output>[]; skipped: number[] }>;
+
+declare const slots: unique symbol;
+
+/** A lens as its source defines it: composable, and readable only once built. */
+export interface LensSource<
+  signature extends string = string,
+  output extends Output = Output,
+  slot extends string = string,
+> extends Lens<signature, output, slot> {
+  /** Its slots, for the types of the lenses that use it. Never set. */
+  readonly [slots]?: slot;
+  /** This lens with some slots bound to the parent's slots of other names: `sharesOf.using({ vault: 'source' })`. */
+  using<const rename extends { readonly [name in slot]?: string }>(
+    rename: rename,
+  ): LensSource<signature, output, { [name in slot]: name extends keyof rename ? rename[name] & string : name }[slot]>;
 }
 
-export interface Lens<signature extends string = string, output extends Output = Output> {
-  connect(client: Client): Reader<LensInput<signature>, LensOutput<output>>;
-}
+/** The slots a `.using` record declares: its ABIs' names, and every child's slots. */
+type Slots<using> = {
+  [name in keyof using]: using[name] extends Abi
+    ? name & string
+    : using[name] extends { readonly [slots]?: infer slot }
+      ? Exclude<slot, undefined> & string
+      : never;
+}[keyof using];
 
 /** What `view`, `.using` and the template recorded. The build reads it; nothing at runtime does. */
 export type Definition = {
@@ -73,29 +87,13 @@ export type Definition = {
 };
 
 const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
+const renamed = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
 
-export const definitionOf = (value: unknown): Definition | undefined =>
-  (value as { [definition]?: Definition } | null | undefined)?.[definition];
-
-const contracts = Symbol.for("@morpho-org/viem-dlc/solidity.contracts");
-
-/** The ABIs a `withContracts` factory captures, one per parameter. */
-export const contractsOf = (value: unknown): readonly Abi[] | undefined =>
-  typeof value === "function" ? (value as { [contracts]?: readonly Abi[] })[contracts] : undefined;
-
-/** One contract per ABI, in order. */
-export type Contracts<abis extends readonly Abi[]> = {
-  [i in keyof abis]: { readonly address: Address; readonly abi: abis[i] };
+/** The definition behind a source lens, and how a renamed view binds its slots. */
+export const sourceOf = (value: unknown): { definition: Definition; rename: Record<string, string> } | undefined => {
+  const found = (value as { [definition]?: Definition } | null | undefined)?.[definition];
+  return found && { definition: found, rename: (value as { [renamed]?: Record<string, string> })[renamed] ?? {} };
 };
-
-/**
- * Declares the contracts a lens factory captures, one ABI per parameter in order. Each parameter is
- * typed from its ABI, and the build reads the ABIs to declare each contract's interface.
- */
-export function withContracts<const abis extends readonly Abi[]>(...abis: abis) {
-  return <lens>(define: (...contracts: Contracts<abis>) => lens): ((...contracts: Contracts<abis>) => lens) =>
-    Object.assign(define, { [contracts]: abis });
-}
 
 const sized = (n: string | undefined, step: number, max: number) =>
   n === undefined || (!n.startsWith("0") && Number(n) % step === 0 && Number(n) <= max);
@@ -143,10 +141,28 @@ export function struct<const name extends string, const fields extends Record<st
   return { kind: "struct", name, fields };
 }
 
+/** A source lens: it throws when called, and `.using` renames its slots. */
+function source(found: Definition, rename?: Record<string, string>): LensSource {
+  const lens = () => {
+    throw new Error(
+      `${found.signature}: this is the source lens, which only describes it. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
+    );
+  };
+  return Object.assign(lens, {
+    [definition]: found,
+    [renamed]: rename,
+    using(next: Record<string, string>) {
+      if (rename) throw new Error(`${found.signature}: rename a lens's slots in one .using({ ... })`);
+      return source(found, next);
+    },
+  }) as unknown as LensSource;
+}
+
 /**
  * Declares a lens. `signature` is its one public function, with exactly one named input, and
- * `output` what it returns. `.using` names the contracts and child lenses the body reads, and the
- * tagged template is the body: raw Solidity, copied verbatim into the generated contract.
+ * `output` what it returns. `.using` names what the body reads: an ABI declares a slot, a contract
+ * the caller names by address, and a lens is a child. The tagged template is the body: raw
+ * Solidity, copied verbatim into the generated contract.
  */
 export function view<const signature extends string, const output extends Output>(
   signature: signature & CheckSignature<signature>,
@@ -163,22 +179,18 @@ export function view<const signature extends string, const output extends Output
     throw new Error(`view('${signature}'): a lens takes exactly one named input of an elementary or array type`);
 
   return {
-    using: (using: Readonly<Record<string, Contract | { connect(client: Client): unknown }>>) =>
-      function body(strings: TemplateStringsArray, ...substitutions: never[]): Lens<signature, output> {
+    using: <const using extends Readonly<Record<string, Abi | { readonly [slots]?: string }>>>(using: using) =>
+      function body(
+        strings: TemplateStringsArray,
+        ...substitutions: never[]
+      ): LensSource<signature, output, Slots<using>> {
         const misnamed = Object.keys(using).find((alias) => !IDENTIFIER.test(alias));
         if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
         if (substitutions.length > 0)
           throw new Error(`${signature}: \${} substitutions are refused; pass values through .using({ ... })`);
         const site: { stack?: string } = {};
         Error.captureStackTrace(site, body);
-        return {
-          [definition]: { signature, item, output, using, body: strings.raw[0]!, stack: site.stack ?? "" },
-          connect() {
-            throw new Error(
-              `${signature}: this is the source descriptor, which only describes the lens. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
-            );
-          },
-        } as Lens<signature, output>;
+        return source({ signature, item, output, using, body: strings.raw[0]!, stack: site.stack ?? "" }) as never;
       },
   };
 }

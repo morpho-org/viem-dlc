@@ -41,21 +41,34 @@ const CONSUMER = `import { createPublicClient, defineChain, http, type Address }
 import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { positionFor, tokenAbi, vaultAbi } from "lens-author";
+import { positionOf, splitOf } from "lens-author";
+
+type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
+type Expect<_ extends true> = true;
 
 const [url, vault, owner] = process.argv.slice(2) as [string, Address, Address];
 const chain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 const client = createPublicClient({ chain, transport: deployless(http(url)) });
-const read = positionFor({ address: vault, abi: vaultAbi }).connect(client);
 
-const position = await read(owner);
-const { results, skipped } = await read.each([owner, owner]);
-const shares: bigint = position.shares;
-// @ts-expect-error the packaged reader is typed: Position has no such field
-position.balance;
-// @ts-expect-error the packaged factory keeps its ABI: a token is not a vault
-positionFor({ address: vault, abi: tokenAbi });
-console.log(JSON.stringify({ shares: String(shares), assets: String(position.assets), batch: results.length, skipped }));
+const one = await positionOf(client, { args: [owner], contracts: { vault } });
+const { results, skipped } = await positionOf(client, { args: [owner, owner], contracts: { vault } });
+
+type _args = Expect<Equal<Parameters<typeof positionOf>[1]["args"], readonly Address[]>>;
+type _contracts = Expect<Equal<Parameters<typeof positionOf>[1]["contracts"], { vault: Address }>>;
+type _merged = Expect<Equal<Parameters<typeof splitOf>[1]["contracts"], { source: Address; vault: Address }>>;
+type _results = Expect<Equal<typeof results, { shares: bigint; assets: bigint }[]>>;
+// @ts-expect-error the packaged lens is typed: Position has no such field
+one.results[0]?.balance;
+export function mistakes() {
+// @ts-expect-error positionOf has no slot named source
+positionOf(client, { args: [owner], contracts: { vault, source: vault } });
+// @ts-expect-error splitOf needs its source slot
+splitOf(client, { args: [owner], contracts: { vault } });
+// @ts-expect-error the items are addresses
+positionOf(client, { args: [1n], contracts: { vault } });
+}
+const [position] = one.results;
+console.log(JSON.stringify({ shares: String(position?.shares), assets: String(position?.assets), batch: results.length, skipped }));
 `;
 
 describe.skipIf(!requireAnvil())("distribution", () => {
@@ -79,7 +92,7 @@ describe.skipIf(!requireAnvil())("distribution", () => {
         .readFileSync(path.join(author, "src/lenses.ts"), "utf8")
         .split("\n")
         .findIndex((text) => text.includes('view("positionOf')) + 1;
-    expect(fs.readFileSync(path.join(author, "generated/positionFor.sol"), "utf8")).toMatch(
+    expect(fs.readFileSync(path.join(author, "generated/positionOf.sol"), "utf8")).toMatch(
       new RegExp(`// positionOf\\(address owner\\) at \\.\\./src/lenses\\.ts:${line}:\\d+\\n`),
     );
     const authored = pack(author, root);

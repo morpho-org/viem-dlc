@@ -4,9 +4,6 @@ export {
   bytes,
   bytes4,
   bytes32,
-  type Contract,
-  type Contracts,
-  type EachOptions,
   int8,
   int16,
   int32,
@@ -16,9 +13,9 @@ export {
   type Lens,
   type LensInput,
   type LensOutput,
+  type LensParameters,
+  type LensSource,
   type Output,
-  type Reader,
-  type ReadOptions,
   type Scalar,
   type Struct,
   scalar,
@@ -31,6 +28,5 @@ export {
   uint128,
   uint256,
   view,
-  withContracts,
 } from "./lens.js";
 export { type Artifact, compiled, DEPLOYMENT_PROXY } from "./runtime.js";

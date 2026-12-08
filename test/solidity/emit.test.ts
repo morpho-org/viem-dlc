@@ -4,105 +4,126 @@ import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { address, bool, struct, uint256, view, withContracts } from "../../src/solidity/index.js";
+import { address, bool, struct, uint256, view } from "../../src/solidity/index.js";
 
-import { positionFor, sharesFor, splitFor } from "./fixtures/author/src/lenses.ts";
-import { vaultAbi } from "./fixtures/author/src/vault.ts";
+import { positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
+import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
 const solidity = (name: string) => fs.readFileSync(`${OUT}/${name}.sol`, "utf8");
 const count = (text: string, part: string) => text.split(part).length - 1;
 
-const withVault = withContracts(vaultAbi);
-
-const sharedFor = withVault((vault) => {
-  const sharesOf = sharesFor(vault);
-  return view("sharedOf(address owner)", uint256).using({ first: sharesOf, second: sharesOf })`
+const shared = view("sharedOf(address owner)", uint256).using({ first: sharesOf, second: sharesOf })`
     return first(owner) + second(owner);
   `;
-});
 
-const separateFor = withVault(
-  (vault) =>
-    view("separateOf(address owner)", uint256).using({ first: sharesFor(vault), second: sharesFor(vault) })`
-    return first(owner) + second(owner);
-  `,
-);
+const pair = view("pairOf(address owner)", uint256).using({
+  vault: vaultAbi,
+  source: vaultAbi,
+  here: sharesOf,
+  there: sharesOf.using({ vault: "source" }),
+})`
+    return here(owner) + there(owner);
+  `;
 
-const orderedFor = withVault(
-  (vault) =>
-    view("orderedOf(address owner)", struct("Ordered", { z: uint256, a: address, m: bool })).using({ vault })`
+/** Declares no slot of its own: its child's `vault` becomes its own. */
+const inherited = view("inheritedOf(address owner)", uint256).using({ sharesOf })`
+    return sharesOf(owner) * 2;
+  `;
+
+const ratio = view("ratioOf(address owner)", uint256).using({ vault: vaultAbi, token: tokenAbi })`
+    return vault.balanceOf(owner) / token.balanceOf(owner);
+  `;
+
+const ordered = view("orderedOf(address owner)", struct("Ordered", { z: uint256, a: address, m: bool })).using({
+  vault: vaultAbi,
+})`
     return Ordered({ z: vault.balanceOf(owner), a: owner, m: true });
-  `,
-);
+  `;
 
-/** A lens with no contracts is a root of its own. */
+/** A lens with no slots. */
 const answer = view("answerOf(uint256 x)", uint256).using({})`
     return x + 42;
   `;
 
-const brokenFor = withVault(
-  (vault) =>
-    view("brokenOf(address owner)", uint256).using({ vault })`
+const broken = view("brokenOf(address owner)", uint256).using({ vault: vaultAbi })`
     uint256 shares = vault.balanceOf(owner);
     return vault.convertToAsset(shares);
-  `,
-);
+  `;
 
 describe("emitted source", () => {
   const artifacts = buildLenses(
-    { positionFor, splitFor, sharedFor, separateFor, orderedFor, answer, notALens: uint256, alsoNot: 7 },
+    { positionOf, splitOf, shared, pair, inherited, ratio, ordered, answer, notALens: uint256, alsoNot: 7 },
     OUT,
   );
 
-  it("builds every factory and contract-free lens, and ignores other exports", () => {
+  it("builds every exported lens, and ignores other exports", () => {
     expect(Object.keys(artifacts)).toEqual([
-      "positionFor",
-      "splitFor",
-      "sharedFor",
-      "separateFor",
-      "orderedFor",
+      "positionOf",
+      "splitOf",
+      "shared",
+      "pair",
+      "inherited",
+      "ratio",
+      "ordered",
       "answer",
     ]);
     expect(artifacts.answer!.slots).toEqual([]);
-    expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
-      'export declare const answer: Lens<"answerOf(uint256 x)", Scalar<"uint256">>;',
-    );
-    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const answer = compiled\(\{.*\}\)\(\);$/m);
+    expect(solidity("answer")).toContain("constructor() {");
   });
 
-  it("emits one helper per descriptor object", () => {
-    expect(count(solidity("sharedFor"), "function sharesOf$(")).toBe(1);
-    expect(solidity("sharedFor")).toContain("first = sharesOf$;");
-    expect(solidity("sharedFor")).toContain("second = sharesOf$;");
-    expect(count(solidity("separateFor"), "function sharesOf$(")).toBe(1);
-    expect(count(solidity("separateFor"), "function sharesOf$1(")).toBe(1);
+  it("merges a child's slot with the parent's of the same name, into one constructor argument", () => {
+    expect(artifacts.positionOf!.slots).toEqual(["vault"]);
+    expect(solidity("positionOf")).toContain("constructor($I0 vault) {");
+    expect(artifacts.inherited!.slots).toEqual(["vault"]);
+    expect(solidity("inherited")).toContain("    $I0 vault = slot$vault;\n    return vault.balanceOf(owner);");
   });
 
-  it("declares each helper's own aliases, so one name can mean different contracts", () => {
-    const text = solidity("splitFor");
+  it("binds a renamed child's slot to the parent's slot of the new name", () => {
+    const text = solidity("splitOf");
     const [, child, parent] = text.split(/\n {2}\/\/ /);
-    expect(child).toMatch(/^sharesOf\(address owner\)[\s\S]*\$I0 vault = \$slot1;/);
-    expect(parent).toMatch(/^splitOf\(address owner\)[\s\S]*\$I0 vault = \$slot0;/);
-    expect(text).toContain("constructor($I0 slot0, $I0 slot1) {");
-    expect(artifacts.splitFor!.abi.find((item) => item.type === "constructor")).toMatchObject({
-      inputs: [{ type: "address" }, { type: "address" }],
+    expect(child).toMatch(/^sharesOf\(address owner\)[\s\S]*\$I0 vault = slot\$source;/);
+    expect(parent).toMatch(/^splitOf\(address owner\)[\s\S]*\$I0 vault = slot\$vault;/);
+    expect(text).toContain("constructor($I0 source, $I0 vault) {");
+    expect(artifacts.splitOf!.abi.find((item) => item.type === "constructor")).toMatchObject({
+      inputs: [
+        { type: "address", name: "source" },
+        { type: "address", name: "vault" },
+      ],
     });
   });
 
+  it("emits one helper per lens and binding", () => {
+    expect(count(solidity("shared"), "function sharesOf$(")).toBe(1);
+    expect(solidity("shared")).toContain("first = sharesOf$;");
+    expect(solidity("shared")).toContain("second = sharesOf$;");
+    expect(solidity("pair")).toContain(
+      "function sharesOf$(address owner) internal view returns (uint256) {\n    $I0 vault = slot$vault;",
+    );
+    expect(solidity("pair")).toContain(
+      "function sharesOf$1(address owner) internal view returns (uint256) {\n    $I0 vault = slot$source;",
+    );
+  });
+
+  it("declares one interface per distinct ABI", () => {
+    expect(solidity("splitOf").match(/^interface \S+/gm)).toEqual(["interface $I0"]);
+    expect(solidity("ratio").match(/^interface \S+/gm)).toEqual(["interface $I0", "interface $I1"]);
+    expect(solidity("ratio")).toContain("constructor($I0 token, $I1 vault) {");
+  });
+
   it("copies each body verbatim, before one external function", () => {
-    const text = solidity("positionFor");
+    const text = solidity("positionOf");
     expect(text).toContain(
-      "    $I0 vault = $slot0;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  \n  }",
+      "    $I0 vault = slot$vault;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  \n  }",
     );
     expect(count(text.slice(text.indexOf("contract $Lens")), " external ")).toBe(1);
-    expect(artifacts.positionFor!.abi.filter((item) => item.type === "function")).toMatchObject([
+    expect(artifacts.positionOf!.abi.filter((item) => item.type === "function")).toMatchObject([
       { name: "positionOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }] },
     ]);
   });
 
   it("returns a struct as one tuple with its fields in declaration order", () => {
-    const [orderedOf] = artifacts.orderedFor!.abi.filter((item) => item.type === "function");
+    const [orderedOf] = artifacts.ordered!.abi.filter((item) => item.type === "function");
     expect(orderedOf).toMatchObject({
       outputs: [
         {
@@ -115,29 +136,30 @@ describe("emitted source", () => {
   });
 
   it("emits a typed module for #lenses", () => {
-    expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
-      'type Abi0 = readonly [{ readonly "type": "constructor"; readonly "stateMutability": "nonpayable";',
+    const declarations = fs.readFileSync(`${OUT}/index.d.ts`, "utf8");
+    expect(declarations).toContain(
+      'export declare const splitOf: Lens<"splitOf(address owner)", Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>, "source" | "vault">;',
     );
-    expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
-      'export declare const splitFor: (contract0: Contract<Abi0>, contract1: Contract<Abi0>) => Lens<"splitOf(address owner)", Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>>;',
+    expect(declarations).toContain(
+      'export declare const answer: Lens<"answerOf(uint256 x)", Scalar<"uint256">, never>;',
     );
-    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitFor = compiled\(\{"abi":/m);
-    expect(JSON.parse(fs.readFileSync(`${OUT}/splitFor.json`, "utf8"))).toEqual(artifacts.splitFor);
+    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = compiled\(\{"abi":.*\}\);$/m);
+    expect(JSON.parse(fs.readFileSync(`${OUT}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
 });
 
 describe("refusals", () => {
-  const build = (manifest: object) => () => buildLenses(manifest as never, `${OUT}-refused`);
+  const build = (lenses: Record<string, unknown>) => () => buildLenses(lenses, `${OUT}-refused`);
 
   it("maps a solc error inside a body to the author file and line", () => {
     const source = fs.readFileSync("test/solidity/emit.test.ts", "utf8").split("\n");
     const line = source.findIndex((text) => text.includes("vault.convertToAsset(shares)")) + 1;
     const column = source[line - 1]!.indexOf("vault.convertToAsset") + 1;
 
-    expect(build({ brokenFor })).toThrow(
-      `brokenFor: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
+    expect(build({ broken })).toThrow(
+      `broken: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
     );
-    expect(fs.readFileSync(`${OUT}-refused/brokenFor.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
+    expect(fs.readFileSync(`${OUT}-refused/broken.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
   });
 
   it("ends every body on its own line, so a trailing comment cannot swallow the brace", () => {
@@ -153,40 +175,69 @@ describe("refusals", () => {
     `;
     using.again = loop;
 
-    expect(build({ loopFor: loop })).toThrow("loopFor: the lenses form a cycle: loopFor → again");
+    expect(build({ loop })).toThrow("loop: the lenses form a cycle: loop → again");
   });
 
   it("rejects one struct name with two layouts", () => {
     const Position = struct("Position", { shares: uint256 });
-    const conflictFor = withVault(
-      (vault) => view("conflictOf(address owner)", Position).using({ vault, positionOf: positionFor(vault) })`
+    const conflict = view("conflictOf(address owner)", Position).using({ positionOf })`
         return Position(positionOf(owner).shares);
-      `,
-    );
+      `;
 
-    expect(build({ conflictFor })).toThrow(
-      "conflictFor: struct Position has two layouts: struct Position { uint256 shares; uint256 assets; } and struct Position { uint256 shares; }",
+    expect(build({ conflict })).toThrow(
+      "conflict: struct Position has two layouts: struct Position { uint256 shares; uint256 assets; } and struct Position { uint256 shares; }",
     );
   });
 
-  it("throws when a factory reads a symbolic address", () => {
-    const eagerFor = withVault((vault) => {
-      if (vault.address === "0x") throw new Error("unreachable");
-      return sharesFor(vault);
-    });
+  it("merges a slot only when its ABIs are equal", () => {
+    const tokenShares = view("tokenSharesOf(address owner)", uint256).using({ vault: tokenAbi })`
+        return vault.balanceOf(owner);
+      `;
+    const mixed = view("mixedOf(address owner)", uint256).using({ vault: tokenAbi, sharesOf })`return sharesOf(owner);`;
+    const siblings = view("siblingsOf(address owner)", uint256).using({
+      sharesOf,
+      tokenShares,
+    })`return sharesOf(owner);`;
+    const copy = view("copyOf(address owner)", uint256).using({
+      vault: JSON.parse(JSON.stringify(vaultAbi)),
+      sharesOf,
+    })`
+        return sharesOf(owner);
+      `;
 
-    expect(build({ eagerFor })).toThrow("eagerFor: argument 0 is symbolic while lenses build, so it has no address.");
+    expect(build({ mixed })).toThrow("mixed: slot vault has two different ABIs in mixedOf(address owner)");
+    expect(build({ siblings })).toThrow("siblings: slot vault has two different ABIs in siblingsOf(address owner)");
+    expect(build({ copy })().copy!.slots).toEqual(["vault"]);
+  });
+
+  it("refuses a rename to a slot the parent doesn't declare, or of a slot the child doesn't have", () => {
+    const orphan = view("orphanOf(address owner)", uint256).using({
+      vault: vaultAbi,
+      sharesOf: sharesOf.using({ vault: "source" }),
+    })`return sharesOf(owner);`;
+    const unknown = view("unknownOf(address owner)", uint256).using({
+      vault: vaultAbi,
+      sharesOf: sharesOf.using({ nope: "vault" } as never),
+    })`return sharesOf(owner);`;
+
+    expect(build({ orphan })).toThrow(
+      "orphan: sharesOf.using({ vault: 'source' }) in orphanOf(address owner) binds to source, which orphanOf(address owner) doesn't declare",
+    );
+    expect(build({ unknown })).toThrow(
+      "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) renames a slot sharesOf(address owner) doesn't have",
+    );
+    expect(() => sharesOf.using({ vault: "a" }).using({ a: "b" } as never)).toThrow(
+      "sharesOf(address owner): rename a lens's slots in one .using({ ... })",
+    );
   });
 
   it("names what .using cannot capture", () => {
-    const capturedFor = withVault(
-      (vault) => view("capturedOf(address owner)", uint256).using({ vault, other: { address: "0x01", abi: vaultAbi } })`
-        return 0;
-      `,
-    );
+    const captured = view("capturedOf(address owner)", uint256).using({
+      other: { address: "0x01", abi: vaultAbi } as never,
+    })`return 0;`;
 
-    expect(build({ capturedFor })).toThrow(
-      "capturedFor: .using({ other }) in capturedOf(address owner) is neither a factory argument nor a source lens.",
+    expect(build({ captured })).toThrow(
+      "captured: .using({ other }) in capturedOf(address owner) is neither an ABI nor a source lens.",
     );
   });
 
@@ -204,24 +255,20 @@ describe("names", () => {
   const Position = struct("Position", { shares: uint256, assets: uint256 });
   /** An export, its contract and its entry point can share a name, and authors can name things like generated ones. */
   const named = {
-    balanceOf: withVault(
-      (vault) => view("balanceOf(address owner)", uint256).using({ vault })`
+    balanceOf: view("balanceOf(address owner)", uint256).using({ vault: vaultAbi })`
       return vault.balanceOf(owner);
     `,
-    ),
-    Position: withVault(
-      (I0) => view("positionOf(address slot0)", Position).using({ I0, sharesOf: sharesFor(I0) })`
-      uint256 shares = sharesOf(slot0);
-      return Position(shares, I0.convertToAssets(shares));
+    Position: view("positionOf(address slot0)", Position).using({ I0: vaultAbi, Lens: vaultAbi })`
+      uint256 shares = I0.balanceOf(slot0);
+      return Position(shares, Lens.convertToAssets(shares));
     `,
-    ),
   };
 
   it("never collides with generated names", () => {
     const artifacts = buildLenses(named, `${OUT}-names`);
 
     expect(artifacts.balanceOf!.abi).toContainEqual(expect.objectContaining({ type: "function", name: "balanceOf" }));
-    expect(artifacts.Position!.abi).toContainEqual(expect.objectContaining({ type: "function", name: "positionOf" }));
+    expect(artifacts.Position!.slots).toEqual(["I0", "Lens"]);
   });
 
   it("refuses author names with $, which generated names use", () => {
@@ -239,31 +286,31 @@ describe("check", () => {
 
   it("passes on an unchanged tree, and names what is stale or missing without writing", () => {
     fs.rmSync(out, { recursive: true, force: true });
-    buildLenses({ sharesFor, answer }, out);
-    expect(() => buildLenses({ sharesFor, answer }, out, { check: true })).not.toThrow();
+    buildLenses({ sharesOf, answer }, out);
+    expect(() => buildLenses({ sharesOf, answer }, out, { check: true })).not.toThrow();
 
     const edited = view("answerOf(uint256 x)", uint256).using({})`return x + 43;`;
-    fs.rmSync(`${out}/sharesFor.json`);
+    fs.rmSync(`${out}/sharesOf.json`);
 
-    expect(() => buildLenses({ sharesFor, answer: edited }, out, { check: true })).toThrow(
+    expect(() => buildLenses({ sharesOf, answer: edited }, out, { check: true })).toThrow(
       [
         `the lenses in ${out} are out of date; build them again:`,
-        `  missing: ${out}/sharesFor.json`,
+        `  missing: ${out}/sharesOf.json`,
         `  stale: ${out}/answer.sol`,
         `  stale: ${out}/answer.json`,
         `  stale: ${out}/index.js`,
       ].join("\n"),
     );
     expect(fs.readFileSync(`${out}/answer.sol`, "utf8")).toContain("return x + 42;");
-    expect(fs.existsSync(`${out}/sharesFor.json`)).toBe(false);
+    expect(fs.existsSync(`${out}/sharesOf.json`)).toBe(false);
   });
 
   it("writes the same tree from any working directory", () => {
-    buildLenses({ sharesFor, answer }, out);
+    buildLenses({ sharesOf, answer }, out);
     const cwd = process.cwd();
     try {
       process.chdir("test");
-      expect(() => buildLenses({ sharesFor, answer }, `../${out}`, { check: true })).not.toThrow();
+      expect(() => buildLenses({ sharesOf, answer }, `../${out}`, { check: true })).not.toThrow();
     } finally {
       process.chdir(cwd);
     }
@@ -271,9 +318,9 @@ describe("check", () => {
 });
 
 it("compiles for the EVM version asked, keyed in the cache", () => {
-  const cancun = buildLenses({ sharesFor }, `${OUT}-cancun`)!.sharesFor!.bytecode;
-  const paris = buildLenses({ sharesFor }, `${OUT}-paris`, { evmVersion: "paris" })!.sharesFor!.bytecode;
+  const cancun = buildLenses({ sharesOf }, `${OUT}-cancun`).sharesOf!.bytecode;
+  const paris = buildLenses({ sharesOf }, `${OUT}-paris`, { evmVersion: "paris" }).sharesOf!.bytecode;
 
   expect(paris).not.toBe(cancun);
-  expect(buildLenses({ sharesFor }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesFor!.bytecode).toBe(cancun);
+  expect(buildLenses({ sharesOf }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesOf!.bytecode).toBe(cancun);
 });

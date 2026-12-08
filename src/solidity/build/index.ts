@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { Abi } from "viem";
 
-import { contractsOf, definitionOf, type Output } from "../lens.js";
+import { type Definition, type Output, sourceOf } from "../lens.js";
 import type { Artifact } from "../runtime.js";
 
 import { compile, SOLC_VERSION, type SolcError } from "./compile.js";
@@ -23,6 +23,8 @@ export type BuildOptions = {
 const CONTRACT = "$Lens";
 const RUNTIME = "@morpho-org/viem-dlc/solidity";
 
+const isAbi = (value: unknown): value is Abi => Array.isArray(value);
+
 const outputType = (output: Output) =>
   output.kind === "struct" ? `${output.name} memory` : located(output.type, "memory");
 
@@ -33,74 +35,97 @@ const declaredType = (output: Output) =>
         .map(([field, { type }]) => `${JSON.stringify(field)}: Scalar<${JSON.stringify(type)}>`)
         .join("; ")} }>`;
 
-/** A JSON value as the readonly literal type `as const` would give it. */
-const literal = (value: unknown): string =>
-  Array.isArray(value)
-    ? `readonly [${value.map(literal).join(", ")}]`
-    : typeof value === "object" && value !== null
-      ? `{ ${Object.entries(value)
-          .map(([key, field]) => `readonly ${JSON.stringify(key)}: ${literal(field)}`)
-          .join("; ")} }`
-      : JSON.stringify(value);
+/** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
+function emit(name: string, root: { definition: Definition; rename: Record<string, string> }, outDir: string) {
+  const fail = (message: string) => new Error(`${name}: ${message}`);
+  const merge = (slots: Map<string, Abi>, slot: string, abi: Abi, where: string) => {
+    const known = slots.get(slot);
+    if (known && known !== abi && JSON.stringify(known) !== JSON.stringify(abi))
+      throw fail(`slot ${slot} has two different ABIs in ${where}`);
+    slots.set(slot, abi);
+  };
 
-/** The readable Solidity of one export, the constructor's slots, and where each body landed in it. */
-function emit(name: string, lens: unknown, abis: readonly Abi[], outDir: string) {
-  const handles = abis.map((abi, i) => ({
-    abi,
-    get address(): never {
-      throw new Error(
-        `argument ${i} is symbolic while lenses build, so it has no address. Put chain-dependent decisions in Solidity.`,
-      );
-    },
-  }));
-  let root: unknown;
-  try {
-    root = typeof lens === "function" ? lens(...handles) : lens;
-  } catch (cause) {
-    throw new Error(`${name}: ${(cause as Error).message}`, { cause });
-  }
-  if (!definitionOf(root)) throw new Error(`${name}: the factory must return a lens from view(...).using(...)\`...\``);
-
-  const helpers = new Map<unknown, string>();
-  const used = new Set<number>();
+  // Each definition's slots by its own names, merged from its ABIs and its children's slots.
+  const slotsOf = new Map<Definition, Map<string, Abi>>();
   const structs = new Map<string, string>();
-  const visiting = new Set<unknown>();
-  const visit = (lens: unknown, trail: readonly string[]) => {
-    if (visiting.has(lens)) throw new Error(`${name}: the lenses form a cycle: ${trail.join(" → ")}`);
-    if (helpers.has(lens)) return;
-    const definition = definitionOf(lens)!;
-    visiting.add(lens);
-    for (const [alias, value] of Object.entries(definition.using)) {
-      const slot = handles.indexOf(value as (typeof handles)[number]);
-      if (slot >= 0) used.add(slot);
-      else if (definitionOf(value)) visit(value, [...trail, alias]);
-      else
-        throw new Error(
-          `${name}: .using({ ${alias} }) in ${definition.signature} is neither a factory argument nor a source lens. Compose by importing the source factory, not #lenses.`,
+  const visiting = new Set<Definition>();
+  const visit = (definition: Definition, trail: readonly string[]): Map<string, Abi> => {
+    if (visiting.has(definition)) throw fail(`the lenses form a cycle: ${trail.join(" → ")}`);
+    const known = slotsOf.get(definition);
+    if (known) return known;
+    visiting.add(definition);
+    const { signature, using, output } = definition;
+    const slots = new Map<string, Abi>();
+    for (const [alias, value] of Object.entries(using)) if (isAbi(value)) slots.set(alias, value);
+    for (const [alias, value] of Object.entries(using)) {
+      if (isAbi(value)) continue;
+      const child = sourceOf(value);
+      if (!child)
+        throw fail(
+          `.using({ ${alias} }) in ${signature} is neither an ABI nor a source lens. Compose source lenses, not #lenses.`,
         );
+      const childSlots = visit(child.definition, [...trail, alias]);
+      for (const [from, to] of Object.entries(child.rename)) {
+        const rename = `${alias}.using({ ${from}: '${to}' }) in ${signature}`;
+        if (!childSlots.has(from)) throw fail(`${rename} renames a slot ${child.definition.signature} doesn't have`);
+        if (!isAbi(using[to])) throw fail(`${rename} binds to ${to}, which ${signature} doesn't declare`);
+      }
+      for (const [slot, abi] of childSlots) merge(slots, child.rename[slot] ?? slot, abi, signature);
     }
-    if (definition.output.kind === "struct") {
-      const { name: struct, fields } = definition.output;
-      const declaration = `struct ${struct} { ${Object.entries(fields)
+    if (output.kind === "struct") {
+      const declaration = `struct ${output.name} { ${Object.entries(output.fields)
         .map(([field, { type }]) => `${type} ${field};`)
         .join(" ")} }`;
-      if ((structs.get(struct) ?? declaration) !== declaration)
-        throw new Error(`${name}: struct ${struct} has two layouts: ${structs.get(struct)} and ${declaration}`);
-      structs.set(struct, declaration);
+      if ((structs.get(output.name) ?? declaration) !== declaration)
+        throw fail(`struct ${output.name} has two layouts: ${structs.get(output.name)} and ${declaration}`);
+      structs.set(output.name, declaration);
     }
-    visiting.delete(lens);
+    visiting.delete(definition);
+    slotsOf.set(definition, slots);
+    return slots;
+  };
+
+  const rootSlots = new Map<string, Abi>();
+  const own = visit(root.definition, [name]);
+  for (const from of Object.keys(root.rename))
+    if (!own.has(from)) throw fail(`.using({ ${from} }) renames a slot ${root.definition.signature} doesn't have`);
+  for (const [slot, abi] of own) merge(rootSlots, root.rename[slot] ?? slot, abi, name);
+  const slots = [...rootSlots.keys()].sort();
+  const interfaces = new Map<string, string>();
+  for (const slot of slots) {
+    const key = JSON.stringify(rootSlots.get(slot));
+    if (!interfaces.has(key)) interfaces.set(key, `$I${interfaces.size}`);
+  }
+  const iface = (slot: string) => interfaces.get(JSON.stringify(rootSlots.get(slot)))!;
+
+  // One helper per definition and binding of its slots to the root's, children first.
+  const helpers = new Map<string, string>();
+  const ids = new Map<Definition, number>();
+  const functions: { helper: string; definition: Definition; aliases: string[] }[] = [];
+  const helperOf = (definition: Definition, binding: ReadonlyMap<string, string>): string => {
+    if (!ids.has(definition)) ids.set(definition, ids.size);
+    const key = JSON.stringify([ids.get(definition), [...binding]]);
+    const known = helpers.get(key);
+    if (known) return known;
+    const aliases = Object.entries(definition.using).map(([alias, value]) => {
+      if (isAbi(value)) return `\n    ${iface(binding.get(alias)!)} ${alias} = slot$${binding.get(alias)};`;
+      const child = sourceOf(value)!;
+      const childBinding = new Map(
+        [...slotsOf.get(child.definition)!.keys()].map((slot) => [slot, binding.get(child.rename[slot] ?? slot)!]),
+      );
+      const helper = helperOf(child.definition, childBinding);
+      const { item, output } = child.definition;
+      return `\n    function (${item.inputs.map((p) => located(p.type, "memory")).join(", ")}) internal view returns (${outputType(output)}) ${alias} = ${helper};`;
+    });
     const base = `${definition.item.name}$`;
     let helper = base;
     for (let n = 1; [...helpers.values()].includes(helper); n++) helper = `${base}${n}`;
-    helpers.set(lens, helper);
+    helpers.set(key, helper);
+    functions.push({ helper, definition, aliases });
+    return helper;
   };
-  visit(root, [name]);
-
-  const slots = [...used].sort((a, b) => a - b);
-  const interfaces = new Map<Abi, string>();
-  for (const slot of slots) if (!interfaces.has(abis[slot]!)) interfaces.set(abis[slot]!, `$I${interfaces.size}`);
-  const iface = (slot: number) => interfaces.get(abis[slot]!)!;
-  const { signature, item, output } = definitionOf(root)!;
+  const top = helperOf(root.definition, new Map([...own.keys()].map((slot) => [slot, root.rename[slot] ?? slot])));
+  const { signature, item, output } = root.definition;
   const input = item.inputs[0]!;
 
   let solidity = [
@@ -108,32 +133,26 @@ function emit(name: string, lens: unknown, abis: readonly Abi[], outDir: string)
     `// Generated by buildLenses from \`${name}\`. Do not edit.`,
     `pragma solidity ${SOLC_VERSION};`,
     "",
-    ...[...interfaces].map(([abi, id]) => `${interfaceOf(id, abi)}\n`),
+    ...[...interfaces].map(([abi, id]) => `${interfaceOf(id, JSON.parse(abi))}\n`),
     `contract ${CONTRACT} {`,
     ...[...structs.values()].map((declaration) => `  ${declaration}`),
-    ...slots.map((slot) => `  ${iface(slot)} private immutable $slot${slot};`),
+    ...slots.map((slot) => `  ${iface(slot)} private immutable slot$${slot};`),
     "",
-    `  constructor(${slots.map((slot) => `${iface(slot)} slot${slot}`).join(", ")}) {`,
-    ...slots.map((slot) => `    $slot${slot} = slot${slot};`),
+    `  constructor(${slots.map((slot) => `${iface(slot)} ${slot}`).join(", ")}) {`,
+    ...slots.map((slot) => `    slot$${slot} = ${slot};`),
     "  }",
     "",
     `  function ${item.name}(${located(input.type, "memory")} ${input.name}) external view returns (${outputType(output)}) {`,
-    `    return ${helpers.get(root)}(${input.name});`,
+    `    return ${top}(${input.name});`,
     "  }",
   ].join("\n");
 
   const bodies: { start: number; text: string; site: Site | undefined }[] = [];
-  for (const [lens, helper] of helpers) {
-    const definition = definitionOf(lens)!;
+  for (const { helper, definition, aliases } of functions) {
     const site = siteOf(definition);
-    const aliases = Object.entries(definition.using).map(([alias, value]) => {
-      const slot = handles.indexOf(value as (typeof handles)[number]);
-      if (slot >= 0) return `\n    ${iface(slot)} ${alias} = $slot${slot};`;
-      const child = definitionOf(value)!;
-      return `\n    function (${child.item.inputs.map((p) => located(p.type, "memory")).join(", ")}) internal view returns (${outputType(child.output)}) ${alias} = ${helpers.get(value)};`;
-    });
+    const parameter = definition.item.inputs[0]!;
     solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site, outDir)}` : ""}`;
-    solidity += `\n  function ${helper}(${located(definition.item.inputs[0]!.type, "memory")} ${definition.item.inputs[0]!.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
+    solidity += `\n  function ${helper}(${located(parameter.type, "memory")} ${parameter.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
     bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
     solidity += `${definition.body}\n  }`;
   }
@@ -142,11 +161,9 @@ function emit(name: string, lens: unknown, abis: readonly Abi[], outDir: string)
 }
 
 /**
- * Builds the lenses `lenses` exports into `outDir`. Pass the module namespace: every
- * `withContracts` factory, and every lens that captures no contract, is a root, and other exports
- * are ignored. Per root it writes a readable `<name>.sol` and its compiled `<name>.json`, and for
- * all of them an `index.js` and `index.d.ts` to point `#lenses` at. Each factory runs once, on
- * symbolic contracts.
+ * Builds the lenses `lenses` exports into `outDir`. Pass the module namespace: every exported lens
+ * is a root, and other exports are ignored. Per root it writes a readable `<name>.sol` and its
+ * compiled `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at.
  *
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
  * there, and throws listing the files that are stale or missing.
@@ -165,12 +182,11 @@ export function buildLenses(
   const artifacts: Record<string, Artifact> = {};
   const declarations: string[] = [];
   const exports: string[] = [];
-  const abiTypes = new Map<Abi, string>();
   for (const [name, lens] of Object.entries(lenses)) {
-    const abis = contractsOf(lens) ?? (definitionOf(lens) ? [] : undefined);
-    if (!abis) continue;
+    const root = sourceOf(lens);
+    if (!root) continue;
     if (name === "default") throw new Error("default: export each lens by name");
-    const { solidity, slots, bodies, signature, output } = emit(name, lens, abis, outDir);
+    const { solidity, slots, bodies, signature, output } = emit(name, root, outDir);
     const file = path.join(outDir, `${name}.sol`);
     files.set(`${name}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
@@ -193,26 +209,18 @@ export function buildLenses(
     }
     artifacts[name] = { ...compiled, slots };
     files.set(`${name}.json`, `${JSON.stringify(artifacts[name], null, 2)}\n`);
-    const type = `Lens<${JSON.stringify(signature)}, ${declaredType(output)}>`;
-    const factory = contractsOf(lens) !== undefined;
+    const slot = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
     declarations.push(
-      `export declare const ${name}: ${factory ? `(${abis.map((abi, i) => `contract${i}: Contract<${abiTypes.get(abi) ?? abiTypes.set(abi, `Abi${abiTypes.size}`).get(abi)}>`).join(", ")}) => ` : ""}${type};`,
+      `export declare const ${name}: Lens<${JSON.stringify(signature)}, ${declaredType(output)}, ${slot}>;`,
     );
-    exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])})${factory ? "" : "()"};`);
+    exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])});`);
   }
 
   const header = "// Generated by buildLenses. Do not edit.";
   files.set("index.js", [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"));
   files.set(
     "index.d.ts",
-    [
-      header,
-      `import type { Contract, Lens, Scalar, Struct } from "${RUNTIME}";`,
-      "",
-      ...[...abiTypes].map(([abi, type]) => `type ${type} = ${literal(abi)};`),
-      ...declarations,
-      "",
-    ].join("\n"),
+    [header, `import type { Lens, Scalar, Struct } from "${RUNTIME}";`, "", ...declarations, ""].join("\n"),
   );
 
   if (!check) {
