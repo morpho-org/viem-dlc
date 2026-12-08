@@ -93,7 +93,7 @@ describe("emitted source", () => {
   it("copies each body verbatim, before one external function", () => {
     const text = solidity("positionFor");
     expect(text).toContain(
-      "    $I0 vault = $slot0;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  }",
+      "    $I0 vault = $slot0;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  \n  }",
     );
     expect(count(text.slice(text.indexOf("contract $Lens")), " external ")).toBe(1);
     expect(artifacts.positionFor!.abi.filter((item) => item.type === "function")).toMatchObject([
@@ -138,6 +138,12 @@ describe("refusals", () => {
       `brokenFor: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
     );
     expect(fs.readFileSync(`${OUT}-refused/brokenFor.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
+  });
+
+  it("ends every body on its own line, so a trailing comment cannot swallow the brace", () => {
+    const seven = view("sevenOf(uint256 x)", uint256).using({})`return 7; // default`;
+
+    expect(build({ seven })().seven!.abi).toContainEqual(expect.objectContaining({ name: "sevenOf" }));
   });
 
   it("rejects cycles", () => {

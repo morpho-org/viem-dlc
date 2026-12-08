@@ -131,7 +131,7 @@ function emit(name: string, lens: unknown, abis: readonly Abi[]) {
     solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site)}` : ""}`;
     solidity += `\n  function ${helper}(${located(definition.item.inputs[0]!.type, "memory")} ${definition.item.inputs[0]!.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
     bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
-    solidity += `${definition.body}}`;
+    solidity += `${definition.body}\n  }`;
   }
   solidity += "\n}\n";
   return { solidity, slots, bodies, signature, output };
