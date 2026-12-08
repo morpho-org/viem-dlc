@@ -764,19 +764,24 @@ export const positionOf = view('positionOf(address owner)', Position)
   `
 ```
 
-- `view(signature, output)` declares the lens's one public function. The signature has exactly one
-  named input, parsed by viem's `ParseAbiItem`. `output` is a scalar (`uint256`, `address`,
-  `bool`, `bytes32`, ..., or `scalar('uint96')`) or a `struct` of scalars.
-- `.using({ ... })` names what the body reads. An ABI declares a slot: a contract the caller names
-  by address, which the body sees as an interface-typed local. A lens is a child, which the body
-  calls as a typed internal function.
+- `view(signature, output)` declares the lens's one public function, with exactly one named input.
+  Inputs and outputs share one vocabulary of descriptors: scalars (`uint256`, `address`, `bool`,
+  `bytes32`, ..., or `scalar('uint96')`), `struct(name, fields)` with fields of any descriptor,
+  and `array(of)`. The signature names an input's type in Solidity: elementary, a struct the lens
+  holds in `.using`, or an array of either (`'balancesOf(Key key)'`, `'sumOf(uint256[] xs)'`).
+- `.using({ ... })` names what the body reads. An ABI or a `contract()` value declares a slot: a
+  contract the caller names by address, which the body sees as a local of the generated interface or
+  of the Solidity contract. A lens is a child, which the body calls as a typed internal function. A
+  struct is declared for the signature and the body, under its own name: `.using({ Key })`.
 - Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
   To bind a child's slot to a parent's slot of another name, rename it:
   `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
   another child also declares `source`, the ABIs must match. Renames chain:
   `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
-- The template is copied verbatim into the contract. `${}` substitutions are refused by the types
-  and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
+- The template is copied verbatim into the contract. A `${}` substitution is a `contract()` value,
+  written as its name and imported from its file, or a JS ABI, written as the name of its generated
+  interface; the types and the runtime refuse anything else. solc owns everything else: syntax,
+  overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
   may not. An export may share its name with its entry point.
 
@@ -789,6 +794,33 @@ export const splitOf = view('splitOf(address owner)', Position)
   `
 ```
 
+Per-item targets and libraries need no slots:
+
+```ts
+const IVault = contract('./contracts/IVault.sol')        // relative to this module, or a URL
+const MetadataLib = contract('./contracts/MetadataLib.sol')
+
+const Key = struct('Key', { id: bytes32, user: address })
+const Leg = struct('Leg', { token: address, amount: uint256 })
+
+export const legsOf = view('legsOf(Key key)', array(Leg)).using({ Key, vault: IVault })`
+    Leg[] memory legs = new Leg[](1);
+    legs[0] = Leg({ token: address(vault), amount: vault.balanceOf(key.user) });
+    return legs;
+  `
+
+export const adaptersOf = view('adaptersOf(address vault)', array(address)).using({})`
+    return ${IVault}(vault).adapters();
+  `
+
+export const nameOf = view('nameOf(address token)', string).using({})`
+    return ${MetadataLib}.name(token);
+  `
+```
+
+A `.sol` file may import others by relative path. Interfaces generated from a JS ABI declare every
+function, so `${vaultAbi}.submitCap.selector` compiles too.
+
 ### Building
 
 ```ts
@@ -800,18 +832,22 @@ buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
 ```
 
 `buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every export must be a
-lens, and each is a root; type-only exports are fine. It compiles with the solc your project
+lens or a `contract()` value, and each is a root; type-only exports are fine. Everything compiles in
+one solc pass. It compiles with the solc your project
 installs, an optional peer dependency (solc `^0.8.24`), and caches compiles by content in
 `node_modules/.cache/viem-dlc-solidity`. The compiler's version is part of the cache key and of each
 generated `.sol` header, so `check` reports a version change.
 
-It refuses, naming the export: a slot whose ABIs differ between a parent and a child or between two
-children (ABIs merge when they declare the same interface, whatever their key order), a rename of a
-slot the child doesn't have, a cycle, and one struct name with two layouts. A solc error inside a body points at
+It refuses, naming the export: a slot whose types differ between a parent and a child or between two
+children (ABIs merge when they declare the same interface, whatever their key order; contracts when
+they are the same contract), a rename of a slot the child doesn't have, a cycle, one struct name
+with two layouts, and two contracts of one name from different files. A solc error inside a body points at
 the author file and line; one elsewhere points at the generated `.sol`.
 
-Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all of them
-an `index.js` and `index.d.ts`. The constructor takes the lens's merged slots in alphabetical order.
+Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`; per contract, a
+`<name>.json` of its `abi`, `bytecode` and `deployedBytecode`, which `index.js` exports too, with
+the ABI typed `as const` in `index.d.ts`. A package of interface ABIs plus a mock whose
+`deployedBytecode` a test injects with `setCode` is a lenses module that exports contracts. The constructor takes the lens's merged slots in alphabetical order.
 When a lens is removed, the next build deletes the `.sol` and `.json` it wrote for it, and nothing
 else in `outDir`.
 
@@ -851,7 +887,8 @@ declare const built: Built<typeof lenses>
 export = built
 ```
 
-`Built` maps each source lens to its built type: callable, with no `.using`. A source lens is the
+`Built` maps each source lens to its built type, callable and with no `.using`, and each contract to
+`{ abi, bytecode, deployedBytecode }`. A source lens is the
 other way round, so calling one is a type error (and throws). Node runs the built JavaScript.
 Packages that depend on yours get the generated declarations and need neither your sources nor
 solc.
@@ -876,11 +913,10 @@ ordered, and `skipped` holds indices into `args`.
 
 ### Limits
 
-- One public input and one output per lens. Inputs are elementary types or arrays of them; outputs
-  are scalars or flat structs. Within one export, one struct name has one layout.
-- Each slot gets an interface declaring every `view` and `pure` function of its ABI, overloads and
-  tuple results included.
-- No `.sol` imports, and no composing lenses another package has already built.
+- One public input and one output per lens. Within one export, one struct name has one layout, and
+  one contract name one file.
+- Arrays are dynamic: `array(of)` is `of[]`.
+- No composing lenses another package has already built.
 - The chain needs the deterministic deployment proxy.
 
 ## Utilities
