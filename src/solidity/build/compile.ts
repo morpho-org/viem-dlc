@@ -21,12 +21,18 @@ export type SolcError = { severity: string; type: string; message: string; sourc
 
 type Solc = { version(): string; compile(input: string): string };
 
+/** The part of solc's standard JSON output the build reads. */
+type SolcOutput = {
+  errors?: SolcError[];
+  contracts: Record<string, Record<string, { abi: Abi; evm: { bytecode: { object: string } } }>>;
+};
+
 let solc: Solc | undefined;
 
 function load(): Solc {
   let loaded: Solc;
   try {
-    loaded = createRequire(import.meta.url)("solc") as Solc;
+    loaded = createRequire(import.meta.url)("solc");
   } catch (cause) {
     throw new Error(
       `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@${SOLC_VERSION} as a devDependency.`,
@@ -56,13 +62,15 @@ export function compile(
 
   solc ??= load();
   const unit = `${contract}.sol`;
-  const output = JSON.parse(
+  const output: SolcOutput = JSON.parse(
     solc.compile(JSON.stringify({ language: "Solidity", sources: { [unit]: { content: source } }, settings })),
   );
-  const errors = ((output.errors ?? []) as SolcError[]).filter((error) => error.severity === "error");
+  const errors = (output.errors ?? []).filter((error) => error.severity === "error");
   if (errors.length > 0) return { errors };
-  const { abi, evm } = output.contracts[unit][contract];
-  const artifact = { abi, bytecode: `0x${evm.bytecode.object}` as Hex };
+  const compiled = output.contracts[unit]?.[contract];
+  if (!compiled) throw new Error(`solc compiled no contract ${contract} in ${unit}`);
+  const bytecode: Hex = `0x${compiled.evm.bytecode.object}`;
+  const artifact = { abi: compiled.abi, bytecode };
 
   fs.mkdirSync(cacheDir, { recursive: true });
   // Renamed into place, so a concurrent build never reads half an entry.

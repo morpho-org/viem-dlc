@@ -773,7 +773,8 @@ export const positionOf = view('positionOf(address owner)', Position)
 - Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
   To bind a child's slot to a parent's slot of another name, rename it:
   `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
-  another child also declares `source`, the ABIs must match.
+  another child also declares `source`, the ABIs must match. Renames chain:
+  `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
 - The template is copied verbatim into the contract. `${}` substitutions are refused by the types
   and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)

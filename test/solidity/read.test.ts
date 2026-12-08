@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
+import type { Built } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
@@ -29,7 +30,8 @@ import * as lenses from "./fixtures/author/src/lenses.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 
 const artifacts = buildLenses(lenses, "test/solidity/.generated/read");
-const built = (await import("./.generated/read/index.js")) as typeof lenses;
+// Imported by URL, so the types come from the source module instead of a build that may not exist yet.
+const built: Built<typeof lenses> = await import(new URL("./.generated/read/index.js", import.meta.url).href);
 
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 const owner = (i: number) => pad(toHex(i + 1), { size: 20 });
@@ -43,7 +45,7 @@ const lensAddress = (name: keyof typeof artifacts, contracts: readonly Address[]
     opcode: "CREATE2",
     from: DEPLOYMENT_PROXY,
     salt: zeroHash,
-    bytecode: encodeDeployData({ ...artifacts[name]!, args: contracts }),
+    bytecode: encodeDeployData({ ...artifacts[name], args: contracts }),
   });
 
 it("exports from #lenses at runtime exactly what the source module exports", () => {
@@ -51,7 +53,8 @@ it("exports from #lenses at runtime exactly what the source module exports", () 
 });
 
 it("throws when a source lens is called", () => {
-  expect(() => (lenses.positionOf as unknown as () => unknown)()).toThrow(
+  // @ts-expect-error a source lens is read through #lenses, not called
+  expect(() => lenses.positionOf()).toThrow(
     "positionOf(address owner): this is the source lens, which only describes it. Read it through the built lenses (`#lenses`) that buildLenses emits.",
   );
 });
@@ -83,10 +86,10 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     const calls: { to?: Address; data: Hex }[] = [];
     const inner = http(anvil.url, { retryCount: 0 })({});
     const transport = custom({
-      request: (async (args: { method: string; params?: readonly unknown[] }) => {
+      request: async (args: { method: string; params?: readonly unknown[] }) => {
         if (args.method === "eth_call") calls.push(args.params![0] as { to?: Address; data: Hex });
-        return inner.request(args as never);
-      }) as never,
+        return inner.request(args);
+      },
     });
     return {
       client: createPublicClient({ chain: anvilChain, transport: deployless(transport, { batchSize }) }),
@@ -167,7 +170,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       { results: [position(21n, 42n), position(1n, 2n)], skipped: [] },
     ]);
     const initcodes = [vault1, vault2].map((vault) => encodeDeployData({ ...artifacts.positionOf!, args: [vault] }));
-    expect(initcodes.map((initcode) => initcode.startsWith(artifacts.positionOf!.bytecode))).toEqual([true, true]);
+    expect(initcodes.map((initcode) => initcode.startsWith(artifacts.positionOf.bytecode))).toEqual([true, true]);
     expect(initcodes[0]).not.toBe(initcodes[1]);
     for (const vault of [vault1, vault2])
       expect(await anvil.getCode(lensAddress("positionOf", [vault]))).toBeUndefined();
@@ -196,7 +199,8 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   it("names a missing contract", async () => {
     const { client } = deploylessClient();
 
-    await expect(built.splitOf(client, { args: [bob], contracts: { vault: vaultA } as never })).rejects.toThrow(
+    // @ts-expect-error splitOf needs its source slot
+    await expect(built.splitOf(client, { args: [bob], contracts: { vault: vaultA } })).rejects.toThrow(
       "splitOf: contracts.source is missing",
     );
   });

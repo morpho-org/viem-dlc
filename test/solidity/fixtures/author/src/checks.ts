@@ -54,6 +54,15 @@ export function definitions() {
   // @ts-expect-error a built lens doesn't compose
   view("doubleOf(address owner)", uint256).using({ sharesOf })`return sharesOf(owner) * 2;`;
 
+  // @ts-expect-error the input is named
+  view("countOf(uint256)", uint256);
+  // @ts-expect-error a lens input is of an elementary or array type
+  view("pairOf((uint256 a, uint256 b) pair)", uint256);
+  const kept = sourceSharesOf.using({ vault: undefined });
+  type _kept = Expect<Equal<ContractsOf<typeof kept>, { vault: Address }>>;
+  const chained = sourceSharesOf.using({ vault: "source" }).using({ source: "token" });
+  type _chained = Expect<Equal<ContractsOf<typeof chained>, { token: Address }>>;
+
   const renamed = sourceSharesOf.using({ vault: "token" });
   const ratio = view("ratioOf(address owner)", uint256).using({ vault: vaultAbi, token: tokenAbi, sharesOf: renamed })`
     return sharesOf(owner) / vault.balanceOf(owner);

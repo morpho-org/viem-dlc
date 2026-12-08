@@ -21,7 +21,9 @@ export type Artifact = {
  * artifact it produced.
  */
 export function compiled({ abi, bytecode, slots }: Artifact): Lens {
-  const functionName = abi.find((item) => item.type === "function")!.name;
+  const entry = abi.find((item) => item.type === "function");
+  if (!entry) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
+  const functionName = entry.name;
   return async (client: Client, { contracts, ...parameters }: LensParameters<string, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
@@ -33,6 +35,6 @@ export function compiled({ abi, bytecode, slots }: Artifact): Lens {
       address: getContractAddress({ opcode: "CREATE2", from: DEPLOYMENT_PROXY, salt: zeroHash, bytecode: initcode }),
       factory: DEPLOYMENT_PROXY,
       factoryData: concat([zeroHash, initcode]),
-    } as never) as never;
+    });
   };
 }

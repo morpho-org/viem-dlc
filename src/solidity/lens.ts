@@ -1,4 +1,4 @@
-import type { Abi, AbiFunction, AbiParameterToPrimitiveType, Address, Client, ParseAbiItem } from "viem";
+import type { Abi, AbiFunction, AbiParameter, AbiParameterToPrimitiveType, Address, Client, ParseAbiItem } from "viem";
 import { parseAbiItem } from "viem";
 
 import type { ReadLensParameters } from "../actions/read-lens.js";
@@ -32,9 +32,11 @@ type CheckSignature<signature extends string> = string extends signature
   ? unknown
   : [Inputs<signature>] extends [never]
     ? "invalid lens signature: write it like 'sharesOf(address owner)'"
-    : Inputs<signature> extends readonly [unknown]
-      ? unknown
-      : "a lens signature declares exactly one input";
+    : Inputs<signature> extends readonly [{ name: string; type: infer type extends string }]
+      ? type extends `tuple${string}`
+        ? "a lens input is of an elementary or array type"
+        : unknown
+      : "a lens signature declares exactly one named input";
 
 export type LensParameters<signature extends string, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
@@ -63,10 +65,17 @@ export interface LensSource<
 > {
   /** What the built lens is, for the types. Never set. */
   readonly [shape]?: { signature: signature; output: output; slot: slot };
-  /** This lens with some slots bound to the parent's slots of other names: `sharesOf.using({ vault: 'source' })`. */
+  /**
+   * This lens with some slots bound to the parent's slots of other names:
+   * `sharesOf.using({ vault: 'source' })`. Renames chain, and an `undefined` name keeps the slot's.
+   */
   using<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
-  ): LensSource<signature, output, { [name in slot]: name extends keyof rename ? rename[name] & string : name }[slot]>;
+  ): LensSource<
+    signature,
+    output,
+    { [name in slot]: name extends keyof rename ? (rename[name] extends string ? rename[name] : name) : name }[slot]
+  >;
 }
 
 /** The built lens a source lens becomes. */
@@ -89,8 +98,10 @@ type Slots<using> = {
 export type Definition = {
   signature: string;
   item: AbiFunction;
+  /** The one input of `item`. */
+  input: AbiParameter;
   output: Output;
-  using: Readonly<Record<string, unknown>>;
+  using: Readonly<Record<string, Abi | LensSource>>;
   body: string;
   /** The stack where the template was written, to map solc errors back to it. */
   stack: string;
@@ -99,10 +110,13 @@ export type Definition = {
 const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
 const renamed = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
 
-/** The definition behind a source lens, and how a renamed view binds its slots. */
-export const sourceOf = (value: unknown): { definition: Definition; rename: Record<string, string> } | undefined => {
+/** A slot rename, as `.using` records it: `undefined` keeps the slot's name. */
+export type Rename = Readonly<Record<string, string | undefined>>;
+
+/** The definition behind a source lens, and the renames applied to it, in order. */
+export const sourceOf = (value: unknown): { definition: Definition; renames: readonly Rename[] } | undefined => {
   const found = (value as { [definition]?: Definition } | null | undefined)?.[definition];
-  return found && { definition: found, rename: (value as { [renamed]?: Record<string, string> })[renamed] ?? {} };
+  return found && { definition: found, renames: (value as { [renamed]?: readonly Rename[] })[renamed] ?? [] };
 };
 
 const sized = (n: string | undefined, step: number, max: number) =>
@@ -152,7 +166,7 @@ export function struct<const name extends string, const fields extends Record<st
 }
 
 /** A source lens: it throws when called, and `.using` renames its slots. */
-function source(found: Definition, rename?: Record<string, string>): LensSource {
+function source(found: Definition, renames: readonly Rename[] = []): LensSource {
   const lens = () => {
     throw new Error(
       `${found.signature}: this is the source lens, which only describes it. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
@@ -160,12 +174,9 @@ function source(found: Definition, rename?: Record<string, string>): LensSource 
   };
   return Object.assign(lens, {
     [definition]: found,
-    [renamed]: rename,
-    using(next: Record<string, string>) {
-      if (rename) throw new Error(`${found.signature}: rename a lens's slots in one .using({ ... })`);
-      return source(found, next);
-    },
-  }) as unknown as LensSource;
+    [renamed]: renames,
+    using: (next: Rename) => source(found, [...renames, next]),
+  }) as LensSource;
 }
 
 /**
@@ -178,13 +189,14 @@ export function view<const signature extends string, const output extends Output
   signature: signature & CheckSignature<signature>,
   output: output,
 ) {
-  const item = parseAbiItem(`function ${signature}` as string) as AbiFunction;
-  const input = item.inputs[0];
+  const item = parseAbiItem(`function ${signature}` as string);
+  const input = item.type === "function" && item.inputs.length === 1 ? item.inputs[0] : undefined;
   if (
-    item.inputs.length !== 1 ||
+    item.type !== "function" ||
     !IDENTIFIER.test(item.name) ||
-    !IDENTIFIER.test(input?.name ?? "") ||
-    input!.type.startsWith("tuple")
+    !input ||
+    !IDENTIFIER.test(input.name ?? "") ||
+    input.type.startsWith("tuple")
   )
     throw new Error(`view('${signature}'): a lens takes exactly one named input of an elementary or array type`);
 
@@ -200,7 +212,15 @@ export function view<const signature extends string, const output extends Output
           throw new Error(`${signature}: \${} substitutions are refused; pass values through .using({ ... })`);
         const site: { stack?: string } = {};
         Error.captureStackTrace(site, body);
-        return source({ signature, item, output, using, body: strings.raw[0]!, stack: site.stack ?? "" }) as never;
+        return source({
+          signature,
+          item,
+          input,
+          output,
+          using,
+          body: strings.raw[0]!,
+          stack: site.stack ?? "",
+        }) as LensSource<signature, output, Slots<using>>;
       },
   };
 }

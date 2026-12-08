@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { Abi } from "viem";
 
-import { type Definition, type Output, sourceOf } from "../lens.js";
+import { type Definition, type LensSource, type Output, type Rename, sourceOf } from "../lens.js";
 import type { Artifact } from "../runtime.js";
 
 import { compile, SOLC_VERSION, type SolcError } from "./compile.js";
@@ -23,7 +23,7 @@ export type BuildOptions = {
 const CONTRACT = "$Lens";
 const RUNTIME = "@morpho-org/viem-dlc/solidity";
 
-const isAbi = (value: unknown): value is Abi => Array.isArray(value);
+const isAbi = (value: Definition["using"][string]): value is Abi => Array.isArray(value);
 
 const outputType = (output: Output) =>
   output.kind === "struct" ? `${output.name} memory` : located(output.type, "memory");
@@ -36,8 +36,22 @@ const declaredType = (output: Output) =>
         .join("; ")} }>`;
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
-function emit(name: string, root: { definition: Definition; rename: Record<string, string> }, outDir: string) {
+function emit(name: string, root: { definition: Definition; renames: readonly Rename[] }, outDir: string) {
   const fail = (message: string) => new Error(`${name}: ${message}`);
+  /** Each slot's name after `renames`, applied in order; each rename may only name slots it sees. */
+  const renamed = (
+    slots: Iterable<string>,
+    renames: readonly Rename[],
+    refusal: (from: string, to?: string) => string,
+  ) => {
+    const names = new Map([...slots].map((slot) => [slot, slot]));
+    for (const rename of renames) {
+      for (const [from, to] of Object.entries(rename))
+        if (![...names.values()].includes(from)) throw fail(refusal(from, to));
+      for (const [slot, current] of names) names.set(slot, rename[current] ?? current);
+    }
+    return names;
+  };
   // ABIs are the same contract when the interfaces they declare are: key order and unread items don't matter.
   const shapeOf = (abi: Abi) => interfaceOf("$I", abi);
   const merge = (slots: Map<string, Abi>, slot: string, abi: Abi, where: string) => {
@@ -67,11 +81,13 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
           `.using({ ${alias} }) in ${signature} is neither an ABI nor a source lens. Compose source lenses, not #lenses.`,
         );
       const childSlots = visit(child.definition, [...trail, alias]);
-      for (const [from, to] of Object.entries(child.rename)) {
-        const rename = `${alias}.using({ ${from}: '${to}' }) in ${signature}`;
-        if (!childSlots.has(from)) throw fail(`${rename} renames a slot ${child.definition.signature} doesn't have`);
-      }
-      for (const [slot, abi] of childSlots) merge(slots, child.rename[slot] ?? slot, abi, signature);
+      const names = renamed(
+        childSlots.keys(),
+        child.renames,
+        (from, to) =>
+          `${alias}.using({ ${from}: '${to}' }) in ${signature} renames a slot ${child.definition.signature} doesn't have`,
+      );
+      for (const [slot, abi] of childSlots) merge(slots, names.get(slot)!, abi, signature);
     }
     if (output.kind === "struct") {
       const declaration = `struct ${output.name} { ${Object.entries(output.fields)
@@ -88,9 +104,12 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
 
   const rootSlots = new Map<string, Abi>();
   const own = visit(root.definition, [name]);
-  for (const from of Object.keys(root.rename))
-    if (!own.has(from)) throw fail(`.using({ ${from} }) renames a slot ${root.definition.signature} doesn't have`);
-  for (const [slot, abi] of own) merge(rootSlots, root.rename[slot] ?? slot, abi, name);
+  const rootNames = renamed(
+    own.keys(),
+    root.renames,
+    (from) => `.using({ ${from} }) renames a slot ${root.definition.signature} doesn't have`,
+  );
+  for (const [slot, abi] of own) merge(rootSlots, rootNames.get(slot)!, abi, name);
   const slots = [...rootSlots.keys()].sort();
   const interfaces = new Map<string, { id: string; abi: Abi }>();
   for (const slot of slots) {
@@ -111,12 +130,11 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
     const aliases = Object.entries(definition.using).map(([alias, value]) => {
       if (isAbi(value)) return `\n    ${iface(binding.get(alias)!)} ${alias} = slot$${binding.get(alias)};`;
       const child = sourceOf(value)!;
-      const childBinding = new Map(
-        [...slotsOf.get(child.definition)!.keys()].map((slot) => [slot, binding.get(child.rename[slot] ?? slot)!]),
-      );
+      const names = renamed(slotsOf.get(child.definition)!.keys(), child.renames, () => "checked by visit");
+      const childBinding = new Map([...names].map(([slot, name]) => [slot, binding.get(name)!]));
       const helper = helperOf(child.definition, childBinding);
-      const { item, output } = child.definition;
-      return `\n    function (${item.inputs.map((p) => located(p.type, "memory")).join(", ")}) internal view returns (${outputType(output)}) ${alias} = ${helper};`;
+      const { input, output } = child.definition;
+      return `\n    function (${located(input.type, "memory")}) internal view returns (${outputType(output)}) ${alias} = ${helper};`;
     });
     const base = `${definition.item.name}$`;
     let helper = base;
@@ -125,9 +143,8 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
     functions.push({ helper, definition, aliases });
     return helper;
   };
-  const top = helperOf(root.definition, new Map([...own.keys()].map((slot) => [slot, root.rename[slot] ?? slot])));
-  const { signature, item, output } = root.definition;
-  const input = item.inputs[0]!;
+  const top = helperOf(root.definition, rootNames);
+  const { signature, item, input, output } = root.definition;
 
   let solidity = [
     "// SPDX-License-Identifier: UNLICENSED",
@@ -151,7 +168,7 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
   const bodies: { start: number; text: string; site: Site | undefined }[] = [];
   for (const { helper, definition, aliases } of functions) {
     const site = siteOf(definition);
-    const parameter = definition.item.inputs[0]!;
+    const parameter = definition.input;
     solidity += `\n\n  // ${definition.signature}${site ? ` at ${format(site, outDir)}` : ""}`;
     solidity += `\n  function ${helper}(${located(parameter.type, "memory")} ${parameter.name}) internal view returns (${outputType(definition.output)}) {${aliases.join("")}`;
     bodies.push({ start: Buffer.byteLength(solidity), text: definition.body, site });
@@ -170,15 +187,15 @@ function emit(name: string, root: { definition: Definition; rename: Record<strin
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
  * there, and throws listing the files that are stale, missing or left from a removed lens.
  */
-export function buildLenses(
-  lenses: Readonly<Record<string, unknown>>,
+export function buildLenses<const lenses extends Readonly<Record<string, LensSource>>>(
+  lenses: lenses,
   outDir: string,
   {
     cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
     check = false,
     evmVersion,
   }: BuildOptions = {},
-): Record<string, Artifact> {
+): { [name in keyof lenses]: Artifact } {
   const others = Object.keys(lenses).filter((name) => !sourceOf(lenses[name]));
   if (others.length > 0)
     throw new Error(`the lenses module exports lenses only, and these exports aren't: ${others.join(", ")}`);
@@ -224,6 +241,7 @@ export function buildLenses(
     );
     exports.push(`export const ${name} = compiled(${JSON.stringify(artifacts[name])});`);
   }
+  const built = artifacts as { [name in keyof lenses]: Artifact };
 
   const header = "// Generated by buildLenses. Do not edit.";
   files.set("index.js", [header, `import { compiled } from "${RUNTIME}";`, "", ...exports, ""].join("\n"));
@@ -240,7 +258,7 @@ export function buildLenses(
   if (!check) {
     for (const [name, text] of files) fs.writeFileSync(path.join(outDir, name), text);
     for (const file of extra) fs.rmSync(file);
-    return artifacts;
+    return built;
   }
   const problems = [...files].flatMap(([name, text]) => {
     const file = path.join(outDir, name);
@@ -250,5 +268,5 @@ export function buildLenses(
   problems.push(...extra.map((file) => `  extra: ${file}`));
   if (problems.length > 0)
     throw new Error(`the lenses in ${outDir} are out of date; build them again:\n${problems.join("\n")}`);
-  return artifacts;
+  return built;
 }

@@ -16,8 +16,11 @@ export function interfaceOf(id: string, abi: Abi): string {
   const typeOf = (parameter: AbiParameter): string => {
     const tuple = /^tuple((?:\[\d*\])*)$/.exec(parameter.type);
     if (!tuple) return parameter.type;
-    const components = (parameter as { components: readonly AbiParameter[] }).components;
-    const fields = components.map((component, i) => `${typeOf(component)} ${component.name || `_${i}`};`).join(" ");
+    if (!("components" in parameter))
+      throw new Error(`${parameter.type} ${parameter.name ?? ""}: a tuple without components`);
+    const fields = parameter.components
+      .map((component, i) => `${typeOf(component)} ${component.name || `_${i}`};`)
+      .join(" ");
     const base = /struct (?:[\w$]+\.)*([\w$]+)/.exec(parameter.internalType ?? "")?.[1] ?? "Tuple";
     let name = base;
     for (let n = 1; structs.has(name) && structs.get(name) !== fields; n++) name = `${base}_${n}`;

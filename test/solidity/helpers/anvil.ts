@@ -8,7 +8,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  type Abi,
   type Address,
   createPublicClient,
   createWalletClient,
@@ -75,12 +74,13 @@ const notYet = (cause: unknown): undefined => {
   throw cause;
 };
 
-const mockVault = compile(
+const compiled = compile(
   "MockVault",
   fs.readFileSync(fileURLToPath(new URL("../fixtures/MockVault.sol", import.meta.url)), "utf8"),
   path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
 );
-if ("errors" in mockVault) throw new Error(JSON.stringify(mockVault.errors));
+if ("errors" in compiled) throw new Error(JSON.stringify(compiled.errors));
+const mockVault = compiled;
 
 export async function startAnvil() {
   const { child, port } = await listen();
@@ -112,7 +112,7 @@ export async function startAnvil() {
       return (await mined(hash)).contractAddress!;
     },
     async write(address: Address, functionName: string, args: readonly unknown[]): Promise<bigint> {
-      const hash = await wallet.writeContract({ address, abi: mockVault.abi as Abi, functionName, args } as never);
+      const hash = await wallet.writeContract({ address, abi: mockVault.abi, functionName, args });
       return (await mined(hash)).blockNumber;
     },
     getCode: (address: Address): Promise<Hex | undefined> => client.getCode({ address }),

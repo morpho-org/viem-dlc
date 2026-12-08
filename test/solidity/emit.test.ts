@@ -1,10 +1,11 @@
 /** The Solidity the build emits, and how it refuses what it cannot build. */
 import fs from "node:fs";
 
+import type { Abi } from "viem";
 import { describe, expect, it } from "vitest";
 
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { address, bool, type Output, struct, uint256, view } from "../../src/solidity/index.js";
+import { address, bool, type LensSource, type Output, struct, uint256, view } from "../../src/solidity/index.js";
 
 import { positionOf, sharesOf, splitOf } from "./fixtures/author/src/lenses.ts";
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
@@ -14,8 +15,13 @@ const solidity = (name: string) => fs.readFileSync(`${OUT}/${name}.sol`, "utf8")
 const Position = struct("Position", { shares: uint256, assets: uint256 });
 
 /** A lens whose body is a string, for lenses the tests only build or refuse. */
-const lens = (signature: string, using: Record<string, unknown>, body = "return 0;", output: Output = uint256) =>
-  view(signature as "f(uint256 x)", output).using(using as never)(
+const lens = (
+  signature: string,
+  using: Readonly<Record<string, Abi | LensSource>>,
+  body = "return 0;",
+  output: Output = uint256,
+) =>
+  view(signature as "f(uint256 x)", output).using(using)(
     Object.assign([body], { raw: [body] }) as unknown as TemplateStringsArray,
   );
 
@@ -74,7 +80,7 @@ describe("emitted source", () => {
       balanceOf: ["vault"],
       Position: ["I0", "Lens"],
     });
-    expect(artifacts.splitOf!.abi.find((item) => item.type === "constructor")).toMatchObject({
+    expect(artifacts.splitOf.abi.find((item) => item.type === "constructor")).toMatchObject({
       inputs: [
         { type: "address", name: "source" },
         { type: "address", name: "vault" },
@@ -112,13 +118,13 @@ describe("emitted source", () => {
     expect(text.slice(text.indexOf("contract $Lens")).split(" external ")).toHaveLength(2);
     expect(text).toContain("  struct MarketConfig { uint184 cap; bool enabled; uint64 removableAt; }\n");
     expect(text).toContain("  struct Tuple { uint192 value; uint64 validAt; }\n");
-    expect(artifacts.positionOf!.abi.filter((item) => item.type === "function")).toMatchObject([
+    expect(artifacts.positionOf.abi.filter((item) => item.type === "function")).toMatchObject([
       { name: "positionOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }] },
     ]);
   });
 
   it("returns a struct as one tuple with its fields in declaration order", () => {
-    expect(artifacts.ordered!.abi.find((item) => item.type === "function")).toMatchObject({
+    expect(artifacts.ordered.abi.find((item) => item.type === "function")).toMatchObject({
       outputs: [
         {
           type: "tuple",
@@ -143,7 +149,8 @@ describe("emitted source", () => {
 });
 
 describe("what builds and what doesn't", () => {
-  const build = (lenses: Record<string, unknown>) => buildLenses(lenses, `${OUT}-refused`);
+  const build = <const lenses extends Parameters<typeof buildLenses>[0]>(lenses: lenses) =>
+    buildLenses(lenses, `${OUT}-refused`);
   /** Reverses the key order of every object, at every level. */
   const permute = (value: unknown): unknown =>
     Array.isArray(value)
@@ -158,10 +165,8 @@ describe("what builds and what doesn't", () => {
   const permuted = permute(vaultAbi) as typeof vaultAbi;
 
   it("permutes key order at every level, for the merge below", () => {
-    const market = permuted.find((item) => item.type === "function" && item.name === "market") as {
-      outputs: readonly { components: readonly object[] }[];
-    };
-    expect([Object.keys(market)[0], Object.keys(market.outputs[0]!.components[0]!)[0]]).toEqual([
+    const market = permuted.find((item) => item.type === "function" && item.name === "market");
+    expect([Object.keys(market!)[0], Object.keys(market!.outputs[0].components[0])[0]]).toEqual([
       "outputs",
       "components",
     ]);
@@ -186,12 +191,36 @@ describe("what builds and what doesn't", () => {
       "return sharesOf(owner) + vault.balanceOf(owner);",
       ["source", "vault"],
     ],
+    [
+      "a rename to undefined, which keeps the slot",
+      { vault: vaultAbi, sharesOf: sharesOf.using({ vault: undefined }) },
+      "return sharesOf(owner);",
+      ["vault"],
+    ],
     ["a body ending in a // comment", {}, "return 7; // default", []],
   ])("builds %s", (_, using, body, slots) => {
-    expect(build({ built: lens("builtOf(address owner)", using, body) }).built!.slots).toEqual(slots);
+    expect(build({ built: lens("builtOf(address owner)", using, body) }).built.slots).toEqual(slots);
   });
 
-  const cyclic: Record<string, unknown> = {};
+  it("composes chained renames like a single one", () => {
+    const body = "return sharesOf(owner) + vault.balanceOf(owner);";
+    const { single, chained } = build({
+      single: lens(
+        "renamedOf(address owner)",
+        { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "source" }) },
+        body,
+      ),
+      chained: lens(
+        "renamedOf(address owner)",
+        { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "x" }).using({ x: "source" }) },
+        body,
+      ),
+    });
+
+    expect(chained).toEqual({ ...single, slots: ["source", "vault"] });
+  });
+
+  const cyclic: Record<string, LensSource> = {};
   const loop = lens("loopOf(address owner)", cyclic, "return again(owner);");
   cyclic.again = loop;
 
@@ -232,23 +261,31 @@ describe("what builds and what doesn't", () => {
       {
         unknown: lens("unknownOf(address owner)", {
           vault: vaultAbi,
-          sharesOf: sharesOf.using({ nope: "vault" } as never),
+          // @ts-expect-error sharesOf has no slot named nope
+          sharesOf: sharesOf.using({ nope: "vault" }),
         }),
       },
       "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) renames a slot sharesOf(address owner) doesn't have",
     ],
     [
       "a .using value that is neither an ABI nor a lens",
-      { captured: lens("capturedOf(address owner)", { other: { address: "0x01", abi: vaultAbi } }) },
+      {
+        captured: lens("capturedOf(address owner)", {
+          // @ts-expect-error .using takes ABIs and source lenses
+          other: { address: "0x01", abi: vaultAbi },
+        }),
+      },
       "captured: .using({ other }) in capturedOf(address owner) is neither an ABI nor a source lens.",
-    ],
-    [
-      "exports that aren't lenses",
-      { answer, Position, version: 7 },
-      "the lenses module exports lenses only, and these exports aren't: Position, version",
     ],
   ])("refuses %s, naming the export", (_, lenses, message) => {
     expect(() => build(lenses)).toThrow(message);
+  });
+
+  it("refuses exports that aren't lenses, naming each", () => {
+    // @ts-expect-error the lenses module exports lenses only
+    expect(() => build({ answer, Position, version: 7 })).toThrow(
+      "the lenses module exports lenses only, and these exports aren't: Position, version",
+    );
   });
 
   it("maps a solc error inside a body to the author file and line", () => {
@@ -270,8 +307,12 @@ describe("what builds and what doesn't", () => {
     ["a struct name with $", () => struct("$Lens", { x: uint256 }), /not a Solidity identifier/],
     ["a function name with $", () => view("f$(uint256 x)", uint256), /exactly one named input/],
     ["an input name with $", () => view("f(uint256 $x)", uint256), /exactly one named input/],
-    ["two inputs", () => view("f(uint256 x, uint256 y)" as string, uint256), /exactly one named input/],
+    // @ts-expect-error a lens has exactly one input
+    ["two inputs", () => view("f(uint256 x, uint256 y)", uint256), /exactly one named input/],
+    // @ts-expect-error the input is named
     ["an unnamed input", () => view("f(uint256)", uint256), /exactly one named input/],
+    // @ts-expect-error a lens input is of an elementary or array type
+    ["a tuple input", () => view("f((uint256 a) x)", uint256), /exactly one named input/],
     [
       "a .using name with $",
       () => lens("f(uint256 x)", { $I0: answer }),
@@ -279,13 +320,9 @@ describe("what builds and what doesn't", () => {
     ],
     [
       "a substitution",
-      () => (view("f(uint256 x)", uint256).using({}) as (...values: unknown[]) => unknown)(["a", "b"], 1),
+      // @ts-expect-error the body is raw Solidity, with no substitutions
+      () => view("f(uint256 x)", uint256).using({})`return ${1};`,
       /substitutions are refused/,
-    ],
-    [
-      "a second rename",
-      () => sharesOf.using({ vault: "a" }).using({ a: "b" } as never),
-      "sharesOf(address owner): rename a lens's slots in one .using({ ... })",
     ],
   ])("refuses %s where the lens is defined", (_, define, message) => {
     expect(define).toThrow(message);
@@ -350,9 +387,9 @@ describe("check", () => {
 });
 
 it("compiles for the EVM version asked, keyed in the cache", () => {
-  const cancun = buildLenses({ sharesOf }, `${OUT}-cancun`).sharesOf!.bytecode;
-  const paris = buildLenses({ sharesOf }, `${OUT}-paris`, { evmVersion: "paris" }).sharesOf!.bytecode;
+  const cancun = buildLenses({ sharesOf }, `${OUT}-cancun`).sharesOf.bytecode;
+  const paris = buildLenses({ sharesOf }, `${OUT}-paris`, { evmVersion: "paris" }).sharesOf.bytecode;
 
   expect(paris).not.toBe(cancun);
-  expect(buildLenses({ sharesOf }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesOf!.bytecode).toBe(cancun);
+  expect(buildLenses({ sharesOf }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesOf.bytecode).toBe(cancun);
 });
