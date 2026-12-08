@@ -772,7 +772,8 @@ export const positionOf = view('positionOf(address owner)', Position)
   calls as a typed internal function.
 - Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
   To bind a child's slot to a parent's slot of another name, rename it:
-  `sharesOf.using({ vault: 'source' })`. The parent must declare `source` itself.
+  `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
+  another child also declares `source`, the ABIs must match.
 - The template is copied verbatim into the contract. `${}` substitutions are refused by the types
   and at runtime. solc owns everything inside it: syntax, overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
@@ -781,7 +782,7 @@ export const positionOf = view('positionOf(address owner)', Position)
 ```ts
 /** Shares held in the source vault, valued at vault's rate. */
 export const splitOf = view('splitOf(address owner)', Position)
-  .using({ vault: vaultAbi, source: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
+  .using({ vault: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
   `
@@ -797,22 +798,24 @@ import * as lenses from '../src/lenses.ts'
 buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
 ```
 
-`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every exported lens is a
-root; other exports are ignored. It needs `solc@0.8.36`, an optional peer dependency, and caches
+`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every export must be a
+lens, and each is a root; type-only exports are fine. It needs `solc@0.8.36`, an optional peer dependency, and caches
 compiles by content in `node_modules/.cache/viem-dlc-solidity`.
 
 It refuses, naming the export: a slot whose ABIs differ between a parent and a child or between two
-children (equal ABIs merge), a rename to a slot the parent doesn't declare or of a slot the child
-doesn't have, a cycle, and one struct name with two layouts. A solc error inside a body points at
+children (ABIs merge when they declare the same interface, whatever their key order), a rename of a
+slot the child doesn't have, a cycle, and one struct name with two layouts. A solc error inside a body points at
 the author file and line; one elsewhere points at the generated `.sol`.
 
 Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`, and for all of them
 an `index.js` and `index.d.ts`. The constructor takes the lens's merged slots in alphabetical order.
+When a lens is removed, the next build deletes the `.sol` and `.json` it wrote for it, and nothing
+else in `outDir`.
 
 Options:
 
-- `check`: build without writing, compare with `outDir`, and throw listing the files that are stale
-  or missing. Run it in CI so the committed `generated/` can't drift from the sources:
+- `check`: build without writing, compare with `outDir`, and throw listing the files that are stale,
+  missing, or left from a removed lens (`extra:`). Run it in CI so the committed `generated/` can't drift from the sources:
   `node scripts/lenses.ts --check`.
 - `evmVersion`: the EVM version solc targets. Defaults to `"cancun"`, which most chains run; set an
   older one, such as `"paris"`, for a chain without `PUSH0` or `MCOPY`.
@@ -820,24 +823,35 @@ Options:
 
 ### `#lenses`
 
-Compose source lenses; read built ones. A package `imports` map gives both one name, and the
-source condition names the same module the build reads:
+Import source lenses directly to compose them, and read them through `#lenses`, a package
+`imports` map:
 
 ```json
 "imports": {
   "#lenses": {
-    "lens-source": "./src/lenses.ts",
+    "lens-source": "./src/lenses.d.cts",
     "types": "./generated/index.d.ts",
     "default": "./generated/index.js"
   }
 }
 ```
 
-Add `"customConditions": ["lens-source"]` to your `tsconfig.json`, so your own code type-checks
-against the sources before anything is built. Node runs the built JavaScript. Keep that module to
-lenses only: the built one exports nothing else. Packages that depend on yours get the generated
-declarations and need neither your sources nor solc. Calling a lens imported straight from its
-source module throws.
+The `lens-source` condition gives your own code the built types before anything is built. Add
+`"customConditions": ["lens-source"]` to your `tsconfig.json`, and this file beside the lenses:
+
+```ts
+// src/lenses.d.cts
+import type { Built } from '@morpho-org/viem-dlc/solidity' with { 'resolution-mode': 'import' }
+import type * as lenses from './lenses.js' with { 'resolution-mode': 'import' }
+
+declare const built: Built<typeof lenses>
+export = built
+```
+
+`Built` maps each source lens to its built type: callable, with no `.using`. A source lens is the
+other way round, so calling one is a type error (and throws). Node runs the built JavaScript.
+Packages that depend on yours get the generated declarations and need neither your sources nor
+solc.
 
 ### Reading
 
