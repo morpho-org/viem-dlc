@@ -4,49 +4,72 @@ import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { address, bool, struct, uint256, view } from "../../src/solidity/index.js";
+import { address, bool, struct, uint256, view, withContracts } from "../../src/solidity/index.js";
 
 import { positionFor, sharesFor, splitFor } from "./fixtures/author/src/lenses.ts";
-import { type Vault, vaultAbi } from "./fixtures/author/src/vault.ts";
+import { vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
 const solidity = (name: string) => fs.readFileSync(`${OUT}/${name}.sol`, "utf8");
 const count = (text: string, part: string) => text.split(part).length - 1;
 
-const sharedFor = (vault: Vault) => {
+const withVault = withContracts(vaultAbi);
+
+const sharedFor = withVault((vault) => {
   const sharesOf = sharesFor(vault);
   return view("sharedOf(address owner)", uint256).using({ first: sharesOf, second: sharesOf })`
     return first(owner) + second(owner);
   `;
-};
+});
 
-const separateFor = (vault: Vault) =>
-  view("separateOf(address owner)", uint256).using({ first: sharesFor(vault), second: sharesFor(vault) })`
+const separateFor = withVault(
+  (vault) =>
+    view("separateOf(address owner)", uint256).using({ first: sharesFor(vault), second: sharesFor(vault) })`
     return first(owner) + second(owner);
-  `;
+  `,
+);
 
-const orderedFor = (vault: Vault) =>
-  view("orderedOf(address owner)", struct("Ordered", { z: uint256, a: address, m: bool })).using({ vault })`
+const orderedFor = withVault(
+  (vault) =>
+    view("orderedOf(address owner)", struct("Ordered", { z: uint256, a: address, m: bool })).using({ vault })`
     return Ordered({ z: vault.balanceOf(owner), a: owner, m: true });
+  `,
+);
+
+/** A lens with no contracts is a root of its own. */
+const answer = view("answerOf(uint256 x)", uint256).using({})`
+    return x + 42;
   `;
 
-const brokenFor = (vault: Vault) =>
-  view("brokenOf(address owner)", uint256).using({ vault })`
+const brokenFor = withVault(
+  (vault) =>
+    view("brokenOf(address owner)", uint256).using({ vault })`
     uint256 shares = vault.balanceOf(owner);
     return vault.convertToAsset(shares);
-  `;
+  `,
+);
 
 describe("emitted source", () => {
   const artifacts = buildLenses(
-    {
-      positionFor: { define: positionFor, abis: [vaultAbi] },
-      splitFor: { define: splitFor, abis: [vaultAbi, vaultAbi] },
-      sharedFor: { define: sharedFor, abis: [vaultAbi] },
-      separateFor: { define: separateFor, abis: [vaultAbi] },
-      orderedFor: { define: orderedFor, abis: [vaultAbi] },
-    },
+    { positionFor, splitFor, sharedFor, separateFor, orderedFor, answer, notALens: uint256, alsoNot: 7 },
     OUT,
   );
+
+  it("builds every factory and contract-free lens, and ignores other exports", () => {
+    expect(Object.keys(artifacts)).toEqual([
+      "positionFor",
+      "splitFor",
+      "sharedFor",
+      "separateFor",
+      "orderedFor",
+      "answer",
+    ]);
+    expect(artifacts.answer!.slots).toEqual([]);
+    expect(fs.readFileSync(`${OUT}/index.d.ts`, "utf8")).toContain(
+      'export declare const answer: Lens<"answerOf(uint256 x)", Scalar<"uint256">>;',
+    );
+    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const answer = compiled\(\{.*\}\)\(\);$/m);
+  });
 
   it("emits one helper per descriptor object", () => {
     expect(count(solidity("sharedFor"), "function $sharesOf(")).toBe(1);
@@ -108,7 +131,7 @@ describe("refusals", () => {
     const line = source.findIndex((text) => text.includes("vault.convertToAsset(shares)")) + 1;
     const column = source[line - 1]!.indexOf("vault.convertToAsset") + 1;
 
-    expect(build({ brokenFor: { define: brokenFor, abis: [vaultAbi] } })).toThrow(
+    expect(build({ brokenFor })).toThrow(
       `brokenFor: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
     );
     expect(fs.readFileSync(`${OUT}-refused/brokenFor.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
@@ -121,48 +144,40 @@ describe("refusals", () => {
     `;
     using.again = loop;
 
-    expect(build({ loopFor: { define: () => loop, abis: [] } })).toThrow(
-      "loopFor: the lenses form a cycle: loopFor → again",
-    );
+    expect(build({ loopFor: loop })).toThrow("loopFor: the lenses form a cycle: loopFor → again");
   });
 
   it("rejects one struct name with two layouts", () => {
     const Position = struct("Position", { shares: uint256 });
-    const conflictFor = (vault: Vault) =>
-      view("conflictOf(address owner)", Position).using({ vault, positionOf: positionFor(vault) })`
+    const conflictFor = withVault(
+      (vault) => view("conflictOf(address owner)", Position).using({ vault, positionOf: positionFor(vault) })`
         return Position(positionOf(owner).shares);
-      `;
+      `,
+    );
 
-    expect(build({ conflictFor: { define: conflictFor, abis: [vaultAbi] } })).toThrow(
+    expect(build({ conflictFor })).toThrow(
       "conflictFor: struct Position has two layouts: struct Position { uint256 shares; uint256 assets; } and struct Position { uint256 shares; }",
     );
   });
 
   it("throws when a factory reads a symbolic address", () => {
-    const eagerFor = (vault: Vault) => {
+    const eagerFor = withVault((vault) => {
       if (vault.address === "0x") throw new Error("unreachable");
       return sharesFor(vault);
-    };
+    });
 
-    expect(build({ eagerFor: { define: eagerFor, abis: [vaultAbi] } })).toThrow(
-      "eagerFor: argument 0 is symbolic while lenses build, so it has no address.",
-    );
+    expect(build({ eagerFor })).toThrow("eagerFor: argument 0 is symbolic while lenses build, so it has no address.");
   });
 
   it("names what .using cannot capture", () => {
-    const capturedFor = (vault: Vault) =>
-      view("capturedOf(address owner)", uint256).using({
-        vault,
-        other: { address: vault.abi && "0x01", abi: vaultAbi } as never,
-      })`
+    const capturedFor = withVault(
+      (vault) => view("capturedOf(address owner)", uint256).using({ vault, other: { address: "0x01", abi: vaultAbi } })`
         return 0;
-      `;
-
-    expect(build({ capturedFor: { define: capturedFor, abis: [vaultAbi] } })).toThrow(
-      "capturedFor: .using({ other }) in capturedOf(address owner) is neither a factory argument nor a source lens.",
+      `,
     );
-    expect(build({ sharesFor: { define: sharesFor, abis: [] } })).toThrow(
-      "sharesFor: the factory takes 1 contracts, and the manifest gives 0 abis",
+
+    expect(build({ capturedFor })).toThrow(
+      "capturedFor: .using({ other }) in capturedOf(address owner) is neither a factory argument nor a source lens.",
     );
   });
 

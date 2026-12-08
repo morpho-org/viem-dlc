@@ -72,8 +72,13 @@ describe.skipIf(!requireAnvil())("distribution", () => {
     link(author, "viem", "valibot", "solc");
     run(process.execPath, ["build.ts"], author);
     run(TSC, ["--project", author], author);
+    const line =
+      fs
+        .readFileSync(path.join(author, "src/lenses.ts"), "utf8")
+        .split("\n")
+        .findIndex((text) => text.includes('view("positionOf')) + 1;
     expect(fs.readFileSync(path.join(author, "generated/positionFor.sol"), "utf8")).toMatch(
-      /\/\/ positionOf\(address owner\) at src\/lenses\.ts:13:\d+\n/,
+      new RegExp(`// positionOf\\(address owner\\) at src/lenses\\.ts:${line}:\\d+\\n`),
     );
     const authored = pack(author, root);
 

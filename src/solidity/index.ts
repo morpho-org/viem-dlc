@@ -5,6 +5,7 @@ export {
   bytes4,
   bytes32,
   type Contract,
+  type Contracts,
   type EachOptions,
   int8,
   int16,
@@ -30,5 +31,6 @@ export {
   uint128,
   uint256,
   view,
+  withContracts,
 } from "./lens.js";
 export { type Artifact, compiled, DEPLOYMENT_PROXY } from "./runtime.js";

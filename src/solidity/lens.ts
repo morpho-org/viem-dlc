@@ -77,6 +77,26 @@ const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
 export const definitionOf = (value: unknown): Definition | undefined =>
   (value as { [definition]?: Definition } | null | undefined)?.[definition];
 
+const contracts = Symbol.for("@morpho-org/viem-dlc/solidity.contracts");
+
+/** The ABIs a `withContracts` factory captures, one per parameter. */
+export const contractsOf = (value: unknown): readonly Abi[] | undefined =>
+  typeof value === "function" ? (value as { [contracts]?: readonly Abi[] })[contracts] : undefined;
+
+/** One contract per ABI, in order. */
+export type Contracts<abis extends readonly Abi[]> = {
+  [i in keyof abis]: { readonly address: Address; readonly abi: abis[i] };
+};
+
+/**
+ * Declares the contracts a lens factory captures, one ABI per parameter in order. Each parameter is
+ * typed from its ABI, and the build reads the ABIs to declare each contract's interface.
+ */
+export function withContracts<const abis extends readonly Abi[]>(...abis: abis) {
+  return <lens>(define: (...contracts: Contracts<abis>) => lens): ((...contracts: Contracts<abis>) => lens) =>
+    Object.assign(define, { [contracts]: abis });
+}
+
 const sized = (n: string | undefined, step: number, max: number) =>
   n === undefined || (!n.startsWith("0") && Number(n) % step === 0 && Number(n) <= max);
 

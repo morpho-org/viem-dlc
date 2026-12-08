@@ -1,6 +1,5 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
-import { uint256, view } from "@morpho-org/viem-dlc/solidity";
-import { buildLenses } from "@morpho-org/viem-dlc/solidity/build";
+import { uint256, view, withContracts } from "@morpho-org/viem-dlc/solidity";
 import type { Address, Client } from "viem";
 
 import { type Token, tokenAbi, type Vault, vaultAbi } from "./vault.ts";
@@ -9,7 +8,7 @@ import { positionFor, sharesFor, splitFor } from "#lenses";
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
 
-export async function reads(client: Client, vault: Vault, other: Vault, owner: Address) {
+export async function reads(client: Client, vault: Vault, other: Vault, token: Token, owner: Address) {
   const readPosition = positionFor(vault).connect(client);
   const position = await readPosition(owner);
   const batch = await splitFor(vault, other).connect(client).each([owner, owner], { blockTag: "latest" });
@@ -24,6 +23,8 @@ export async function reads(client: Client, vault: Vault, other: Vault, owner: A
   await readPosition(1n);
   // @ts-expect-error Position has no such field
   position.balance;
+  // @ts-expect-error a token is not a vault
+  positionFor(token);
 }
 
 export function definitions(vault: Vault) {
@@ -33,15 +34,26 @@ export function definitions(vault: Vault) {
   view("sharesOf(address owner)", uint256).using({ vault })`return ${vault.address};`;
 }
 
-const ratioFor = (vault: Vault, token: Token) =>
-  view("ratioOf(address owner)", uint256).using({ vault, token })`
+const ratioFor = withContracts(
+  vaultAbi,
+  tokenAbi,
+)(
+  (vault, token) => view("ratioOf(address owner)", uint256).using({ vault, token })`
     return vault.balanceOf(owner) / token.balanceOf(owner);
-  `;
+  `,
+);
 
-export function manifests() {
-  buildLenses({ ratioFor: { define: ratioFor, abis: [vaultAbi, tokenAbi] } }, "out");
-  // @ts-expect-error the ABIs follow the factory's parameters
-  buildLenses({ ratioFor: { define: ratioFor, abis: [tokenAbi, vaultAbi] } }, "out");
-  // @ts-expect-error one ABI per parameter
-  buildLenses({ ratioFor: { define: ratioFor, abis: [vaultAbi] } }, "out");
+export function contracts(vault: Vault, token: Token) {
+  withContracts(
+    vaultAbi,
+    tokenAbi,
+  )((v, t) => {
+    type _contracts = Expect<Equal<[typeof v, typeof t], [Vault, Token]>>;
+    return ratioFor(v, t);
+  });
+  ratioFor(vault, token);
+  // @ts-expect-error the contracts follow the ABIs, in order
+  ratioFor(token, vault);
+  // @ts-expect-error one contract per ABI
+  ratioFor(vault);
 }

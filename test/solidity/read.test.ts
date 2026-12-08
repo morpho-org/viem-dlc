@@ -21,36 +21,32 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { uint256, view } from "../../src/solidity/index.js";
+import { uint256, view, withContracts } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
-import { exposureFor, positionFor, sharesFor, splitFor } from "./fixtures/author/src/lenses.ts";
+import * as lenses from "./fixtures/author/src/lenses.ts";
 import { type Vault, vaultAbi } from "./fixtures/author/src/vault.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 
 const OUT = "test/solidity/.generated/read";
+const GAP = "test/solidity/.generated/gap";
 
 /** Reads `sharesVault`'s shares for the vault at slot 2, skipping slot 1: constructor order is slot order. */
-const gapFor = (vault: Vault, _unused: Vault, sharesVault: Vault) =>
-  view("gapOf(address owner)", uint256).using({ sharesVault, vault })`
+const gapFor = withContracts(
+  vaultAbi,
+  vaultAbi,
+  vaultAbi,
+)(
+  (vault, _unused, sharesVault) => view("gapOf(address owner)", uint256).using({ sharesVault, vault })`
     return vault.convertToAssets(sharesVault.balanceOf(owner));
-  `;
-
-const artifacts = buildLenses(
-  {
-    sharesFor: { define: sharesFor, abis: [vaultAbi] },
-    positionFor: { define: positionFor, abis: [vaultAbi] },
-    splitFor: { define: splitFor, abis: [vaultAbi, vaultAbi] },
-    exposureFor: { define: exposureFor, abis: [vaultAbi] },
-    gapFor: { define: gapFor, abis: [vaultAbi, vaultAbi, vaultAbi] },
-  },
-  OUT,
+  `,
 );
-const built = (await import("./.generated/read/index.js")) as typeof import("./fixtures/author/src/lenses.ts") & {
-  gapFor: typeof gapFor;
-};
+
+const artifacts = { ...buildLenses(lenses, OUT), ...buildLenses({ gapFor }, GAP) };
+const built = (await import("./.generated/read/index.js")) as typeof lenses;
+const { gapFor: builtGapFor } = (await import("./.generated/gap/index.js")) as { gapFor: typeof gapFor };
 
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 const owner = (i: number) => pad(toHex(i + 1), { size: 20 });
@@ -118,7 +114,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   });
 
   it("binds constructor arguments in slot order, skipping unused arguments", async () => {
-    const read = built.gapFor(vaultA, { address: bob, abi: vaultAbi }, vaultB).connect(anvil.client);
+    const read = builtGapFor(vaultA, { address: bob, abi: vaultAbi }, vaultB).connect(anvil.client);
 
     expect(artifacts.gapFor!.slots).toEqual([0, 2]);
     expect(await read(bob)).toBe(19n * 2n);
@@ -214,6 +210,6 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   });
 
   it("refuses to read a source descriptor", () => {
-    expect(() => positionFor(vaultA).connect(anvil.client)).toThrow(/source descriptor.*#lenses/);
+    expect(() => lenses.positionFor(vaultA).connect(anvil.client)).toThrow(/source descriptor.*#lenses/);
   });
 });
