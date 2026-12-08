@@ -50,28 +50,38 @@ export type Lens<signature extends string = string, output extends Output = Outp
   parameters: LensParameters<signature, slot>,
 ) => Promise<{ results: LensOutput<output>[]; skipped: number[] }>;
 
-declare const slots: unique symbol;
+declare const shape: unique symbol;
 
-/** A lens as its source defines it: composable, and readable only once built. */
+/**
+ * A lens as its source defines it: composable with `.using`, and not callable. Read it through
+ * `#lenses`, whose types are `Built<typeof import('./lenses.ts')>`.
+ */
 export interface LensSource<
   signature extends string = string,
   output extends Output = Output,
   slot extends string = string,
-> extends Lens<signature, output, slot> {
-  /** Its slots, for the types of the lenses that use it. Never set. */
-  readonly [slots]?: slot;
+> {
+  /** What the built lens is, for the types. Never set. */
+  readonly [shape]?: { signature: signature; output: output; slot: slot };
   /** This lens with some slots bound to the parent's slots of other names: `sharesOf.using({ vault: 'source' })`. */
   using<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
   ): LensSource<signature, output, { [name in slot]: name extends keyof rename ? rename[name] & string : name }[slot]>;
 }
 
+/** The built lens a source lens becomes. */
+export type BuiltLens<source> =
+  source extends LensSource<infer signature, infer output, infer slot> ? Lens<signature, output, slot> : never;
+
+/** The built types of a lenses module's exports: `Built<typeof import('./lenses.ts')>`. */
+export type Built<module> = { [name in keyof module]: BuiltLens<module[name]> };
+
 /** The slots a `.using` record declares: its ABIs' names, and every child's slots. */
 type Slots<using> = {
   [name in keyof using]: using[name] extends Abi
     ? name & string
-    : using[name] extends { readonly [slots]?: infer slot }
-      ? Exclude<slot, undefined> & string
+    : using[name] extends LensSource<string, Output, infer slot>
+      ? slot
       : never;
 }[keyof using];
 
@@ -179,7 +189,7 @@ export function view<const signature extends string, const output extends Output
     throw new Error(`view('${signature}'): a lens takes exactly one named input of an elementary or array type`);
 
   return {
-    using: <const using extends Readonly<Record<string, Abi | { readonly [slots]?: string }>>>(using: using) =>
+    using: <const using extends Readonly<Record<string, Abi | LensSource>>>(using: using) =>
       function body(
         strings: TemplateStringsArray,
         ...substitutions: never[]

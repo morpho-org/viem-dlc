@@ -1,5 +1,7 @@
 export {
   address,
+  type Built,
+  type BuiltLens,
   bool,
   bytes,
   bytes4,

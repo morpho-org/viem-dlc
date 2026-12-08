@@ -1,12 +1,17 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
-import { uint256, view } from "@morpho-org/viem-dlc/solidity";
+import { type BuiltLens, uint256, view } from "@morpho-org/viem-dlc/solidity";
 import type { Address, Client } from "viem";
 
+import { sharesOf as sourceSharesOf } from "./lenses.ts";
 import { tokenAbi, vaultAbi } from "./vault.ts";
 import { positionOf, sharesOf, splitOf } from "#lenses";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
+type ContractsOf<lens> =
+  BuiltLens<lens> extends (client: Client, parameters: infer p extends { contracts?: unknown }) => unknown
+    ? p["contracts"]
+    : never;
 
 const answer = view("answerOf(uint256 x)", uint256).using({})`return x + 42;`;
 
@@ -17,7 +22,7 @@ export async function reads(client: Client, vault: Address, owner: Address) {
   type _args = Expect<Equal<Parameters<typeof positionOf>[1]["args"], readonly Address[]>>;
   type _contracts = Expect<Equal<Parameters<typeof positionOf>[1]["contracts"], { vault: Address }>>;
   type _merged = Expect<Equal<Parameters<typeof splitOf>[1]["contracts"], { source: Address; vault: Address }>>;
-  type _none = Expect<Equal<Parameters<typeof answer>[1]["contracts"], undefined>>;
+  type _none = Expect<Equal<ContractsOf<typeof answer>, undefined>>;
   type _results = Expect<Equal<typeof one, { results: { shares: bigint; assets: bigint }[]; skipped: number[] }>>;
   type _split = Expect<Equal<typeof split.results, { shares: bigint; assets: bigint }[]>>;
 
@@ -31,10 +36,12 @@ export async function reads(client: Client, vault: Address, owner: Address) {
   await positionOf(client, { args: [owner], contracts: { vault, source: vault } });
   // @ts-expect-error a lens with slots needs contracts
   await sharesOf(client, { args: [owner] });
-  // @ts-expect-error a lens without slots takes no contracts
-  await answer(client, { args: [1n], contracts: { vault } });
   // @ts-expect-error Position has no such field
   one.results[0]?.balance;
+  // @ts-expect-error #lenses gives built lenses, which don't compose
+  sharesOf.using({ vault: "source" });
+  // @ts-expect-error a source lens is read through #lenses, not called
+  await sourceSharesOf(client, { args: [owner], contracts: { vault } });
 }
 
 export function definitions() {
@@ -43,19 +50,16 @@ export function definitions() {
   // @ts-expect-error the body is raw Solidity, with no substitutions
   view("sharesOf(address owner)", uint256).using({ vault: vaultAbi })`return ${owner};`;
   // @ts-expect-error sharesOf has no slot named token
-  sharesOf.using({ token: "vault" });
+  sourceSharesOf.using({ token: "vault" });
+  // @ts-expect-error a built lens doesn't compose
+  view("doubleOf(address owner)", uint256).using({ sharesOf })`return sharesOf(owner) * 2;`;
 
-  const ratio = view("ratioOf(address owner)", uint256).using({
-    vault: vaultAbi,
-    token: tokenAbi,
-    sharesOf: sharesOf.using({ vault: "token" }),
-  })`
+  const renamed = sourceSharesOf.using({ vault: "token" });
+  const ratio = view("ratioOf(address owner)", uint256).using({ vault: vaultAbi, token: tokenAbi, sharesOf: renamed })`
     return sharesOf(owner) / vault.balanceOf(owner);
   `;
-  type _renamed = Expect<
-    Equal<Parameters<ReturnType<typeof sharesOf.using<{ vault: "token" }>>>[1]["contracts"], { token: Address }>
-  >;
-  type _ratio = Expect<Equal<Parameters<typeof ratio>[1]["contracts"], { vault: Address; token: Address }>>;
+  type _renamed = Expect<Equal<ContractsOf<typeof renamed>, { token: Address }>>;
+  type _ratio = Expect<Equal<ContractsOf<typeof ratio>, { vault: Address; token: Address }>>;
 }
 
 declare const owner: Address;

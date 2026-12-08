@@ -63,7 +63,7 @@ it("exports from #lenses at runtime exactly what the source module exports", () 
 });
 
 it("throws when a source lens is called", () => {
-  expect(() => lenses.positionOf(undefined as never, { args: [bob], contracts: { vault: bob } })).toThrow(
+  expect(() => (lenses.positionOf as unknown as () => unknown)()).toThrow(
     "positionOf(address owner): this is the source lens, which only describes it. Read it through the built lenses (`#lenses`) that buildLenses emits.",
   );
 });
