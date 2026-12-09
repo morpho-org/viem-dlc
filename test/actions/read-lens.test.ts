@@ -147,6 +147,23 @@ describe("readLens", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["too few", [addr(1), addr(2)], [7n], [], "answered 2 items with 1 results and skipped []"],
+    ["an index out of range", [addr(1), addr(2)], [7n], [5], "answered 2 items with 1 results and skipped [5]"],
+    [
+      "a duplicate index",
+      [addr(1), addr(2), addr(3)],
+      [7n],
+      [1, 1],
+      "answered 3 items with 1 results and skipped [1, 1]",
+    ],
+  ])("throws on a page whose items are %s", async (_, args, results, skipped, message) => {
+    const requestFn = vi.fn().mockResolvedValue(pageHex(results, skipped));
+    const client = createPublicClient({ transport: custom({ request: requestFn as never }) });
+
+    await expect(readLens(client, { ...readLensArgs, args })).rejects.toThrow(`readLens: healthOf ${message}`);
+  });
+
   it("throws when the abi has no function of that name", async () => {
     const client = deploylessClient(vi.fn());
 

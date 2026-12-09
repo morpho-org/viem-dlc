@@ -127,5 +127,16 @@ export async function readLens(
   if (!Array.isArray(page) || page.length !== 2 || !Array.isArray(page[0]) || !Array.isArray(page[1])) {
     throw new Error("readLens: response is not a (results, skipped) page");
   }
-  return { results: [...page[0]], skipped: page[1].map(Number) };
+  const results = [...page[0]];
+  const skipped = page[1].map(Number);
+  // Every item is a result or skipped, once.
+  if (
+    results.length + skipped.length !== args.length ||
+    new Set(skipped).size !== skipped.length ||
+    skipped.some((i) => !Number.isInteger(i) || i < 0 || i >= args.length)
+  )
+    throw new Error(
+      `readLens: ${functionName} answered ${args.length} items with ${results.length} results and skipped [${skipped.join(", ")}]`,
+    );
+  return { results, skipped };
 }
