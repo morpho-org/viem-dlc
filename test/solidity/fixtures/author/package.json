@@ -4,7 +4,7 @@
   "type": "module",
   "imports": {
     "#lenses": {
-      "lens-source": "./src/lenses.d.cts",
+      "lens-source": "./generated/source.d.cts",
       "types": "./generated/index.d.ts",
       "default": "./generated/index.js"
     }

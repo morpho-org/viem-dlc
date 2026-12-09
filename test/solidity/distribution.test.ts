@@ -86,8 +86,11 @@ it("type-checks a clean author checkout before any build, and packs readers that
   link(author, "viem", "valibot", "solc");
   // Stock TS7 checks src/checks.ts against the source lenses through #lenses, with nothing generated.
   run(TSC, ["--project", author], author);
-  expect(fs.existsSync(path.join(author, "generated"))).toBe(false);
+  // Before the build, generated/ holds only the committed source.d.cts, which the build writes the same.
+  const source = fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8");
+  expect(fs.readdirSync(path.join(author, "generated"))).toEqual(["source.d.cts"]);
   run(process.execPath, ["build.ts"], author);
+  expect(fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8")).toBe(source);
   // The line where positionOf's template opens.
   const lines = fs.readFileSync(path.join(author, "src/lenses.ts"), "utf8").split("\n");
   const start = lines.findIndex((text) => text.includes('view("positionOf'));

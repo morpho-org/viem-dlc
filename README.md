@@ -890,36 +890,31 @@ Options:
 
 ### `#lenses`
 
-Import source lenses directly to compose them, and read them through `#lenses`, a package
-`imports` map:
+Import source lenses directly to compose them, and read them through `#lenses`. Set it up once:
 
-```json
+```jsonc
+// package.json
 "imports": {
   "#lenses": {
-    "lens-source": "./src/lenses.d.cts",
+    "lens-source": "./generated/source.d.cts",
     "types": "./generated/index.d.ts",
     "default": "./generated/index.js"
   }
 }
+
+// tsconfig.json
+"compilerOptions": { "customConditions": ["lens-source"] }
 ```
 
-The `lens-source` condition gives your own code the built types before anything is built. Add
-`"customConditions": ["lens-source"]` to your `tsconfig.json`, and this file beside the lenses:
-
-```ts
-// src/lenses.d.cts
-import type { Built } from '@morpho-org/viem-dlc/solidity' with { 'resolution-mode': 'import' }
-import type * as lenses from './lenses.js' with { 'resolution-mode': 'import' }
-
-declare const built: Built<typeof lenses>
-export = built
-```
+The build writes `generated/source.d.cts`, which maps the lenses module to its built types. Under the
+`lens-source` condition your own code reads those, so it type-checks against the sources with no
+`index.d.ts` built yet; commit `source.d.cts` (it changes only when the lenses module moves) or build
+before type-checking. A build takes the lenses of one module, and refuses lenses from several.
 
 `Built` maps each source lens to its built type, callable and with no `.using`, and each contract to
-`{ abi, bytecode, deployedBytecode }`. A source lens is the
-other way round, so calling one is a type error (and throws). Node runs the built JavaScript.
-Packages that depend on yours get the generated declarations and need neither your sources nor
-solc.
+`{ abi, bytecode, deployedBytecode }`. A source lens is the other way round, so calling one is a type
+error (and throws). Node runs the built JavaScript. Packages that depend on yours get the generated
+declarations and need neither your sources nor solc.
 
 ### Reading
 
