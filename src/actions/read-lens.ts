@@ -181,14 +181,31 @@ export type ReadLensMapParameters<parameters extends MappableReadParameters, res
   gas?: LensGasByChain;
 };
 
+type MappableRead<parameters, result> = (
+  client: LensClient,
+  parameters: parameters,
+) => Promise<{ results: result[]; skipped: number[] }>;
+
 /**
  * Reads `args` once through `read` (a built lens, or a function calling `readLens` with bound
  * parameters) and joins the dense results back to their items around `skipped`, as a `Map` from
  * `key(item)` to `value(item, result)`, or to the result itself.
  */
-export async function readLensMap<parameters extends MappableReadParameters, result, mapKey, mapValue = result>(
+export function readLensMap<parameters extends MappableReadParameters, result, mapKey>(
   client: LensClient,
-  read: (client: LensClient, parameters: parameters) => Promise<{ results: result[]; skipped: number[] }>,
+  read: MappableRead<parameters, result>,
+  parameters: ReadLensMapParameters<parameters, result, mapKey, never> & { value?: undefined },
+): Promise<Map<mapKey, result>>;
+export function readLensMap<parameters extends MappableReadParameters, result, mapKey, mapValue>(
+  client: LensClient,
+  read: MappableRead<parameters, result>,
+  parameters: ReadLensMapParameters<parameters, result, mapKey, mapValue> & {
+    value: (item: parameters["args"][number], result: result) => mapValue;
+  },
+): Promise<Map<mapKey, mapValue>>;
+export async function readLensMap<parameters extends MappableReadParameters, result, mapKey, mapValue>(
+  client: LensClient,
+  read: MappableRead<parameters, result>,
   {
     args,
     key,
@@ -197,7 +214,7 @@ export async function readLensMap<parameters extends MappableReadParameters, res
     gas,
     ...readParameters
   }: ReadLensMapParameters<parameters, result, mapKey, mapValue>,
-): Promise<Map<mapKey, mapValue>> {
+): Promise<Map<mapKey, mapValue | result>> {
   const chainId = client.chain?.id;
   const chainGas = (chainId === undefined ? undefined : gas?.overrides?.[chainId]) ?? gas?.default;
   const batch = chainGas === undefined ? readParameters.batch : { ...readParameters.batch, gas: chainGas };
@@ -207,12 +224,12 @@ export async function readLensMap<parameters extends MappableReadParameters, res
       `readLensMap: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
     );
   const skippedIndices = new Set(skipped);
-  const byKey = new Map<mapKey, mapValue>();
+  const byKey = new Map<mapKey, mapValue | result>();
   let resultIndex = 0;
   args.forEach((item, i) => {
     if (skippedIndices.has(i)) return;
     const result = results[resultIndex++] as result;
-    byKey.set(key(item), value ? value(item, result) : (result as unknown as mapValue));
+    byKey.set(key(item), value ? value(item, result) : result);
   });
   return byKey;
 }

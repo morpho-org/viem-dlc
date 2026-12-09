@@ -20,6 +20,7 @@ import {
 import { foundry } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { readLensMap } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
@@ -284,7 +285,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(calls).toHaveLength(3);
   });
 
-  it("reads each vault's adapters and prices, one vault reverting, in one eth_call", async () => {
+  it("reads each vault's adapters and prices, one vault reverting, in one eth_call, and maps them by vault", async () => {
     const [oracle, a1, a2, a3] = [
       await anvil.deploy(built.MockOracle),
       await anvil.deploy(built.MockAdapter, [100n]),
@@ -314,6 +315,18 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       skipped: [1],
     });
     expect(calls).toHaveLength(1);
+
+    const byVault = await readLensMap(client, built.vaultOf, {
+      args: [two, broken, one],
+      contracts: { oracle },
+      key: (vault) => vault,
+      onSkipped: "omit",
+    });
+    expect([...byVault].map(([vault, summary]) => [vault, summary.totalAssets])).toEqual([
+      [two, 350n],
+      [one, 40n],
+    ]);
+    expect(calls).toHaveLength(2);
   });
 
   it("emits contracts whose deployed bytecode runs where setCode puts it", async () => {

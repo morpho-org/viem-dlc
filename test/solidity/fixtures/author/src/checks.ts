@@ -1,4 +1,5 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
+import { readLensMap } from "@morpho-org/viem-dlc/actions";
 import { type BuiltLens, type LensClient, struct, view } from "@morpho-org/viem-dlc/solidity";
 import type { Abi, Address, Hex } from "viem";
 
@@ -14,6 +15,7 @@ import {
   positionOf,
   sharesOf,
   splitOf,
+  vaultOf,
 } from "#lenses";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
@@ -80,6 +82,36 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   sharesOf.using({ vault: "source" });
   // @ts-expect-error a source lens is read through #lenses, not called
   await sourceSharesOf(client, { args: [owner], contracts: { vault } });
+
+  const summaries = await readLensMap(client, vaultOf, {
+    args: [vault],
+    contracts: { oracle: vault },
+    key: (item) => {
+      type _item = Expect<Equal<typeof item, Address>>;
+      return item;
+    },
+    onSkipped: "omit",
+  });
+  type Allocation = { adapter: Address; assets: bigint };
+  type Summary = { totalAssets: bigint; price: bigint; allocations: readonly Allocation[] };
+  type _summaries = Expect<Equal<typeof summaries, Map<Address, Summary>>>;
+  const totals = await readLensMap(client, vaultOf, {
+    args: [vault],
+    contracts: { oracle: vault },
+    key: (item) => item,
+    value: (item, summary) => [item, summary.totalAssets] as const,
+  });
+  type _totals = Expect<Equal<typeof totals, Map<Address, readonly [Address, bigint]>>>;
+  // @ts-expect-error without value, the map holds the lens's results
+  const _strings: Map<Address, string> = await readLensMap(client, vaultOf, {
+    args: [vault],
+    contracts: { oracle: vault },
+    key: (item) => item,
+  });
+  // @ts-expect-error vaultOf has no slot named vault
+  await readLensMap(client, vaultOf, { args: [vault], contracts: { vault }, key: (item) => item });
+  // @ts-expect-error vaultOf's items are addresses
+  await readLensMap(client, vaultOf, { args: [1n], contracts: { oracle: vault }, key: (item) => item });
 }
 
 export function definitions() {
