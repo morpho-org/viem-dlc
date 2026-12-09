@@ -491,6 +491,14 @@ describe("what builds and what doesn't", () => {
     ["no output", () => view("f(uint256 x)"), /one named input and one output/],
     // @ts-expect-error a lens has exactly one output
     ["two outputs", () => view("f(uint256 x) returns (uint256, uint256)"), /one named input and one output/],
+    // @ts-expect-error lens signatures name types only
+    ["a data location on the output", () => view("f(uint256 x) returns (uint256[] memory)"), /drop the data location/],
+    // @ts-expect-error lens signatures name types only
+    ["a data location on the input", () => view("f(uint256[] memory xs) returns (uint256)"), /drop the data location/],
+    // @ts-expect-error lens signatures name types only
+    ["calldata", () => view("f(bytes calldata b) returns (uint256)"), /drop the data location/],
+    // @ts-expect-error lens signatures name types only
+    ["storage", () => view("f(uint256 x) returns (bytes storage b)"), /drop the data location/],
     [
       "a struct the signature names but .using doesn't hold",
       () => lens("f(Key key)", {}),

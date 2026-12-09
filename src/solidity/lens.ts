@@ -109,11 +109,15 @@ type Signature<signature extends string> =
         : { name: name; type: type; param: param; output: output }
     : never;
 
+type DataLocation = "memory" | "calldata" | "storage";
+
 type CheckSignature<signature extends string> = string extends signature
   ? unknown
-  : [Signature<signature>] extends [never]
-    ? "a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'"
-    : unknown;
+  : signature extends `${string}${" " | "("}${DataLocation}${" " | ")"}${string}`
+    ? "drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'"
+    : [Signature<signature>] extends [never]
+      ? "a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'"
+      : unknown;
 
 /** The entry point's ABI, parsed by abitype with the structs `.using` holds. */
 type ItemFor<signature extends string, using> = ParseAbiItem<
@@ -273,6 +277,10 @@ function source(found: Definition, renames: readonly Rename[] = []): LensSource 
 export function view<const written extends string>(written: written & CheckSignature<Collapse<written>>) {
   type signature = Collapse<written>;
   const signature = collapse(written);
+  if (/[ (](memory|calldata|storage)[ )]/.test(signature))
+    throw new Error(
+      `view('${signature}'): drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'`,
+    );
   const [, name, input, param, output, returned] =
     /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: ([A-Za-z_]\w*))?\)$/.exec(signature) ?? [];
   if (!name || !input || !param || !output)
