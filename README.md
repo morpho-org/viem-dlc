@@ -557,6 +557,11 @@ descriptor as viem's `readContract` (`abi`, `address`, `factory`, `factoryData`)
 options; returns `{ results, skipped }`, with `results` typed from the per-item function's return
 type and `skipped` the indices into `args` that were not served.
 
+`readLens`, and so every lens, defaults `batch` to `{ envelope: 'override', compress: false }`: a chunk
+is bounded by the request size rather than the chain's initcode cap, and falls back to initcode where
+a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
+sending anything, and throws if a page doesn't account for every item exactly once.
+
 ```ts
 import { readLens } from '@morpho-org/viem-dlc/actions'
 

@@ -25,7 +25,7 @@ import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
-import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
+import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
 import * as lenses from "./fixtures/author/src/lenses.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
@@ -138,7 +138,8 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     const owners = Array.from({ length: 220 }, (_, i) => owner(i));
     await anvil.write(vault, "setBalances", [owners, owners.map((_, i) => BigInt(i * 7 + 1))]);
     for (const blocked of [1, 182]) await anvil.write(vault, "setBlocked", [owners[blocked], true]);
-    const cap = 4096;
+    // Override chunks carry no envelope code, so a small cap still pages 220 items over 10 calls.
+    const cap = 1536;
     const { client, calls } = deploylessClient(cap);
 
     const page = await built.sharesOf(client, { args: owners, contracts: { vault } });
@@ -148,21 +149,22 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       skipped: [1, 182],
     });
     expect(calls.length).toBeGreaterThan(5);
+    // Delivered by override, the default: each chunk calls the envelope where the override puts it.
     for (const { to, data } of calls) {
       const [target, , factory] = decodeAbiParameters(
         parseAbiParameters("address, bytes, address, bytes, uint256"),
-        `0x${data.slice(FACTORY_BYTECODE_REVERT.length)}`,
+        data,
       );
       expect({
         size: (data.length - 2) / 2 <= cap,
-        to,
-        deployless: data.startsWith(FACTORY_BYTECODE_REVERT),
+        to: to && getAddress(to),
+        initcode: data.startsWith(FACTORY_BYTECODE_REVERT),
         target,
         factory,
       }).toEqual({
         size: true,
-        to: undefined,
-        deployless: true,
+        to: getAddress(ENVELOPE_ADDRESS),
+        initcode: false,
         target: lensAddress("sharesOf", [vault]),
         factory: getAddress(DEPLOYMENT_PROXY),
       });

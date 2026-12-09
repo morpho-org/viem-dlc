@@ -24,6 +24,13 @@ import { policy } from "./call.js";
 
 type ViewMutability = "pure" | "view";
 
+/**
+ * How `readLens` delivers chunks unless told otherwise: by state override, so a chunk is bounded by the
+ * request size rather than EIP-3860's initcode cap, falling back to initcode where a provider ignores
+ * overrides; uncompressed.
+ */
+const DEFAULT_BATCH = { envelope: "override", compress: false } as const;
+
 /** A client whose transport is viem-dlc's `deployless` or `cache`: only those serve a lens read. */
 export type LensClient = Client & {
   transport: { type: typeof deploylessTransportKey | typeof cacheTransportKey };
@@ -104,7 +111,8 @@ export async function readLens(
     blockTag,
     stateOverride,
     blockOverrides,
-    ...policyOpts
+    batch,
+    cache,
   }: ReadLensParameters<Abi, string>,
 ): Promise<ReadLensReturnType<Abi, string>> {
   const candidates = abi.filter((f): f is AbiFunction => f.type === "function" && f.name === functionName);
@@ -124,7 +132,7 @@ export async function readLens(
     factory,
     factoryData,
     data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
-    stateOverride: [...(stateOverride ?? []), policy({ abi: fragment, ...policyOpts })],
+    stateOverride: [...(stateOverride ?? []), policy({ abi: fragment, batch: { ...DEFAULT_BATCH, ...batch }, cache })],
     blockOverrides,
     ...block,
   });

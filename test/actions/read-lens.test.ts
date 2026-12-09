@@ -114,6 +114,8 @@ describe("readLens", () => {
     const { results, skipped } = await readLens(client, {
       ...readLensArgs,
       args: [addr(1), addr(2), addr(3)],
+      // The mock answers an initcode delivery.
+      batch: { envelope: "initcode" },
     });
 
     expect(results).toEqual([1n, 3n]);
@@ -144,6 +146,25 @@ describe("readLens", () => {
     expect(overrides[keys[0]!]!.balance).toBe("0x1");
     // The policy carries the fragment the action derived, not the per-item one the caller named.
     expect(JSON.parse(fromHex(overrides[keys[1]!]!.code!, "string")).abi).toEqual(arrayAbi);
+  });
+
+  it.each([
+    [undefined, { envelope: "override", compress: false }],
+    [{ envelope: "initcode" } as const, { envelope: "initcode", compress: false }],
+    [{ compress: true }, { envelope: "override", compress: true }],
+  ])("delivers by override, uncompressed, unless the caller says otherwise: %j", async (batch, expected) => {
+    const requestFn = vi.fn().mockResolvedValue(pageHex([7n], []));
+
+    await readLens(pageClient(requestFn), { ...readLensArgs, args: [addr(1)], batch });
+
+    const overrides = (requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+      string,
+      { code?: Hex }
+    >;
+    const code = Object.entries(overrides).find(
+      ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+    )![1].code!;
+    expect(JSON.parse(fromHex(code, "string")).batch).toEqual(expected);
   });
 
   it("returns an empty page for no items without sending anything", async () => {
