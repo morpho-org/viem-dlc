@@ -874,8 +874,8 @@ Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`; 
 `<name>.json` of its `abi`, `bytecode` and `deployedBytecode`, which `index.js` exports too, with
 the ABI typed `as const` in `index.d.ts`. A package of interface ABIs plus a mock whose
 `deployedBytecode` a test injects with `setCode` is a lenses module that exports contracts. The constructor takes the lens's merged slots in alphabetical order.
-When a lens is removed, the next build deletes the `.sol` and `.json` it wrote for it, and nothing
-else in `outDir`.
+`index.js` lists the files each build wrote; when a lens or contract is removed or changes kind, the
+next build deletes the listed files it no longer writes, and nothing else in `outDir`.
 
 Options:
 

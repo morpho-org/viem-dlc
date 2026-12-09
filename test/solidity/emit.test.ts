@@ -692,6 +692,44 @@ describe("check", () => {
     }
   });
 
+  it("cleans up only the files the last build wrote", () => {
+    const check = (lenses: Parameters<typeof buildLenses>[0]) => {
+      try {
+        buildLenses(lenses, out, { check: true });
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    const files = () =>
+      fs
+        .readdirSync(out)
+        .filter((file) => file.startsWith("Bump"))
+        .sort();
+
+    // A removed contract wrote only its .json: a hand-made .sol of the same name stays.
+    fs.rmSync(out, { recursive: true, force: true });
+    buildLenses({ sharesOf, Bump: IVault }, out);
+    fs.writeFileSync(`${out}/Bump.sol`, "// hand-made\n");
+    expect(check({ sharesOf })).toContain(`extra: ${out}/Bump.json`);
+    expect(check({ sharesOf })).not.toContain(`${out}/Bump.sol`);
+    buildLenses({ sharesOf }, out);
+    expect(files()).toEqual(["Bump.sol"]);
+
+    // A lens that becomes a contract leaves its .sol behind, which goes.
+    fs.rmSync(out, { recursive: true, force: true });
+    buildLenses({ sharesOf, Bump: answer }, out);
+    expect(check({ sharesOf, Bump: IVault })).toContain(`extra: ${out}/Bump.sol`);
+    buildLenses({ sharesOf, Bump: IVault }, out);
+    expect(files()).toEqual(["Bump.json"]);
+
+    // A contract that becomes a lens writes both, and both go with it.
+    buildLenses({ sharesOf, Bump: answer }, out);
+    expect(files()).toEqual(["Bump.json", "Bump.sol"]);
+    buildLenses({ sharesOf }, out);
+    expect(files()).toEqual([]);
+  });
+
   it("removes the files of a removed lens, and check mode names them", () => {
     fs.rmSync(out, { recursive: true, force: true });
     buildLenses({ sharesOf, answer }, out);
