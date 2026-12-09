@@ -92,11 +92,11 @@ it("type-checks a clean author checkout before any build, and packs readers that
   run(process.execPath, ["build.ts"], author);
   expect(fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8")).toBe(source);
   // The line where positionOf's template opens.
-  const lines = fs.readFileSync(path.join(author, "src/lenses.ts"), "utf8").split("\n");
+  const lines = fs.readFileSync(path.join(author, "src/vaults.ts"), "utf8").split("\n");
   const start = lines.findIndex((text) => text.includes('view("positionOf'));
   const line = lines.findIndex((text, i) => i >= start && text.endsWith("`")) + 1;
   expect(fs.readFileSync(path.join(author, "generated/positionOf.sol"), "utf8")).toMatch(
-    new RegExp(`// positionOf\\(address owner\\) returns \\(Position\\) at \\.\\./src/lenses\\.ts:${line}:\\d+\\n`),
+    new RegExp(`// positionOf\\(address owner\\) returns \\(Position\\) at \\.\\./src/vaults\\.ts:${line}:\\d+\\n`),
   );
   const authored = pack(author, root);
 

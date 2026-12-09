@@ -854,14 +854,15 @@ rewrites it.
 ```ts
 // scripts/lenses.ts: run with `node scripts/lenses.ts` before your build and when lenses change
 import { buildLenses } from '@morpho-org/viem-dlc/solidity/build'
-import * as lenses from '../src/lenses.ts'
 
-buildLenses(lenses, 'generated', { check: process.argv.includes('--check') })
+await buildLenses(new URL('../src/lenses.ts', import.meta.url), 'generated', {
+  check: process.argv.includes('--check'),
+})
 ```
 
-`buildLenses(lenses, outDir, options)` takes the lenses module namespace. Every export must be a
-lens or a `contract()` value, and each is a root; type-only exports are fine. Everything compiles in
-one solc pass. It compiles with the solc your project
+`buildLenses(module, outDir, options)` takes the lenses module, as a `URL` or a path, and imports it.
+Every export must be a lens or a `contract()` value, and each is a root; type-only exports are fine,
+and the module may re-export lenses from as many files as you like. It compiles with the solc your project
 installs, an optional peer dependency (solc `^0.8.24`), and caches each lens and contract in
 `node_modules/.cache/viem-dlc-solidity`, by its source and the files it imports: a build compiles
 only what an edit reaches, all of it in one solc pass. When everything is cached, the compiler isn't
@@ -882,6 +883,7 @@ alphabetical order.
 Keep test-only contracts out of the app's `#lenses`: export mocks, such as one whose
 `deployedBytecode` a test injects with `setCode`, from a second lenses module that builds into its
 own `outDir`.
+
 `index.js` lists the files each build wrote; when a lens or contract is removed or changes kind, the
 next build deletes the listed files it no longer writes, and nothing else in `outDir`.
 
@@ -915,7 +917,7 @@ Import source lenses directly to compose them, and read them through `#lenses`. 
 The build writes `generated/source.d.cts`, which maps the lenses module to its built types. Under the
 `lens-source` condition your own code reads those, so it type-checks against the sources with no
 `index.d.ts` built yet; commit `source.d.cts` (it changes only when the lenses module moves) or build
-before type-checking. A build takes the lenses of one module, and refuses lenses from several.
+before type-checking.
 
 `Built` maps each source lens to its built type, callable and with no `.using`, and each contract to
 `{ abi, bytecode, deployedBytecode }`. A source lens is the other way round, so calling one is a type

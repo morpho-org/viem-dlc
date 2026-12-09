@@ -21,7 +21,7 @@ import { foundry } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
-import { buildLenses } from "../../src/solidity/build/index.js";
+import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
@@ -30,11 +30,11 @@ import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelo
 import * as lenses from "./fixtures/author/src/lenses.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 
-const artifacts = buildLenses(lenses, "test/solidity/.generated/read");
+const artifacts = buildNamespace(lenses, "test/solidity/.generated/read");
 // Imported by URL, so the types come from the source module instead of a build that may not exist yet.
 const built: Built<typeof lenses> = await import(new URL("./.generated/read/index.js", import.meta.url).href);
 const timeOf = view("timeOf(uint256 x) returns (uint256)").using({})`return block.timestamp + x;`;
-buildLenses({ timeOf }, "test/solidity/.generated/time");
+buildNamespace({ timeOf }, "test/solidity/.generated/time");
 const time: Built<{ timeOf: typeof timeOf }> = await import(
   new URL("./.generated/time/index.js", import.meta.url).href
 );

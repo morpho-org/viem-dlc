@@ -1,5 +1,3 @@
 import { buildLenses } from "@morpho-org/viem-dlc/solidity/build";
 
-import * as lenses from "./src/lenses.ts";
-
-buildLenses(lenses, "generated");
+await buildLenses(new URL("./src/lenses.ts", import.meta.url), "generated");
