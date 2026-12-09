@@ -143,7 +143,7 @@ export type Definition = {
   using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>;
   /** The template's raw strings, around its substitutions. */
   strings: readonly string[];
-  /** Each `${}` in the template: a contract, written by name, or an ABI, written as its interface's name. */
+  /** Each `${}` in the template: a contract, written by name. */
   substitutions: readonly Substitution[];
   /** The stack where the template was written, to map solc errors back to it. */
   stack: string;
@@ -183,8 +183,8 @@ export function contract<const name extends string = string>(path: string | URL,
 /** What the build makes of an exported contract. */
 export type BuiltContract = { abi: Abi; bytecode: Hex; deployedBytecode: Hex };
 
-/** What a template may substitute: a contract value, or an ABI, which stands for its generated interface. */
-export type Substitution = Abi | ContractSource;
+/** What a template may substitute: a contract value, written as its name. */
+export type Substitution = ContractSource;
 
 /** A slot rename, as `.using` records it: `undefined` keeps the slot's name. */
 export type Rename = Readonly<Record<string, string | undefined>>;
@@ -269,7 +269,7 @@ function source(found: Definition, renames: readonly Rename[] = []): LensSource 
  * names what the body reads: an ABI or a `contract()` declares a slot, a contract the caller names by
  * address; a lens is a child; a struct is declared for the signature and the body. The tagged template
  * is the body: raw Solidity, copied verbatim into the generated contract, where `${contract}` writes the
- * contract's name (importing its file) and `${abi}` the name of the ABI's generated interface.
+ * contract's name and imports its file.
  */
 export function view<const signature extends string, const output extends Descriptor>(
   signature: signature & CheckSignature<signature>,
@@ -287,9 +287,9 @@ export function view<const signature extends string, const output extends Descri
       ): LensSource<InputOf<signature, using>, output, Slots<using>> {
         const misnamed = Object.keys(using).find((alias) => !IDENTIFIER.test(alias));
         if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
-        if (substitutions.some((value) => !Array.isArray(value) && !isContract(value)))
+        if (substitutions.some((value) => !isContract(value)))
           throw new Error(
-            `${signature}: a \${} substitution is an ABI or a contract() value; pass other values through .using({ ... })`,
+            `${signature}: a \${} substitution is a contract() value; pass other values through .using({ ... })`,
           );
         const structs = new Map<string, Struct>();
         for (const [alias, value] of Object.entries(using)) {

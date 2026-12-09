@@ -146,13 +146,7 @@ describe("emitted source", () => {
       ],
     ],
     ["adaptersOf", ["    return IVault(vault).adapters();"]],
-    [
-      "timelockOf",
-      [
-        "  function submitCap(Tuple_1 calldata, uint256) external;",
-        "    return IVault(vault).timelock($I0.submitCap.selector);",
-      ],
-    ],
+    ["timelockOf", ["    return IVault(vault).timelock(IVault.submitCap.selector);"]],
   ])("binds each helper in %s to the root's slots, once per lens and binding", (name, snippets) => {
     for (const snippet of snippets) expect(solidity(name)).toContain(snippet);
     if (name === "shared") expect(solidity(name)).not.toContain("sharesOf$1");
@@ -166,6 +160,8 @@ describe("emitted source", () => {
     expect(text.slice(text.indexOf("contract $Lens")).split(" external ")).toHaveLength(2);
     expect(text).toContain("  struct MarketConfig { uint184 cap; bool enabled; uint64 removableAt; }\n");
     expect(text).toContain("  struct Tuple { uint192 value; uint64 validAt; }\n");
+    // A slot's interface declares every function, so a body can take a setter's selector.
+    expect(text).toContain("  function submitCap(Tuple_1 calldata, uint256) external;\n");
     expect(artifacts.positionOf.abi.filter((item) => item.type === "function")).toMatchObject([
       { name: "positionOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }] },
     ]);
@@ -412,10 +408,16 @@ describe("what builds and what doesn't", () => {
       /\.using\(\{ \$I0 \}\) is not a name without \$/,
     ],
     [
-      "a substitution that is neither an ABI nor a contract",
-      // @ts-expect-error a substitution is an ABI or a contract() value
+      "a substitution that isn't a contract",
+      // @ts-expect-error a substitution is a contract() value
       () => view("f(uint256 x)", uint256).using({})`return ${1};`,
-      /a \$\{\} substitution is an ABI or a contract\(\) value/,
+      /a \$\{\} substitution is a contract\(\) value/,
+    ],
+    [
+      "an ABI substitution",
+      // @ts-expect-error a substitution is a contract() value, not an ABI
+      () => view("f(uint256 x)", uint256).using({})`return ${vaultAbi}.submitCap.selector;`,
+      /a \$\{\} substitution is a contract\(\) value/,
     ],
   ])("refuses %s where the lens is defined", (_, define, message) => {
     expect(define).toThrow(message);

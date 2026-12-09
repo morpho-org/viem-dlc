@@ -110,7 +110,6 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
   // Each definition's slots by its own names, merged from its own slots and its children's.
   const slotsOf = new Map<Definition, Map<string, Slot>>();
   const structs = new Map<string, string>();
-  const substituted: Abi[] = [];
   const visiting = new Set<Definition>();
   const visit = (definition: Definition, trail: readonly string[]): Map<string, Slot> => {
     if (visiting.has(definition)) throw fail(`the lenses form a cycle: ${trail.join(" → ")}`);
@@ -118,9 +117,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     if (known) return known;
     visiting.add(definition);
     const { signature, using, input, output, substitutions } = definition;
-    for (const value of substitutions)
-      if (isContract(value)) named(value);
-      else substituted.push(value);
+    for (const value of substitutions) named(value);
     const slots = new Map<string, Slot>();
     for (const [alias, value] of Object.entries(using)) if (isAbi(value) || isContract(value)) slots.set(alias, value);
     for (const [alias, value] of Object.entries(using)) {
@@ -164,9 +161,9 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
   );
   for (const [slot, value] of own) merge(rootSlots, rootNames.get(slot)!, value, name);
   const slots = [...rootSlots.keys()].sort();
-  // One interface per distinct ABI, slots' first, then the ones the bodies substitute.
+  // One interface per distinct slot ABI.
   const interfaces = new Map<string, { id: string; abi: Abi }>();
-  for (const abi of [...slots.map((slot) => rootSlots.get(slot)!).filter(isAbi), ...substituted])
+  for (const abi of slots.map((slot) => rootSlots.get(slot)!).filter(isAbi))
     if (!interfaces.has(keyOf(abi))) interfaces.set(keyOf(abi), { id: `$I${interfaces.size}`, abi });
   const typeOf = (value: Slot) => (isContract(value) ? named(value) : interfaces.get(keyOf(value))!.id);
   const slotType = (slot: string) => typeOf(rootSlots.get(slot)!);
@@ -236,7 +233,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
       bodies.push({ start: Buffer.byteLength(solidity), text, site: sites[i] });
       solidity += text;
       const substitution = definition.substitutions[i];
-      if (substitution) solidity += typeOf(substitution);
+      if (substitution) solidity += named(substitution);
     });
     solidity += "\n  }";
   }

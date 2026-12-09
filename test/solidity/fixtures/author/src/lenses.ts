@@ -62,9 +62,9 @@ export const adaptersOf = view("adaptersOf(address vault)", array(address)).usin
     return ${IVault}(vault).adapters();
   `;
 
-/** A setter's selector, from the interface the build generates for a JS ABI. */
+/** A setter's selector, from a contract value. */
 export const timelockOf = view("timelockOf(address vault)", uint256).using({})`
-    return ${IVault}(vault).timelock(${vaultAbi}.submitCap.selector);
+    return ${IVault}(vault).timelock(${IVault}.submitCap.selector);
   `;
 
 /** A library imported from its file. */

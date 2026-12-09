@@ -779,8 +779,8 @@ export const positionOf = view('positionOf(address owner)', Position)
   another child also declares `source`, the ABIs must match. Renames chain:
   `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
 - The template is copied verbatim into the contract. A `${}` substitution is a `contract()` value,
-  written as its name and imported from its file, or a JS ABI, written as the name of its generated
-  interface; the types and the runtime refuse anything else. solc owns everything else: syntax,
+  written as its name and imported from its file; the types and the runtime refuse anything else,
+  ABIs included. solc owns everything else: syntax,
   overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
   may not. An export may share its name with its entry point.
@@ -818,8 +818,9 @@ export const nameOf = view('nameOf(address token)', string).using({})`
   `
 ```
 
-A `.sol` file may import others by relative path. Interfaces generated from a JS ABI declare every
-function, so `${vaultAbi}.submitCap.selector` compiles too.
+A `.sol` file may import others by relative path, and `${IVault}.submitCap.selector` works like any
+Solidity selector. The interface generated for an ABI slot declares every function, so
+`vault.submitCap.selector` compiles too.
 
 ### Building
 

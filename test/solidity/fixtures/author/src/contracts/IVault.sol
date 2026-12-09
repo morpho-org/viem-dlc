@@ -7,4 +7,5 @@ interface IVault {
     function adapters() external view returns (address[] memory);
     function timelock(bytes4 selector) external view returns (uint256);
     function name() external view returns (string memory);
+    function submitCap(uint256 cap) external;
 }

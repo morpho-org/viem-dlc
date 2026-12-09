@@ -66,6 +66,8 @@ contract MockVault is IVault {
         return "Mock Vault";
     }
 
+    function submitCap(uint256) external {}
+
     function convertToAssets(uint256 amount) external view returns (uint256) {
         return amount * rate;
     }

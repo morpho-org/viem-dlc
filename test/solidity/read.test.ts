@@ -237,7 +237,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   it("reads a contract found per item, a library, and a selector, in one eth_call each", async () => {
     await anvil.write(vaultB, "setAdapters", [[alice]]);
     const { client, calls } = deploylessClient();
-    const selector = BigInt(toFunctionSelector("submitCap((uint184,bool,uint64),uint256)"));
+    const selector = BigInt(toFunctionSelector("submitCap(uint256)"));
 
     expect(
       await Promise.all([
