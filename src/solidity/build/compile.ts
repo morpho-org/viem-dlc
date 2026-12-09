@@ -34,14 +34,15 @@ type Solc = {
 /** The part of solc's standard JSON output the build reads. */
 type SolcOutput = {
   errors?: SolcError[];
+  sources?: Record<string, { ast: { nodes: { absolutePath?: string }[] } }>;
   contracts?: Record<
     string,
     Record<string, { abi: Abi; evm: { bytecode: { object: string }; deployedBytecode: { object: string } } }>
   >;
 };
 
-/** A cache entry: the contracts, and the hash of every file solc imported from disk to build them. */
-type Entry = { imports: Record<string, string>; compiled: Record<string, Compiled> };
+/** A cache entry: one contract, and the hash of every file its unit imports. */
+type Entry = { imports: Record<string, string>; compiled: Compiled };
 
 let solc: Solc | undefined;
 
@@ -76,35 +77,47 @@ const read = (file: string) => {
 };
 
 /**
- * Compiles `sources` (absolute path to content) in one solc pass, reading what they import from
- * disk, and returns each of `contracts` by `file:name`. On failure, `sources` holds every unit solc
- * saw, so errors can be placed.
+ * Returns each of `contracts` by `file:name`, compiling `sources` (absolute path to content) as
+ * needed. Every contract has its own cache entry, keyed by the compiler, the settings and its unit's
+ * source, and valid while every file its unit imports is unchanged. The misses compile together, in
+ * one solc pass that reads their imports from disk. On failure, `sources` holds every unit solc saw,
+ * so errors can be placed.
  */
 export function compile(
   sources: Record<string, string>,
   contracts: readonly { file: string; name: string }[],
   { cacheDir, evmVersion = "cancun" }: { cacheDir: string; evmVersion?: string | undefined },
 ): { compiled: Record<string, Compiled> } | { errors: SolcError[]; sources: Record<string, string> } {
-  const outputSelection: Record<string, Record<string, string[]>> = {};
-  for (const { file, name } of contracts)
-    outputSelection[file] = {
-      ...outputSelection[file],
-      [name]: ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
-    };
-  const settings = { ...SETTINGS, evmVersion, outputSelection };
-  const cached = path.join(cacheDir, `${hash(JSON.stringify([solcVersion(), settings, sources]))}.json`);
-  try {
-    const entry: Entry = JSON.parse(fs.readFileSync(cached, "utf8"));
-    if (Object.entries(entry.imports).every(([file, digest]) => hash(read(file) ?? "") === digest))
-      return { compiled: entry.compiled };
-  } catch {}
+  const settings = { ...SETTINGS, evmVersion };
+  const entryOf = ({ file, name }: { file: string; name: string }) =>
+    path.join(cacheDir, `${hash(JSON.stringify([solcVersion(), settings, file, name, sources[file]]))}.json`);
+  const compiled: Record<string, Compiled> = {};
+  const misses = contracts.filter((contract) => {
+    try {
+      const entry: Entry = JSON.parse(fs.readFileSync(entryOf(contract), "utf8"));
+      if (!Object.entries(entry.imports).every(([file, digest]) => hash(read(file) ?? "") === digest)) return true;
+      compiled[`${contract.file}:${contract.name}`] = entry.compiled;
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (misses.length === 0) return { compiled };
 
   solc ??= load();
+  // Every unit's AST, to know which files each one imports; each missed contract's code.
+  const outputSelection: Record<string, Record<string, string[]>> = { "*": { "": ["ast"] } };
+  for (const { file, name } of misses)
+    outputSelection[file] = {
+      ...outputSelection[file],
+      "": ["ast"],
+      [name]: ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
+    };
   const imported: Record<string, string> = {};
   const input = {
     language: "Solidity",
-    sources: Object.fromEntries(Object.entries(sources).map(([file, content]) => [file, { content }])),
-    settings,
+    sources: Object.fromEntries(misses.map(({ file }) => [file, { content: sources[file] }])),
+    settings: { ...settings, outputSelection },
   };
   const output: SolcOutput = JSON.parse(
     solc.compile(JSON.stringify(input), {
@@ -119,22 +132,33 @@ export function compile(
   const errors = (output.errors ?? []).filter((error) => error.severity === "error");
   if (errors.length > 0) return { errors, sources: { ...sources, ...imported } };
 
-  const compiled: Record<string, Compiled> = {};
-  for (const { file, name } of contracts) {
+  /** Every file `file` imports, directly or not. */
+  const importsOf = (file: string, found = new Set<string>()): Set<string> => {
+    for (const node of output.sources?.[file]?.ast.nodes ?? [])
+      if (node.absolutePath !== undefined && !found.has(node.absolutePath))
+        importsOf(node.absolutePath, found.add(node.absolutePath));
+    return found;
+  };
+  fs.mkdirSync(cacheDir, { recursive: true });
+  for (const contract of misses) {
+    const { file, name } = contract;
     const found = output.contracts?.[file]?.[name];
     if (!found) throw new Error(`${file} has no contract named ${name}`);
-    compiled[`${file}:${name}`] = {
-      abi: found.abi,
-      bytecode: `0x${found.evm.bytecode.object}`,
-      deployedBytecode: `0x${found.evm.deployedBytecode.object}`,
+    const entry: Entry = {
+      imports: Object.fromEntries(
+        [...importsOf(file)].map((imported) => [imported, hash(sources[imported] ?? read(imported) ?? "")]),
+      ),
+      compiled: {
+        abi: found.abi,
+        bytecode: `0x${found.evm.bytecode.object}`,
+        deployedBytecode: `0x${found.evm.deployedBytecode.object}`,
+      },
     };
+    compiled[`${file}:${name}`] = entry.compiled;
+    // Renamed into place, so a concurrent build never reads half an entry.
+    const temporary = `${entryOf(contract)}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(entry));
+    fs.renameSync(temporary, entryOf(contract));
   }
-
-  fs.mkdirSync(cacheDir, { recursive: true });
-  // Renamed into place, so a concurrent build never reads half an entry.
-  const temporary = `${cached}.${process.pid}.tmp`;
-  const imports = Object.fromEntries(Object.entries(imported).map(([file, content]) => [file, hash(content)]));
-  fs.writeFileSync(temporary, JSON.stringify({ imports, compiled } satisfies Entry));
-  fs.renameSync(temporary, cached);
   return { compiled };
 }

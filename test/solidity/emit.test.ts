@@ -1,10 +1,11 @@
 /** The Solidity the build emits, and how it refuses what it cannot build. */
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 
 import type { Abi } from "viem";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { buildLenses } from "../../src/solidity/build/index.js";
 import {
@@ -473,6 +474,51 @@ describe("contracts", () => {
     ],
   ])("refuses %s", (_, lenses, message) => {
     expect(() => buildLenses(lenses, `${OUT}-contracts-refused`)).toThrow(message);
+  });
+});
+
+describe("cache", () => {
+  const solc: { compile(input: string, callbacks: object): string } = createRequire(import.meta.url)("solc");
+
+  it("compiles every miss in one pass, and only the units an edit reaches", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-units-"));
+    const shared = (one: number) =>
+      `// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nlibrary Shared { function one() internal pure returns (uint256) { return ${one}; } }\n`;
+    fs.writeFileSync(path.join(dir, "Shared.sol"), shared(1));
+    fs.writeFileSync(
+      path.join(dir, "User.sol"),
+      '// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nimport {Shared} from "./Shared.sol";\nlibrary User { function f(uint256 x) internal pure returns (uint256) { return x + Shared.one(); } }\n',
+    );
+    const User = contract(path.join(dir, "User.sol"));
+    const viaUser = view("viaOf(uint256 x)", uint256).using({})`return ${User}.f(x);`;
+    const build = (plain: string) =>
+      buildLenses({ viaUser, plain: lens("plainOf(uint256 x)", {}, plain), IVault }, path.join(dir, "out"), {
+        cacheDir: path.join(dir, "cache"),
+      });
+    const compile = solc.compile.bind(solc);
+    const passes: string[][] = [];
+    const spy = vi.spyOn(solc, "compile").mockImplementation((input, callbacks) => {
+      passes.push(Object.keys(JSON.parse(input).sources).map((file) => path.basename(file)));
+      return compile(input, callbacks);
+    });
+    try {
+      const cold = build("return x;");
+      const warm = build("return x;");
+      build("return x + 1;");
+      fs.writeFileSync(path.join(dir, "Shared.sol"), shared(2));
+      build("return x + 1;");
+
+      expect(passes).toEqual([["viaUser.sol", "plain.sol", "IVault.sol"], ["plain.sol"], ["viaUser.sol"]]);
+      expect(warm).toEqual(cold);
+      // A unit compiled alone gives the bytecode it gives in a batch.
+      expect(
+        buildLenses({ plain: lens("plainOf(uint256 x)", {}, "return x;") }, path.join(dir, "alone"), {
+          cacheDir: path.join(dir, "alone-cache"),
+        }).plain,
+      ).toEqual(cold.plain);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
