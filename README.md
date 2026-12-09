@@ -560,10 +560,11 @@ type and `skipped` the indices into `args` that were not served.
 `readLens`, and so every lens, defaults `batch` to `{ envelope: 'override', compress: false }`: a chunk
 is bounded by the request size rather than the chain's initcode cap, and falls back to initcode where
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
-sending anything, and throws if a page doesn't account for every item exactly once.
+sending anything.
 
-`batch.gas` is one gas model, `{ fixed, item }`, or one per chain, `{ default, overrides: { [chainId]: gas } }`,
-chosen by `client.chain.id`; a lens passes its `batch` through, so it takes either too.
+`batch.gas` is one gas model, `{ fixed, item }`, or one per chain, `{ byChain: { [chainId]: gas }, default? }`,
+chosen by `client.chain.id`; a lens passes its `batch` through, so it takes either too. The other
+`policy` options pass through to the transport as they are.
 
 `mapLensResults(args, page, { key, value?, onSkipped? })` joins a page, `{ results, skipped }` from
 `readLens` or a lens, back to the `args` it read, as a `Map` from `key(input)` to
@@ -818,6 +819,14 @@ export const positionOf = view('positionOf(address owner) returns (Position)')
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
   may not. An export may share its name with its entry point.
 
+**`.using` or `${}`?** `.using` declares what the lens owns: a slot is a contract whose address the
+caller passes once per call in `contracts`, shared by every item and seen by the body as a local; a
+child lens becomes an internal function; a struct is a type for the signature and the body. `${X}`
+names a contract, interface or library where it's used, with no address attached: a target found per
+item (`${IVault}(vault)`), a library call (`${Lib}.f()`) or a selector (`${IVault}.f.selector`). If the
+caller knows the address before the call, it's a slot; if the body finds it per item, or there's no
+address, it's `${}`. One contract can be both: `.using({ vault: IVault })` and `${IVault}(other)`.
+
 ```ts
 /** Shares held in the source vault, valued at vault's rate. */
 export const splitOf = view('splitOf(address owner) returns (Position)')
@@ -999,7 +1008,7 @@ import { positionOf } from '#lenses'
 const page = await positionOf(client, {
   args: owners,
   contracts: { vault: vaultAddress },
-  batch: { gas: { default: gas, overrides: { 8453: baseGas } } }, // baseGas on Base, gas elsewhere
+  batch: { gas: { byChain: { 8453: baseGas }, default: gas } }, // baseGas on Base, gas elsewhere
 })
 const byOwner = mapLensResults(owners, page, {
   key: (owner) => owner,

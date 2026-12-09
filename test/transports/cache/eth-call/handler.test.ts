@@ -603,6 +603,19 @@ describe("handleEthCall", () => {
       expect(await cachedKeys(store, blobKey)).toEqual(expectedKeys([1, 3]));
     });
 
+    it("answers every caller index exactly once, duplicates and cache hits included", async () => {
+      const store = new MemoryStore();
+      await handleEthCall(ctx(mockPagedFn({}), store), createRequest([addr(1), addr(4)]));
+      const inputs = [addr(2), addr(1), addr(3), addr(2), addr(4), addr(5), addr(3)];
+
+      const page = decodePage(
+        await handleEthCall(ctx(mockPagedFn({ decline: [3], starve: [5] }), store), createRequest(inputs)),
+      );
+
+      expect(page.skipped).toEqual([2, 5, 6]);
+      expect(page.results).toEqual(inputs.filter((_, i) => !page.skipped.includes(i)).map((a) => BigInt(a)));
+    });
+
     it("reports elements_missing against caller inputs, not deduped entries", async () => {
       // addr(2) appears twice, so one declined cache entry stands for two caller indices.
       const req = createRequest([addr(1), addr(2), addr(3), addr(2)]);

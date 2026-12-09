@@ -57,17 +57,9 @@ type ItemInput<abi extends Abi, functionName extends LensFunctionName<abi>> =
     ? input
     : unknown;
 
-/** One gas model per chain id, and the default for every other chain. */
-export type LensGasByChain = {
-  default?: LensGas;
-  overrides?: Readonly<Record<number, LensGas>>;
-  fixed?: never;
-  item?: never;
-};
-
-/** `readLens`'s `batch`: its `gas` is one model, or one per chain, chosen by `client.chain.id`. */
+/** `readLens`'s `batch`: its `gas` is one model, or one per chain id, chosen by `client.chain.id`. */
 export type LensBatchOptions = Omit<BatchOptions, "gas"> & {
-  gas?: (LensGas & { default?: never; overrides?: never }) | LensGasByChain;
+  gas?: LensGas | { byChain: Readonly<Record<number, LensGas>>; default?: LensGas };
 };
 
 /** A lens's answer: what `readLens` and every `#lenses` action return. */
@@ -85,9 +77,9 @@ export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
   onSkipped?: "throw" | "omit";
 };
 
-export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Pick<
+export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Omit<
   EthCallPolicy,
-  "cache"
+  "abi" | "batch"
 > & {
   batch?: LensBatchOptions;
   abi: abi;
@@ -119,13 +111,8 @@ export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctio
 
 /** The gas model `batch.gas` gives on `chainId`. */
 function gasFor(gas: LensBatchOptions["gas"], chainId: number | undefined): LensGas | undefined {
-  if (gas === undefined) return undefined;
-  if (gas.fixed === undefined) return (chainId === undefined ? undefined : gas.overrides?.[chainId]) ?? gas.default;
-  if ("default" in gas || "overrides" in gas)
-    throw new Error(
-      "readLens: batch.gas is one gas model ({ fixed, item }) or one per chain ({ default, overrides }), not both",
-    );
-  return gas;
+  if (gas === undefined || !("byChain" in gas)) return gas;
+  return (chainId === undefined ? undefined : gas.byChain[chainId]) ?? gas.default;
 }
 
 /**
@@ -154,7 +141,7 @@ export async function readLens(
     stateOverride,
     blockOverrides,
     batch,
-    cache,
+    ...policyOptions
   }: ReadLensParameters<Abi, string>,
 ): Promise<ReadLensReturnType<Abi, string>> {
   const candidates = abi.filter((f): f is AbiFunction => f.type === "function" && f.name === functionName);
@@ -177,7 +164,7 @@ export async function readLens(
     data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
     stateOverride: [
       ...(stateOverride ?? []),
-      policy({ abi: fragment, batch: { ...DEFAULT_BATCH, ...batch, gas }, cache }),
+      policy({ abi: fragment, ...policyOptions, batch: { ...DEFAULT_BATCH, ...batch, gas } }),
     ],
     blockOverrides,
     ...block,
@@ -188,18 +175,7 @@ export async function readLens(
   if (!Array.isArray(page) || page.length !== 2 || !Array.isArray(page[0]) || !Array.isArray(page[1])) {
     throw new Error("readLens: response is not a (results, skipped) page");
   }
-  const results = [...page[0]];
-  const skipped = page[1].map(Number);
-  // Every item is a result or skipped, once.
-  if (
-    results.length + skipped.length !== args.length ||
-    new Set(skipped).size !== skipped.length ||
-    skipped.some((i) => !Number.isInteger(i) || i < 0 || i >= args.length)
-  )
-    throw new Error(
-      `readLens: ${functionName} answered ${args.length} items with ${results.length} results and skipped [${skipped.join(", ")}]`,
-    );
-  return { results, skipped };
+  return { results: [...page[0]], skipped: page[1].map(Number) };
 }
 
 /**

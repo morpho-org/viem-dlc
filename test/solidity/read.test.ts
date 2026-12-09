@@ -105,7 +105,7 @@ it("passes a built lens's per-chain batch.gas to readLens, which picks the clien
     args: [bob],
     contracts: { vault: bob },
     batch: {
-      gas: { default: { fixed: 1, item: { avg: 1 } }, overrides: { [foundry.id]: { fixed: 7, item: { avg: 8 } } } },
+      gas: { default: { fixed: 1, item: { avg: 1 } }, byChain: { [foundry.id]: { fixed: 7, item: { avg: 8 } } } },
     },
   });
 

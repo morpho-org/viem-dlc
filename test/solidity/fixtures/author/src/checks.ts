@@ -109,13 +109,13 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   await vaultOf(client, {
     args: vaults,
     contracts: { oracle: vault },
-    batch: { gas: { default: { fixed: 1, item: { avg: 1 } }, overrides: { 8453: { fixed: 2, item: { avg: 2 } } } } },
+    batch: { gas: { default: { fixed: 1, item: { avg: 1 } }, byChain: { 8453: { fixed: 2, item: { avg: 2 } } } } },
   });
   const plain: Batch = { gas: { fixed: 1, item: { avg: 1 } } };
   void plain;
-  // @ts-expect-error batch.gas is one model or one per chain, not both
-  const both: Batch = { gas: { fixed: 1, item: { avg: 1 }, default: { fixed: 1, item: { avg: 1 } } } };
-  void both;
+  // @ts-expect-error per-chain gas names its chains in byChain
+  const unnamed: Batch = { gas: { default: { fixed: 1, item: { avg: 1 } } } };
+  void unnamed;
 }
 
 export function definitions() {

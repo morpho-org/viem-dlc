@@ -175,23 +175,6 @@ describe("readLens", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["too few", [addr(1), addr(2)], [7n], [], "answered 2 items with 1 results and skipped []"],
-    ["an index out of range", [addr(1), addr(2)], [7n], [5], "answered 2 items with 1 results and skipped [5]"],
-    [
-      "a duplicate index",
-      [addr(1), addr(2), addr(3)],
-      [7n],
-      [1, 1],
-      "answered 3 items with 1 results and skipped [1, 1]",
-    ],
-  ])("throws on a page whose items are %s", async (_, args, results, skipped, message) => {
-    const requestFn = vi.fn().mockResolvedValue(pageHex(results, skipped));
-    const client = pageClient(requestFn);
-
-    await expect(readLens(client, { ...readLensArgs, args })).rejects.toThrow(`readLens: healthOf ${message}`);
-  });
-
   it("throws when the abi has no function of that name", async () => {
     const client = deploylessClient(vi.fn());
 
@@ -236,18 +219,15 @@ describe("readLens", () => {
   });
 });
 
-describe("readLens gas", () => {
-  const byChain = { default: { fixed: 1, item: { avg: 2 } }, overrides: { 8453: { fixed: 9, item: { avg: 9 } } } };
-  const policyGasOn = async (
-    chainId: number | undefined,
-    gas: NonNullable<Parameters<typeof readLens>[1]["batch"]>["gas"],
-  ) => {
+describe("readLens policy", () => {
+  const byChain = { default: { fixed: 1, item: { avg: 2 } }, byChain: { 8453: { fixed: 9, item: { avg: 9 } } } };
+  const policyOn = async (chainId: number | undefined, options: Partial<Parameters<typeof readLens>[1]>) => {
     const requestFn = vi.fn().mockResolvedValue(pageHex([10n], []));
     const client = createPublicClient({
       chain: chainId === undefined ? undefined : ethereumChain(chainId),
       transport: custom({ request: requestFn as never }),
     }) as unknown as LensClient;
-    await readLens(client, { ...readLensArgs, args: [addr(1)], batch: { gas } });
+    await readLens(client, { ...readLensArgs, args: [addr(1)], ...options });
     const overrides = (requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
       string,
       { code?: Hex }
@@ -255,25 +235,22 @@ describe("readLens gas", () => {
     const [, entry] = Object.entries(overrides).find(
       ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
     )!;
-    return JSON.parse(fromHex(entry.code!, "string")).batch.gas;
+    return JSON.parse(fromHex(entry.code!, "string"));
   };
+
+  it("passes the policy options it doesn't read itself through", async () => {
+    const cache = { blobKey: "health", ttl: 60_000 };
+    expect((await policyOn(1, { cache })).cache).toEqual(cache);
+  });
 
   it.each([
     ["the chain's override", 8453, byChain, { fixed: 9, item: { avg: 9 } }],
     ["the default on another chain", 1, byChain, { fixed: 1, item: { avg: 2 } }],
     ["the default with no chain", undefined, byChain, { fixed: 1, item: { avg: 2 } }],
-    ["nothing with no default", 1, { overrides: byChain.overrides }, undefined],
+    ["nothing with no default", 1, { byChain: byChain.byChain }, undefined],
     ["a plain model on any chain", 8453, { fixed: 3, item: { avg: 4 } }, { fixed: 3, item: { avg: 4 } }],
-  ])("sends %s", async (_, chainId, gas, expected) => {
-    expect(await policyGasOn(chainId, gas)).toEqual(expected);
-  });
-
-  it("refuses a gas that is both a model and one per chain", async () => {
-    await expect(
-      policyGasOn(1, { fixed: 1, item: { avg: 2 }, default: { fixed: 1, item: { avg: 2 } } } as never),
-    ).rejects.toThrow(
-      "readLens: batch.gas is one gas model ({ fixed, item }) or one per chain ({ default, overrides }), not both",
-    );
+  ])("sends %s as batch.gas", async (_, chainId, gas, expected) => {
+    expect((await policyOn(chainId, { batch: { gas } })).batch.gas).toEqual(expected);
   });
 });
 
