@@ -1,5 +1,5 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
-import { type BuiltLens, uint256, view } from "@morpho-org/viem-dlc/solidity";
+import { type BuiltLens, struct, view } from "@morpho-org/viem-dlc/solidity";
 import type { Abi, Address, Client, Hex } from "viem";
 
 import { sharesOf as sourceSharesOf } from "./lenses.ts";
@@ -9,6 +9,7 @@ import {
   type balancesOf,
   type legsOf,
   type MockVault,
+  type marketOf,
   type nameOf,
   positionOf,
   sharesOf,
@@ -22,7 +23,12 @@ type ContractsOf<lens> =
     ? p["contracts"]
     : never;
 
-const answer = view("answerOf(uint256 x)", uint256).using({})`return x + 42;`;
+const answer = view("answerOf(uint256 x) returns (uint256)").using({})`return x + 42;`;
+const Leg = struct("Leg { address token; uint256 amount; }");
+const fixed = view("fixedOf(uint256[3] xs) returns (Leg[2])").using({
+  Leg,
+})`return [Leg(address(0), xs[0]), Leg(address(0), xs[1])];`;
+const missing = view("missingOf(Key key) returns (uint256)").using({})`return 0;`;
 
 export async function reads(client: Client, vault: Address, owner: Address) {
   const one = await positionOf(client, { args: [owner], contracts: { vault }, blockTag: "latest" });
@@ -45,6 +51,16 @@ export async function reads(client: Client, vault: Address, owner: Address) {
     Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly Leg[] }[]>
   >;
   type _rootArray = Expect<Equal<Awaited<ReturnType<typeof legsOf>>["results"], (readonly Leg[])[]>>;
+  type Market = {
+    id: Hex;
+    params: readonly { loan: Address; lltv: bigint }[];
+    last: { from: Address; amount: bigint };
+  };
+  type _declared = Expect<Equal<Awaited<ReturnType<typeof marketOf>>["results"], Market[]>>;
+  type Fixed = BuiltLens<typeof fixed>;
+  type _fixedArgs = Expect<Equal<Parameters<Fixed>[1]["args"], readonly (readonly [bigint, bigint, bigint])[]>>;
+  type _fixedResults = Expect<Equal<Awaited<ReturnType<Fixed>>["results"], (readonly [Leg, Leg])[]>>;
+  type _missing = Expect<Equal<typeof missing, "a struct the signature or a struct names isn't in .using">>;
 
   // @ts-expect-error the items are addresses
   await positionOf(client, { args: [1n], contracts: { vault } });
@@ -66,25 +82,33 @@ export async function reads(client: Client, vault: Address, owner: Address) {
 
 export function definitions() {
   // @ts-expect-error a lens has exactly one public input
-  view("pairOf(address a, address b)", uint256);
-  // @ts-expect-error the body is raw Solidity, with no substitutions
-  view("sharesOf(address owner)", uint256).using({ vault: vaultAbi })`return ${owner};`;
+  view("pairOf(address a, address b) returns (uint256)");
+  // @ts-expect-error a lens returns exactly one value
+  view("pairOf(address a) returns (uint256, uint256)");
+  // @ts-expect-error a substitution is a contract() value
+  view("sharesOf(address owner) returns (uint256)").using({ vault: vaultAbi })`return ${owner};`;
+  // @ts-expect-error a struct has a name and a body
+  struct("Leg");
   // @ts-expect-error sharesOf has no slot named token
   sourceSharesOf.using({ token: "vault" });
   // @ts-expect-error a built lens doesn't compose
-  view("doubleOf(address owner)", uint256).using({ sharesOf })`return sharesOf(owner) * 2;`;
+  view("doubleOf(address owner) returns (uint256)").using({ sharesOf })`return sharesOf(owner) * 2;`;
 
   // @ts-expect-error the input is named
-  view("countOf(uint256)", uint256);
-  // @ts-expect-error a lens input is of an elementary or array type
-  view("pairOf((uint256 a, uint256 b) pair)", uint256);
+  view("countOf(uint256) returns (uint256)");
+  // @ts-expect-error a lens input is a type, not an inline tuple
+  view("pairOf((uint256 a, uint256 b) pair) returns (uint256)");
   const kept = sourceSharesOf.using({ vault: undefined });
   type _kept = Expect<Equal<ContractsOf<typeof kept>, { vault: Address }>>;
   const chained = sourceSharesOf.using({ vault: "source" }).using({ source: "token" });
   type _chained = Expect<Equal<ContractsOf<typeof chained>, { token: Address }>>;
 
   const renamed = sourceSharesOf.using({ vault: "token" });
-  const ratio = view("ratioOf(address owner)", uint256).using({ vault: vaultAbi, token: tokenAbi, sharesOf: renamed })`
+  const ratio = view("ratioOf(address owner) returns (uint256)").using({
+    vault: vaultAbi,
+    token: tokenAbi,
+    sharesOf: renamed,
+  })`
     return sharesOf(owner) / vault.balanceOf(owner);
   `;
   type _renamed = Expect<Equal<ContractsOf<typeof renamed>, { token: Address }>>;

@@ -9,25 +9,17 @@ import { describe, expect, it, vi } from "vitest";
 
 import { toolchain } from "../../src/solidity/build/compile.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
-import {
-  address,
-  bool,
-  type ContractSource,
-  contract,
-  type Descriptor,
-  type LensSource,
-  type Struct,
-  struct,
-  uint256,
-  view,
-} from "../../src/solidity/index.js";
+import { type ContractSource, contract, type LensSource, type Struct, struct, view } from "../../src/solidity/index.js";
 
 import {
   adaptersOf,
   balancesOf,
+  flowOf,
+  IMarkets,
   IVault,
   legsOf,
   MockVault,
+  marketOf,
   positionOf,
   sharesOf,
   splitOf,
@@ -37,18 +29,20 @@ import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 
 const OUT = "test/solidity/.generated/emit";
 const solidity = (name: string) => fs.readFileSync(`${OUT}/${name}.sol`, "utf8");
-const Position = struct("Position", { shares: uint256, assets: uint256 });
+const Position = struct("Position { uint256 shares; uint256 assets; }");
+const Leg = struct("Leg { address token; uint256 amount; }");
 
 /** A lens whose body is a string, for lenses the tests only build or refuse. */
 const lens = (
   signature: string,
   using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>,
   body = "return 0;",
-  output: Descriptor = uint256,
 ) =>
-  view(signature as "f(uint256 x)", output).using(using)(
-    Object.assign([body], { raw: [body] }) as unknown as TemplateStringsArray,
-  );
+  view(
+    (signature.includes(" returns (")
+      ? signature
+      : `${signature} returns (uint256)`) as "f(uint256 x) returns (uint256)",
+  ).using(using)(Object.assign([body], { raw: [body] }) as unknown as TemplateStringsArray) as LensSource;
 
 const answer = lens("answerOf(uint256 x)", {}, "return x + 42;");
 
@@ -61,6 +55,8 @@ describe("emitted source", () => {
       legsOf,
       adaptersOf,
       timelockOf,
+      marketOf,
+      flowOf,
       shared: lens(
         "sharedOf(address owner)",
         { first: sharesOf, second: sharesOf },
@@ -78,19 +74,17 @@ describe("emitted source", () => {
         "return vault.balanceOf(owner) / token.balanceOf(owner);",
       ),
       ordered: lens(
-        "orderedOf(address owner)",
-        { vault: vaultAbi },
+        "orderedOf(address owner) returns (Ordered)",
+        { Ordered: struct("Ordered { uint256 z; address a; bool m; }"), vault: vaultAbi },
         "return Ordered({ z: vault.balanceOf(owner), a: owner, m: true });",
-        struct("Ordered", { z: uint256, a: address, m: bool }),
       ),
       answer,
       // An export, its contract and its entry point can share a name, and authors can use names like generated ones.
       balanceOf: lens("balanceOf(address owner)", { vault: vaultAbi }, "return vault.balanceOf(owner);"),
       Position: lens(
-        "positionOf(address slot0)",
-        { I0: vaultAbi, Lens: vaultAbi },
+        "positionOf(address slot0) returns (Position)",
+        { Position, I0: vaultAbi, Lens: vaultAbi },
         "uint256 shares = I0.balanceOf(slot0); return Position(shares, Lens.convertToAssets(shares));",
-        Position,
       ),
     },
     OUT,
@@ -104,6 +98,8 @@ describe("emitted source", () => {
       legsOf: ["vault"],
       adaptersOf: [],
       timelockOf: [],
+      marketOf: ["markets"],
+      flowOf: ["markets"],
       shared: ["vault"],
       pair: ["source", "vault"],
       inherited: ["vault"],
@@ -148,9 +144,19 @@ describe("emitted source", () => {
       ],
     ],
     ["adaptersOf", ["    return IVault(vault).adapters();"]],
+    [
+      "marketOf",
+      [
+        'import {IMarkets, Flow} from "../../fixtures/author/src/contracts/IMarkets.sol";',
+        "  function marketOf(bytes32 id) external view returns (IMarkets.Market memory) {",
+      ],
+    ],
+    ["flowOf", ["  function flowOf(bytes32 id) external view returns (Flow memory) {"]],
     ["timelockOf", ["    return IVault(vault).timelock(IVault.submitCap.selector);"]],
   ])("binds each helper in %s to the root's slots, once per lens and binding", (name, snippets) => {
     for (const snippet of snippets) expect(solidity(name)).toContain(snippet);
+    if (name === "marketOf" || name === "flowOf")
+      expect(solidity(name)).not.toMatch(/^ {2}struct (Market|Params|Flow) \{/m);
     if (name === "shared") expect(solidity(name)).not.toContain("sharesOf$1");
   });
 
@@ -183,11 +189,9 @@ describe("emitted source", () => {
 
   it("emits a typed module for #lenses", () => {
     const declarations = fs.readFileSync(`${OUT}/index.d.ts`, "utf8");
-    expect(declarations).toContain(
-      'export declare const splitOf: Lens<Scalar<"address">, Struct<"Position", { "shares": Scalar<"uint256">; "assets": Scalar<"uint256"> }>, "source" | "vault">;',
-    );
-    expect(declarations).toContain(
-      'export declare const balancesOf: Lens<Struct<"Key", { "id": Scalar<"bytes32">; "user": Scalar<"address"> }>, Struct<"Balances", { "total": Scalar<"uint256">; "legs": ArrayOf<Struct<"Leg", { "token": Scalar<"address">; "amount": Scalar<"uint256"> }>> }>, "vault">;',
+    // Each lens is typed by its entry point's ABI, as solc wrote it, and its slots.
+    expect(declarations).toMatch(
+      /^export declare const splitOf: Lens<\{ readonly "inputs": readonly \[\{ readonly "internalType": "address"; readonly "name": "owner"; readonly "type": "address" \}\]; .*readonly "name": "splitOf"; .*\}, "source" \| "vault">;$/m,
     );
     expect(solidity("balancesOf")).toContain(
       "  struct Key { bytes32 id; address user; }\n  struct Leg { address token; uint256 amount; }\n  struct Balances { uint256 total; Leg[] legs; }\n",
@@ -195,7 +199,9 @@ describe("emitted source", () => {
     expect(solidity("balancesOf")).toContain(
       "  function balancesOf(Key memory key) external view returns (Balances memory) {",
     );
-    expect(declarations).toContain('export declare const answer: Lens<Scalar<"uint256">, Scalar<"uint256">, never>;');
+    expect(declarations).toMatch(
+      /^export declare const answer: Lens<\{ .*readonly "name": "answerOf"; .*\}, never>;$/m,
+    );
     expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = compiled\(\{"abi":.*\}\);$/m);
     expect(JSON.parse(fs.readFileSync(`${OUT}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
@@ -251,8 +257,15 @@ describe("what builds and what doesn't", () => {
       ["vault"],
     ],
     ["a body ending in a // comment", {}, "return 7; // default", []],
-  ])("builds %s", (_, using, body, slots) => {
-    expect(build({ built: lens("builtOf(address owner)", using, body) }).built.slots).toEqual(slots);
+    [
+      "fixed-size arrays in the input, the output and a field",
+      { Leg, Pair: struct("Pair { Leg[2] legs; uint256[3] sums; }") },
+      "Pair[2] memory pairs; pairs[0].sums = xs; pairs[1].legs[0] = Leg(address(0), xs[1]); return pairs;",
+      [],
+      "fixedOf(uint256[3] xs) returns (Pair[2])",
+    ],
+  ])("builds %s", (_, using, body, slots, signature = "builtOf(address owner)") => {
+    expect(build({ built: lens(signature, using, body) }).built.slots).toEqual(slots);
   });
 
   it("composes chained renames like a single one", () => {
@@ -281,7 +294,12 @@ describe("what builds and what doesn't", () => {
     ["a cycle", { loop }, "loop: the lenses form a cycle: loop → again"],
     [
       "one struct name with two layouts",
-      { conflict: lens("conflictOf(address owner)", { positionOf }, "", struct("Position", { shares: uint256 })) },
+      {
+        conflict: lens("conflictOf(address owner) returns (Position)", {
+          Position: struct("Position { uint256 shares; }"),
+          positionOf,
+        }),
+      },
       "conflict: struct Position has two layouts: struct Position { uint256 shares; uint256 assets; } and struct Position { uint256 shares; }",
     ],
     [
@@ -333,7 +351,7 @@ describe("what builds and what doesn't", () => {
           sharesOf: sharesOf.using({ nope: "vault" }),
         }),
       },
-      "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) renames a slot sharesOf(address owner) doesn't have",
+      "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) returns (uint256) renames a slot sharesOf(address owner) returns (uint256) doesn't have",
     ],
     [
       "a .using value that is neither an ABI nor a lens",
@@ -343,7 +361,52 @@ describe("what builds and what doesn't", () => {
           other: { address: "0x01", abi: vaultAbi },
         }),
       },
-      "captured: .using({ other }) in capturedOf(address owner) is neither an ABI, a contract nor a source lens.",
+      "captured: .using({ other }) in capturedOf(address owner) returns (uint256) is neither an ABI, a contract nor a source lens.",
+    ],
+    [
+      "a struct whose layout differs from its declaration",
+      {
+        mismatched: lens("mismatchedOf(bytes32 id) returns (Market)", {
+          Market: struct("Market { bytes32 id; uint256 x; }").from(IMarkets),
+        }),
+      },
+      "mismatched: struct Market { bytes32 id; uint256 x; } differs from struct IMarkets.Market { bytes32 id; struct IMarkets.Params[] params; struct Flow last; } in test/solidity/fixtures/author/src/contracts/IMarkets.sol",
+    ],
+    [
+      "a declared struct whose field is a struct the lens declares",
+      {
+        nested: lens("nestedOf(bytes32 id) returns (Market)", {
+          Market: struct("Market { bytes32 id; Params[] params; Flow last; }").from(IMarkets),
+          Params: struct("Params { address loan; uint256 lltv; }"),
+          Flow: struct("Flow { address from; uint256 amount; }").from(IMarkets),
+        }),
+      },
+      /nested: struct Market \{ bytes32 id; Params\[\] params; Flow last; \} differs from struct IMarkets\.Market/,
+    ],
+    [
+      "a struct its contract's file doesn't declare",
+      {
+        undeclared: lens("undeclaredOf(uint256 x) returns (Nope)", {
+          Nope: struct("Nope { uint256 x; }").from(IMarkets),
+        }),
+      },
+      "undeclared: struct Nope is declared neither in IMarkets nor at file level in test/solidity/fixtures/author/src/contracts/IMarkets.sol",
+    ],
+    [
+      "a copy of a declared struct, as solc does: .from is what returns it as it is",
+      {
+        copied: lens(
+          "copiedOf(bytes32 id) returns (Market)",
+          {
+            Market: struct("Market { bytes32 id; Params[] params; Flow last; }"),
+            Params: struct("Params { address loan; uint256 lltv; }"),
+            Flow: struct("Flow { address from; uint256 amount; }"),
+            markets: IMarkets,
+          },
+          "return markets.market(id);",
+        ),
+      },
+      /copied: solc rejected the lens\n.*TypeError: Return argument type struct IMarkets\.Market memory is not implicitly convertible/,
     ],
   ])("refuses %s, naming the export", (_, lenses, message) => {
     expect(() => build(lenses)).toThrow(message);
@@ -357,7 +420,7 @@ describe("what builds and what doesn't", () => {
   });
 
   it("maps a solc error inside a body to the author file and line", () => {
-    const broken = view("brokenOf(address owner)", uint256).using({ vault: vaultAbi })`
+    const broken = view("brokenOf(address owner) returns (uint256)").using({ vault: vaultAbi })`
       uint256 shares = vault.balanceOf(owner);
       return vault.convertToAsset(shares);
     `;
@@ -372,7 +435,7 @@ describe("what builds and what doesn't", () => {
   });
 
   it("maps a solc error after a substitution to the author file and line", () => {
-    const afterIVault = view("afterOf(address vault)", uint256).using({})`
+    const afterIVault = view("afterOf(address vault) returns (uint256)").using({})`
       return ${IVault}(vault).adapters().length + nope;
     `;
     const source = fs.readFileSync("test/solidity/emit.test.ts", "utf8").split("\n");
@@ -385,24 +448,36 @@ describe("what builds and what doesn't", () => {
   });
 
   it.each([
-    ["a struct name with $", () => struct("$Lens", { x: uint256 }), /not a Solidity identifier/],
-    ["a function name with $", () => view("f$(uint256 x)", uint256), /exactly one named input/],
-    ["an input name with $", () => view("f(uint256 $x)", uint256), /exactly one named input/],
+    ["a struct name with $", () => struct("$Lens { uint256 x; }"), /write a struct like/],
+    // @ts-expect-error a struct has a name and a body
+    ["a struct without a body", () => struct("Leg"), /write a struct like/],
+    ["a function name with $", () => view("f$(uint256 x) returns (uint256)"), /one named input and one output/],
+    ["an input name with $", () => view("f(uint256 $x) returns (uint256)"), /one named input and one output/],
     // @ts-expect-error a lens has exactly one input
-    ["two inputs", () => view("f(uint256 x, uint256 y)", uint256), /exactly one named input/],
+    ["two inputs", () => view("f(uint256 x, uint256 y) returns (uint256)"), /one named input and one output/],
     // @ts-expect-error the input is named
-    ["an unnamed input", () => view("f(uint256)", uint256), /exactly one named input/],
-    // @ts-expect-error a lens input is of an elementary or array type
-    ["a tuple input", () => view("f((uint256 a) x)", uint256), /exactly one named input/],
+    ["an unnamed input", () => view("f(uint256) returns (uint256)"), /one named input and one output/],
+    // @ts-expect-error a lens input is a type, not an inline tuple
+    ["a tuple input", () => view("f((uint256 a) x) returns (uint256)"), /one named input and one output/],
+    // @ts-expect-error a lens has an output
+    ["no output", () => view("f(uint256 x)"), /one named input and one output/],
+    // @ts-expect-error a lens has exactly one output
+    ["two outputs", () => view("f(uint256 x) returns (uint256, uint256)"), /one named input and one output/],
     [
       "a struct the signature names but .using doesn't hold",
       () => lens("f(Key key)", {}),
-      "f(Key key): Key is neither elementary nor a struct in .using",
+      "f(Key key) returns (uint256): struct Key, which the signature names, isn't in .using",
     ],
+    [
+      "a struct another struct names but .using doesn't hold",
+      () => lens("f(uint256 x) returns (Balances)", { Balances: struct("Balances { uint256 total; Leg[] legs; }") }),
+      "f(uint256 x) returns (Balances): struct Leg, which Balances names, isn't in .using",
+    ],
+    ["a type abitype doesn't know", () => lens("f(uint7 x)", {}), /^f\(uint7 x\) returns \(uint256\): /],
     [
       "a struct under another name in .using",
       () => lens("f(uint256 x)", { Other: Position }),
-      "f(uint256 x): .using({ Other }) names struct Position",
+      "f(uint256 x) returns (uint256): .using({ Other }) names struct Position",
     ],
     [
       "a .using name with $",
@@ -412,13 +487,13 @@ describe("what builds and what doesn't", () => {
     [
       "a substitution that isn't a contract",
       // @ts-expect-error a substitution is a contract() value
-      () => view("f(uint256 x)", uint256).using({})`return ${1};`,
+      () => view("f(uint256 x) returns (uint256)").using({})`return ${1};`,
       /a \$\{\} substitution is a contract\(\) value/,
     ],
     [
       "an ABI substitution",
       // @ts-expect-error a substitution is a contract() value, not an ABI
-      () => view("f(uint256 x)", uint256).using({})`return ${vaultAbi}.submitCap.selector;`,
+      () => view("f(uint256 x) returns (uint256)").using({})`return ${vaultAbi}.submitCap.selector;`,
       /a \$\{\} substitution is a contract\(\) value/,
     ],
   ])("refuses %s where the lens is defined", (_, define, message) => {
@@ -481,12 +556,13 @@ describe("contracts", () => {
 describe("cache", () => {
   it("doesn't load solc when every unit is cached", () => {
     const out = `${OUT}-warm`;
-    buildLenses({ sharesOf, answer }, out);
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-warm-"));
+    buildLenses({ sharesOf, answer }, out, { cacheDir });
     const load = vi.spyOn(toolchain, "load");
     try {
-      buildLenses({ sharesOf, answer }, out);
+      buildLenses({ sharesOf, answer }, out, { cacheDir });
       expect(load).not.toHaveBeenCalled();
-      buildLenses({ sharesOf, answer: lens("answerOf(uint256 x)", {}, "return x + 44;") }, out);
+      buildLenses({ sharesOf, answer: lens("answerOf(uint256 x)", {}, "return x + 44;") }, out, { cacheDir });
       expect(load).toHaveBeenCalledOnce();
     } finally {
       load.mockRestore();
@@ -505,7 +581,7 @@ describe("cache", () => {
       '// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nimport {Shared} from "./Shared.sol";\nlibrary User { function f(uint256 x) internal pure returns (uint256) { return x + Shared.one(); } }\n',
     );
     const User = contract(path.join(dir, "User.sol"));
-    const viaUser = view("viaOf(uint256 x)", uint256).using({})`return ${User}.f(x);`;
+    const viaUser = view("viaOf(uint256 x) returns (uint256)").using({})`return ${User}.f(x);`;
     const build = (plain: string) =>
       buildLenses({ viaUser, plain: lens("plainOf(uint256 x)", {}, plain), IVault }, path.join(dir, "out"), {
         cacheDir: path.join(dir, "cache"),

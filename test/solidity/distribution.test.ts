@@ -41,7 +41,7 @@ const CONSUMER = `import { createPublicClient, defineChain, http, type Address, 
 import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { balancesOf, MockVault, positionOf, splitOf } from "lens-author";
+import { balancesOf, marketOf, MockVault, positionOf, splitOf } from "lens-author";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
@@ -58,6 +58,7 @@ type _contracts = Expect<Equal<Parameters<typeof positionOf>[1]["contracts"], { 
 type _merged = Expect<Equal<Parameters<typeof splitOf>[1]["contracts"], { source: Address; vault: Address }>>;
 type _results = Expect<Equal<typeof results, { shares: bigint; assets: bigint }[]>>;
 type _abi = Expect<Equal<Extract<(typeof MockVault)["abi"][number], { name: "adapters" }>["outputs"], readonly [{ readonly name: ""; readonly type: "address[]"; readonly internalType: "address[]" }]>>;
+type _declared = Expect<Equal<Awaited<ReturnType<typeof marketOf>>["results"], { id: Hex; params: readonly { loan: Address; lltv: bigint }[]; last: { from: Address; amount: bigint } }[]>>;
 type _key = Expect<Equal<Parameters<typeof balancesOf>[1]["args"], readonly { id: Hex; user: Address }[]>>;
 type _nested = Expect<
   Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly { token: Address; amount: bigint }[] }[]>
@@ -87,13 +88,12 @@ it("type-checks a clean author checkout before any build, and packs readers that
   run(TSC, ["--project", author], author);
   expect(fs.existsSync(path.join(author, "generated"))).toBe(false);
   run(process.execPath, ["build.ts"], author);
-  const line =
-    fs
-      .readFileSync(path.join(author, "src/lenses.ts"), "utf8")
-      .split("\n")
-      .findIndex((text) => text.includes('view("positionOf')) + 1;
+  // The line where positionOf's template opens.
+  const lines = fs.readFileSync(path.join(author, "src/lenses.ts"), "utf8").split("\n");
+  const start = lines.findIndex((text) => text.includes('view("positionOf'));
+  const line = lines.findIndex((text, i) => i >= start && text.endsWith("`")) + 1;
   expect(fs.readFileSync(path.join(author, "generated/positionOf.sol"), "utf8")).toMatch(
-    new RegExp(`// positionOf\\(address owner\\) at \\.\\./src/lenses\\.ts:${line}:\\d+\\n`),
+    new RegExp(`// positionOf\\(address owner\\) returns \\(Position\\) at \\.\\./src/lenses\\.ts:${line}:\\d+\\n`),
   );
   const authored = pack(author, root);
 

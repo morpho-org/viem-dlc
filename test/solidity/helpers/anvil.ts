@@ -94,13 +94,15 @@ export async function startAnvil(vault: { abi: Abi; bytecode: Hex }) {
     return receipt;
   };
 
-  return {
+  const anvil = {
     url,
     /** Deploys a `MockVault` at `rate` assets per share. */
-    async deployVault(rate: bigint): Promise<Address> {
-      const hash = await wallet.deployContract({ abi: vault.abi, bytecode: vault.bytecode, args: [rate] });
+    /** Deploys `contract`, by default the vault. */
+    async deploy(contract: { abi: Abi; bytecode: Hex }, args: readonly unknown[] = []): Promise<Address> {
+      const hash = await wallet.deployContract({ abi: contract.abi, bytecode: contract.bytecode, args });
       return (await mined(hash)).contractAddress!;
     },
+    deployVault: (rate: bigint): Promise<Address> => anvil.deploy(vault, [rate]),
     async write(address: Address, functionName: string, args: readonly unknown[]): Promise<bigint> {
       const hash = await wallet.writeContract({ address, abi: vault.abi, functionName, args });
       return (await mined(hash)).blockNumber;
@@ -109,4 +111,5 @@ export async function startAnvil(vault: { abi: Abi; bytecode: Hex }) {
     setCode: (address: Address, bytecode: Hex) => testClient.setCode({ address, bytecode }),
     stop: () => void child.kill(),
   };
+  return anvil;
 }

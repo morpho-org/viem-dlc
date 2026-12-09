@@ -746,33 +746,36 @@ name are appended to the shared bytecode as constructor arguments, and the items
 ### Authoring
 
 ```ts
-// src/lenses.ts: the lenses module, which exports lenses only
-import { struct, uint256, view } from '@morpho-org/viem-dlc/solidity'
+// src/lenses.ts: the lenses module, which exports lenses and contracts only
+import { struct, view } from '@morpho-org/viem-dlc/solidity'
 import { vaultAbi } from './abis.ts'
 
-const Position = struct('Position', { shares: uint256, assets: uint256 })
+const Position = struct('Position { uint256 shares; uint256 assets; }')
 
-export const sharesOf = view('sharesOf(address owner)', uint256)
+export const sharesOf = view('sharesOf(address owner) returns (uint256)')
   .using({ vault: vaultAbi })`
     return vault.balanceOf(owner);
   `
 
-export const positionOf = view('positionOf(address owner)', Position)
-  .using({ vault: vaultAbi, sharesOf })`
+export const positionOf = view('positionOf(address owner) returns (Position)')
+  .using({ Position, vault: vaultAbi, sharesOf })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
   `
 ```
 
-- `view(signature, output)` declares the lens's one public function, with exactly one named input.
-  Inputs and outputs share one vocabulary of descriptors: scalars (`uint256`, `address`, `bool`,
-  `bytes32`, ..., or `scalar('uint96')`), `struct(name, fields)` with fields of any descriptor,
-  and `array(of)`. The signature names an input's type in Solidity: elementary, a struct the lens
-  holds in `.using`, or an array of either (`'balancesOf(Key key)'`, `'sumOf(uint256[] xs)'`).
+- `view(signature)` declares the lens's one public function in Solidity, without the `function`,
+  `external` and `view` keywords: exactly one named input, and one output, which may be unnamed.
+  Types are elementary, structs, or arrays of either, fixed-size ones included
+  (`'sumOf(uint256[3] xs) returns (uint256)'`). abitype parses the signature with the lens's structs,
+  so inputs and results are typed with no build.
+- `struct('Leg { address token; uint256 amount; }')` is a Solidity struct without the `struct`
+  keyword. A lens holds every struct it names in `.using`, under its own name: `.using({ Key })`,
+  including the structs another struct's fields name.
 - `.using({ ... })` names what the body reads. An ABI or a `contract()` value declares a slot: a
   contract the caller names by address, which the body sees as a local of the generated interface or
   of the Solidity contract. A lens is a child, which the body calls as a typed internal function. A
-  struct is declared for the signature and the body, under its own name: `.using({ Key })`.
+  struct is declared for the signature and the body.
 - Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
   To bind a child's slot to a parent's slot of another name, rename it:
   `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
@@ -780,15 +783,14 @@ export const positionOf = view('positionOf(address owner)', Position)
   `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
 - The template is copied verbatim into the contract. A `${}` substitution is a `contract()` value,
   written as its name and imported from its file; the types and the runtime refuse anything else,
-  ABIs included. solc owns everything else: syntax,
-  overloads, conversions and returns.
+  ABIs included. solc owns everything else: syntax, overloads, conversions and returns.
 - Generated Solidity names all contain `$`, so names you choose (structs, signatures, `.using` keys)
   may not. An export may share its name with its entry point.
 
 ```ts
 /** Shares held in the source vault, valued at vault's rate. */
-export const splitOf = view('splitOf(address owner)', Position)
-  .using({ vault: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
+export const splitOf = view('splitOf(address owner) returns (Position)')
+  .using({ Position, vault: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
   `
@@ -800,20 +802,20 @@ Per-item targets and libraries need no slots:
 const IVault = contract('./contracts/IVault.sol')        // relative to this module, or a URL
 const MetadataLib = contract('./contracts/MetadataLib.sol')
 
-const Key = struct('Key', { id: bytes32, user: address })
-const Leg = struct('Leg', { token: address, amount: uint256 })
+const Key = struct('Key { bytes32 id; address user; }')
+const Leg = struct('Leg { address token; uint256 amount; }')
 
-export const legsOf = view('legsOf(Key key)', array(Leg)).using({ Key, vault: IVault })`
+export const legsOf = view('legsOf(Key key) returns (Leg[])').using({ Key, Leg, vault: IVault })`
     Leg[] memory legs = new Leg[](1);
     legs[0] = Leg({ token: address(vault), amount: vault.balanceOf(key.user) });
     return legs;
   `
 
-export const adaptersOf = view('adaptersOf(address vault)', array(address)).using({})`
+export const adaptersOf = view('adaptersOf(address vault) returns (address[])').using({})`
     return ${IVault}(vault).adapters();
   `
 
-export const nameOf = view('nameOf(address token)', string).using({})`
+export const nameOf = view('nameOf(address token) returns (string)').using({})`
     return ${MetadataLib}.name(token);
   `
 ```
@@ -821,6 +823,26 @@ export const nameOf = view('nameOf(address token)', string).using({})`
 A `.sol` file may import others by relative path, and `${IVault}.submitCap.selector` works like any
 Solidity selector. The interface generated for an ABI slot declares every function, so
 `vault.submitCap.selector` compiles too.
+
+A struct a contract's file already declares is used as it is, with no copy:
+
+```ts
+const IMarkets = contract('./contracts/IMarkets.sol')
+const Params = struct('Params { address loan; uint256 lltv; }').from(IMarkets)
+const Market = struct('Market { bytes32 id; Params[] params; }').from(IMarkets)
+
+export const marketOf = view('marketOf(bytes32 id) returns (Market)')
+  .using({ Market, Params, markets: IMarkets })`
+    return markets.market(id);
+  `
+```
+
+`.from(contract)` finds the struct inside that contract or at the file's top level. The TypeScript
+string still types the lens before any build; the build checks it against the declaration, field
+names and types and nested structs' identities, and refuses the lens naming both when they differ.
+The generated code imports the declaration and names it as Solidity does, `IMarkets.Market` for one
+nested in `IMarkets` and `Market` for one at file level, and so must the body: the build never
+rewrites it.
 
 ### Building
 
@@ -918,7 +940,6 @@ ordered, and `skipped` holds indices into `args`.
 
 - One public input and one output per lens. Within one export, one struct name has one layout, and
   one contract name one file.
-- Arrays are dynamic: `array(of)` is `of[]`.
 - No composing lenses another package has already built.
 - The chain needs the deterministic deployment proxy.
 

@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
-import { type Built, uint256, view } from "../../src/solidity/index.js";
+import { type Built, view } from "../../src/solidity/index.js";
 import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
@@ -33,7 +33,7 @@ import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 const artifacts = buildLenses(lenses, "test/solidity/.generated/read");
 // Imported by URL, so the types come from the source module instead of a build that may not exist yet.
 const built: Built<typeof lenses> = await import(new URL("./.generated/read/index.js", import.meta.url).href);
-const timeOf = view("timeOf(uint256 x)", uint256).using({})`return block.timestamp + x;`;
+const timeOf = view("timeOf(uint256 x) returns (uint256)").using({})`return block.timestamp + x;`;
 buildLenses({ timeOf }, "test/solidity/.generated/time");
 const time: Built<{ timeOf: typeof timeOf }> = await import(
   new URL("./.generated/time/index.js", import.meta.url).href
@@ -61,7 +61,7 @@ it("exports from #lenses at runtime exactly what the source module exports", () 
 it("throws when a source lens is called", () => {
   // @ts-expect-error a source lens is read through #lenses, not called
   expect(() => lenses.positionOf()).toThrow(
-    "positionOf(address owner): this is the source lens, which only describes it. Read it through the built lenses (`#lenses`) that buildLenses emits.",
+    "positionOf(address owner) returns (Position): this is the source lens, which only describes it. Read it through the built lenses (`#lenses`) that buildLenses emits.",
   );
 });
 
@@ -261,6 +261,35 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(await client.readContract({ address: at, abi: built.MockVault.abi, functionName: "name" })).toBe(
       "Mock Vault",
     );
+  });
+
+  it("returns structs as the contract's file declares them, nested in an interface or at file level", async () => {
+    const markets = getAddress(await anvil.deploy(built.MockMarkets));
+    const { client } = deploylessClient();
+    const id = pad("0x07", { size: 32 });
+    const flow = { from: markets, amount: 21n };
+
+    expect(
+      await Promise.all([
+        built.marketOf(client, { args: [id], contracts: { markets } }),
+        built.flowOf(client, { args: [id], contracts: { markets } }),
+      ]),
+    ).toEqual([
+      {
+        results: [
+          {
+            id,
+            params: [
+              { loan: markets, lltv: 8n * 10n ** 17n },
+              { loan: getAddress(pad("0x07", { size: 20 })), lltv: 7n },
+            ],
+            last: flow,
+          },
+        ],
+        skipped: [],
+      },
+      { results: [{ from: markets, amount: 14n }], skipped: [] },
+    ]);
   });
 
   it("applies block overrides to what the body reads", async () => {

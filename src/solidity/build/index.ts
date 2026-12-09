@@ -5,18 +5,20 @@ import type { Abi } from "viem";
 
 import {
   type BuiltContract,
+  baseOf,
   type ContractSource,
   type Definition,
-  type Descriptor,
   isContract,
+  isElementary,
   isStruct,
   type LensSource,
   type Rename,
+  type Struct,
   sourceOf,
 } from "../lens.js";
 import type { Artifact } from "../runtime.js";
 
-import { compile, SOLC_RANGE, toolchain } from "./compile.js";
+import { compile, SOLC_RANGE, structsIn, toolchain } from "./compile.js";
 import { interfaceOf } from "./interface.js";
 import { advance, format, resolveContract, type Site, sitesOf } from "./site.js";
 
@@ -38,25 +40,12 @@ const isAbi = (value: unknown): value is Abi => Array.isArray(value);
 /** What a slot holds: an ABI, for a generated interface, or a contract value. */
 type Slot = Abi | ContractSource;
 
-/** A descriptor's Solidity type. */
-const solidityType = (type: Descriptor): string =>
-  type.kind === "array" ? `${solidityType(type.of)}[]` : type.kind === "struct" ? type.name : type.type;
+/** A struct as Solidity declares it, its fields' types written by `typeOf`. */
+const declaration = (struct: Struct, typeOf = (type: string) => type) =>
+  `struct ${struct.name} { ${struct.fields.map(([type, field]) => `${typeOf(type)} ${field};`).join(" ")} }`;
 
-/** A descriptor's Solidity type as a parameter, with `memory` where it needs a location. */
-const located = (type: Descriptor) =>
-  type.kind !== "scalar" || type.type === "bytes" || type.type === "string"
-    ? `${solidityType(type)} memory`
-    : solidityType(type);
-
-/** A descriptor's TypeScript type, for the generated declarations. */
-const declaredType = (type: Descriptor): string =>
-  type.kind === "array"
-    ? `ArrayOf<${declaredType(type.of)}>`
-    : type.kind === "scalar"
-      ? `Scalar<${JSON.stringify(type.type)}>`
-      : `Struct<${JSON.stringify(type.name)}, { ${Object.entries(type.fields)
-          .map(([field, of]) => `${JSON.stringify(field)}: ${declaredType(of)}`)
-          .join("; ")} }>`;
+/** An elementary type as solc writes it: `uint` is `uint256`. */
+const canonical = (type: string) => type.replace(/^(u?int)(?=$|\[)/, (match) => `${match}256`);
 
 /** A JSON value as the readonly literal type `as const` would give it. */
 const literal = (value: unknown): string =>
@@ -69,7 +58,12 @@ const literal = (value: unknown): string =>
       : JSON.stringify(value);
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
-function emit(name: string, root: { definition: Definition; renames: readonly Rename[] }, outDir: string) {
+function emit(
+  name: string,
+  root: { definition: Definition; renames: readonly Rename[] },
+  outDir: string,
+  cacheDir: string,
+) {
   const fail = (message: string) => new Error(`${name}: ${message}`);
   /** Each slot's name after `renames`, applied in order; each rename may only name slots it sees. */
   const renamed = (
@@ -87,15 +81,18 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
   };
   // Every contract the lens names, by name, to import from its file.
   const imports = new Map<string, string>();
-  const named = (value: ContractSource) => {
-    const { file, name: contract } = resolveContract(value);
-    const known = imports.get(contract);
+  const importing = (imported: string, file: string) => {
+    const known = imports.get(imported);
     if (known && known !== file)
       throw fail(
-        `two contracts named ${contract}: ${path.relative(process.cwd(), known)} and ${path.relative(process.cwd(), file)}`,
+        `two contracts named ${imported}: ${path.relative(process.cwd(), known)} and ${path.relative(process.cwd(), file)}`,
       );
-    imports.set(contract, file);
-    return contract;
+    imports.set(imported, file);
+    return imported;
+  };
+  const named = (value: ContractSource) => {
+    const { file, name: contract } = resolveContract(value);
+    return importing(contract, file);
   };
   // A slot is the same contract as another when both name it, or both are ABIs declaring the same interface:
   // key order and unread items don't matter.
@@ -109,14 +106,14 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
 
   // Each definition's slots by its own names, merged from its own slots and its children's.
   const slotsOf = new Map<Definition, Map<string, Slot>>();
-  const structs = new Map<string, string>();
+  const structs = new Map<string, Struct>();
   const visiting = new Set<Definition>();
   const visit = (definition: Definition, trail: readonly string[]): Map<string, Slot> => {
     if (visiting.has(definition)) throw fail(`the lenses form a cycle: ${trail.join(" → ")}`);
     const known = slotsOf.get(definition);
     if (known) return known;
     visiting.add(definition);
-    const { signature, using, input, output, substitutions } = definition;
+    const { signature, using, substitutions } = definition;
     for (const value of substitutions) named(value);
     const slots = new Map<string, Slot>();
     for (const [alias, value] of Object.entries(using)) if (isAbi(value) || isContract(value)) slots.set(alias, value);
@@ -136,17 +133,13 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
       );
       for (const [slot, value] of childSlots) merge(slots, names.get(slot)!, value, signature);
     }
-    const declare = (type: Descriptor) => {
-      if (type.kind === "array") return declare(type.of);
-      if (type.kind !== "struct") return;
-      const fields = Object.entries(type.fields);
-      const declaration = `struct ${type.name} { ${fields.map(([field, of]) => `${solidityType(of)} ${field};`).join(" ")} }`;
-      if ((structs.get(type.name) ?? declaration) !== declaration)
-        throw fail(`struct ${type.name} has two layouts: ${structs.get(type.name)} and ${declaration}`);
-      structs.set(type.name, declaration);
-      for (const [, of] of fields) declare(of);
-    };
-    for (const type of [input, output, ...Object.values(using).filter(isStruct)]) declare(type);
+    for (const struct of Object.values(using).filter(isStruct)) {
+      const known = structs.get(struct.name);
+      const differs = (one: Struct) => [declaration(one), one.declaredIn && resolveContract(one.declaredIn).file];
+      if (known && JSON.stringify(differs(known)) !== JSON.stringify(differs(struct)))
+        throw fail(`struct ${struct.name} has two layouts: ${declaration(known)} and ${declaration(struct)}`);
+      structs.set(struct.name, struct);
+    }
     visiting.delete(definition);
     slotsOf.set(definition, slots);
     return slots;
@@ -167,6 +160,41 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     if (!interfaces.has(keyOf(abi))) interfaces.set(keyOf(abi), { id: `$I${interfaces.size}`, abi });
   const typeOf = (value: Slot) => (isContract(value) ? named(value) : interfaces.get(keyOf(value))!.id);
   const slotType = (slot: string) => typeOf(rootSlots.get(slot)!);
+
+  // A struct `.from()` a contract is that file's declaration, imported and named as Solidity names it
+  // (`IMarkets.Market` or `Flow`), once its layout matches the one the lens wrote.
+  const solidityName = new Map([...structs.keys()].map((struct) => [struct, struct]));
+  const declared = [...structs.values()].flatMap((struct) => {
+    if (!struct.declaredIn) return [];
+    const { file, name: contract } = resolveContract(struct.declaredIn);
+    const found = structsIn(file, cacheDir);
+    const canonicalName = [`${contract}.${struct.name}`, struct.name].find((candidate) => found[candidate]);
+    if (!canonicalName)
+      throw fail(
+        `struct ${struct.name} is declared neither in ${contract} nor at file level in ${path.relative(process.cwd(), file)}`,
+      );
+    importing(canonicalName.includes(".") ? contract : struct.name, file);
+    solidityName.set(struct.name, canonicalName);
+    return [{ struct, file, canonicalName, members: found[canonicalName]! }];
+  });
+  /** A type as the generated Solidity writes it: a struct by the name it has there. */
+  const solidityType = (type: string) =>
+    isElementary(type) ? type : type.replace(baseOf(type), solidityName.get(baseOf(type))!);
+  for (const { struct, file, canonicalName, members } of declared) {
+    const expected = struct.fields.map(([type, field]) => {
+      const base = baseOf(type);
+      if (isElementary(type)) return [field, canonical(type)];
+      const identity = structs.get(base)!.declaredIn ? solidityName.get(base) : `${base} (declared by the lens)`;
+      return [field, `struct ${identity}${type.slice(base.length)}`];
+    });
+    if (JSON.stringify(expected) !== JSON.stringify(members))
+      throw fail(
+        `${declaration(struct)} differs from struct ${canonicalName} { ${members.map(([field, type]) => `${type} ${field};`).join(" ")} } in ${path.relative(process.cwd(), file)}`,
+      );
+  }
+  /** A parameter's type, with `memory` where it needs a location. */
+  const located = (type: string) =>
+    isElementary(type) && !/^(bytes|string)$|\]$/.test(type) ? type : `${solidityType(type)} memory`;
 
   // One helper per definition and binding of its slots to the root's, children first.
   const helpers = new Map<string, string>();
@@ -212,7 +240,9 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     ...(importsByFile.size > 0 ? [""] : []),
     ...[...interfaces.values()].map(({ id, abi }) => `${interfaceOf(id, abi)}\n`),
     `contract ${CONTRACT} {`,
-    ...[...structs.values()].map((declaration) => `  ${declaration}`),
+    ...[...structs.values()]
+      .filter((struct) => !struct.declaredIn)
+      .map((struct) => `  ${declaration(struct, solidityType)}`),
     ...slots.map((slot) => `  ${slotType(slot)} private immutable slot$${slot};`),
     "",
     `  constructor(${slots.map((slot) => `${slotType(slot)} ${slot}`).join(", ")}) {`,
@@ -238,7 +268,7 @@ function emit(name: string, root: { definition: Definition; renames: readonly Re
     solidity += "\n  }";
   }
   solidity += "\n}\n";
-  return { solidity, slots, bodies, input, output };
+  return { solidity, slots, bodies };
 }
 
 /**
@@ -276,7 +306,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
   const sources: Record<string, string> = {};
   const targets: { root: string; file: string; name: string }[] = [];
   const units = new Map<string, { root: string; bodies: ReturnType<typeof emit>["bodies"] }>();
-  const lensTypes = new Map<string, Pick<ReturnType<typeof emit>, "slots" | "input" | "output">>();
+  const lensSlots = new Map<string, readonly string[]>();
   for (const [root, value] of Object.entries(lenses)) {
     if (root === "default") throw new Error("default: export each lens by name");
     if (isContract(value)) {
@@ -286,7 +316,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
       targets.push({ root, file, name });
       continue;
     }
-    const { solidity, slots, bodies, input, output } = emit(root, sourceOf(value)!, outDir);
+    const { solidity, slots, bodies } = emit(root, sourceOf(value)!, outDir, cacheDir);
     const file = path.resolve(outDir, `${root}.sol`);
     files.set(`${root}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
@@ -294,7 +324,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     sources[file] = solidity;
     targets.push({ root, file, name: CONTRACT });
     units.set(file, { root, bodies });
-    lensTypes.set(root, { slots, input, output });
+    lensSlots.set(root, slots);
   }
 
   const result = compile(sources, targets, { cacheDir, evmVersion });
@@ -321,12 +351,12 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
   const exports: string[] = [];
   for (const { root, file, name } of targets) {
     const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
-    const types = lensTypes.get(root);
-    if (types) {
-      artifacts[root] = { abi, bytecode, slots: types.slots };
-      const slot = types.slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
+    const slots = lensSlots.get(root);
+    if (slots) {
+      artifacts[root] = { abi, bytecode, slots };
+      const slot = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
       declarations.push(
-        `export declare const ${root}: Lens<${declaredType(types.input)}, ${declaredType(types.output)}, ${slot}>;`,
+        `export declare const ${root}: Lens<${literal(abi.find((item) => item.type === "function"))}, ${slot}>;`,
       );
       exports.push(`export const ${root} = compiled(${JSON.stringify(artifacts[root])});`);
     } else {
@@ -347,7 +377,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     [
       header,
       'import type { Hex } from "viem";',
-      `import type { ArrayOf, Lens, Scalar, Struct } from "${RUNTIME}";`,
+      `import type { Lens } from "${RUNTIME}";`,
       "",
       ...declarations,
       "",

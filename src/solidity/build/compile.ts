@@ -31,10 +31,19 @@ type Solc = {
   compile(input: string, callbacks: { import(file: string): { contents: string } | { error: string } }): string;
 };
 
+/** The part of a solc AST node the build reads. */
+type AstNode = {
+  nodeType: string;
+  absolutePath?: string;
+  canonicalName?: string;
+  nodes?: AstNode[];
+  members?: { name: string; typeDescriptions: { typeString: string } }[];
+};
+
 /** The part of solc's standard JSON output the build reads. */
 type SolcOutput = {
   errors?: SolcError[];
-  sources?: Record<string, { ast: { nodes: { absolutePath?: string }[] } }>;
+  sources?: Record<string, { ast: { nodes: AstNode[] } }>;
   contracts?: Record<
     string,
     Record<string, { abi: Abi; evm: { bytecode: { object: string }; deployedBytecode: { object: string } } }>
@@ -170,4 +179,61 @@ export function compile(
     fs.renameSync(temporary, entryOf(contract));
   }
   return { compiled };
+}
+
+/**
+ * The structs `file` declares, at file level or in its contracts, by canonical name (`Flow`,
+ * `IMarkets.Market`): each member's name and type as solc writes it. Cached like a compiled unit, so
+ * a warm build doesn't load the compiler.
+ */
+export function structsIn(file: string, cacheDir: string): Record<string, [field: string, type: string][]> {
+  const content = read(file);
+  if (content === undefined) throw new Error(`cannot read ${path.relative(process.cwd(), file)}`);
+  const cached = path.join(cacheDir, `${hash(JSON.stringify([toolchain.version(), "structs", file, content]))}.json`);
+  try {
+    const entry: { imports: Record<string, string>; structs: Record<string, [string, string][]> } = JSON.parse(
+      fs.readFileSync(cached, "utf8"),
+    );
+    if (Object.entries(entry.imports).every(([imported, digest]) => hash(read(imported) ?? "") === digest))
+      return entry.structs;
+  } catch {}
+
+  const imported: Record<string, string> = {};
+  const output: SolcOutput = JSON.parse(
+    toolchain.load().compile(
+      JSON.stringify({
+        language: "Solidity",
+        sources: { [file]: { content } },
+        settings: { outputSelection: { "*": { "": ["ast"] } } },
+      }),
+      {
+        import(unit) {
+          const contents = read(unit);
+          if (contents === undefined) return { error: `cannot read ${unit}` };
+          imported[unit] = contents;
+          return { contents };
+        },
+      },
+    ),
+  );
+  const error = (output.errors ?? []).find((error) => error.severity === "error");
+  if (error) throw new Error(`${path.relative(process.cwd(), file)}: ${error.message}`);
+  const structs: Record<string, [string, string][]> = {};
+  const collect = (nodes: readonly AstNode[]) => {
+    for (const node of nodes) {
+      if (node.nodeType === "ContractDefinition") collect(node.nodes ?? []);
+      if (node.nodeType === "StructDefinition")
+        structs[node.canonicalName!] = (node.members ?? []).map((member) => [
+          member.name,
+          member.typeDescriptions.typeString,
+        ]);
+    }
+  };
+  collect(output.sources?.[file]?.ast.nodes ?? []);
+  const imports = Object.fromEntries(Object.entries(imported).map(([unit, contents]) => [unit, hash(contents)]));
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const temporary = `${cached}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify({ imports, structs }));
+  fs.renameSync(temporary, cached);
+  return structs;
 }
