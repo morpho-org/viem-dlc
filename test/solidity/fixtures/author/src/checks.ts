@@ -1,5 +1,5 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
-import { readLensMap } from "@morpho-org/viem-dlc/actions";
+import { mapLensResults } from "@morpho-org/viem-dlc/actions";
 import { type BuiltLens, type LensClient, struct, view } from "@morpho-org/viem-dlc/solidity";
 import type { Abi, Address, Hex } from "viem";
 
@@ -83,9 +83,9 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   // @ts-expect-error a source lens is read through #lenses, not called
   await sourceSharesOf(client, { args: [owner], contracts: { vault } });
 
-  const summaries = await readLensMap(client, vaultOf, {
-    args: [vault],
-    contracts: { oracle: vault },
+  const vaults = [vault, owner];
+  const page = await vaultOf(client, { args: vaults, contracts: { oracle: vault } });
+  const summaries = mapLensResults(vaults, page, {
     key: (item) => {
       type _item = Expect<Equal<typeof item, Address>>;
       return item;
@@ -95,23 +95,27 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   type Allocation = { adapter: Address; assets: bigint };
   type Summary = { totalAssets: bigint; price: bigint; allocations: readonly Allocation[] };
   type _summaries = Expect<Equal<typeof summaries, Map<Address, Summary>>>;
-  const totals = await readLensMap(client, vaultOf, {
-    args: [vault],
-    contracts: { oracle: vault },
+  const totals = mapLensResults(vaults, page, {
     key: (item) => item,
     value: (item, summary) => [item, summary.totalAssets] as const,
   });
   type _totals = Expect<Equal<typeof totals, Map<Address, readonly [Address, bigint]>>>;
   // @ts-expect-error without value, the map holds the lens's results
-  const _strings: Map<Address, string> = await readLensMap(client, vaultOf, {
-    args: [vault],
+  const _strings: Map<Address, string> = mapLensResults(vaults, page, { key: (item) => item });
+  // @ts-expect-error the key takes the args' items
+  mapLensResults([1n], page, { key: (item: Address) => item });
+
+  type Batch = NonNullable<Parameters<typeof vaultOf>[1]["batch"]>;
+  await vaultOf(client, {
+    args: vaults,
     contracts: { oracle: vault },
-    key: (item) => item,
+    batch: { gas: { default: { fixed: 1, item: { avg: 1 } }, overrides: { 8453: { fixed: 2, item: { avg: 2 } } } } },
   });
-  // @ts-expect-error vaultOf has no slot named vault
-  await readLensMap(client, vaultOf, { args: [vault], contracts: { vault }, key: (item) => item });
-  // @ts-expect-error vaultOf's items are addresses
-  await readLensMap(client, vaultOf, { args: [1n], contracts: { oracle: vault }, key: (item) => item });
+  const plain: Batch = { gas: { fixed: 1, item: { avg: 1 } } };
+  void plain;
+  // @ts-expect-error batch.gas is one model or one per chain, not both
+  const both: Batch = { gas: { fixed: 1, item: { avg: 1 }, default: { fixed: 1, item: { avg: 1 } } } };
+  void both;
 }
 
 export function definitions() {

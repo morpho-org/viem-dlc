@@ -18,6 +18,7 @@ import { call } from "viem/actions";
 import type { cacheTransportKey } from "../transports/cache/schema.js";
 import type { deploylessTransportKey } from "../transports/deployless/index.js";
 import type { EthCallPolicy } from "../transports/state-overrides.js";
+import type { BatchOptions } from "../utils/deployless/call.js";
 import { arrayifiedAbi } from "../utils/deployless/codec.inner.js";
 import type { LensGas } from "../utils/deployless/sizing.js";
 
@@ -56,10 +57,39 @@ type ItemInput<abi extends Abi, functionName extends LensFunctionName<abi>> =
     ? input
     : unknown;
 
+/** One gas model per chain id, and the default for every other chain. */
+export type LensGasByChain = {
+  default?: LensGas;
+  overrides?: Readonly<Record<number, LensGas>>;
+  fixed?: never;
+  item?: never;
+};
+
+/** `readLens`'s `batch`: its `gas` is one model, or one per chain, chosen by `client.chain.id`. */
+export type LensBatchOptions = Omit<BatchOptions, "gas"> & {
+  gas?: (LensGas & { default?: never; overrides?: never }) | LensGasByChain;
+};
+
+/** A lens's answer: what `readLens` and every `#lenses` action return. */
+export type LensPage<result> = { results: readonly result[]; skipped: readonly number[] };
+
+export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
+  key: (item: item) => mapKey;
+  /** The map's value for an item and its result; the result itself when omitted. */
+  value?: (item: item, result: result) => mapValue;
+  /**
+   * `throw` (default): any skipped item fails, naming how many. `omit`: skipped items are left out of
+   * the map, so a missing key means the lens declined it, or gas or size did: it doesn't prove the
+   * item's read reverts.
+   */
+  onSkipped?: "throw" | "omit";
+};
+
 export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Pick<
   EthCallPolicy,
-  "batch" | "cache"
+  "cache"
 > & {
+  batch?: LensBatchOptions;
   abi: abi;
   /** The per-item function: one parameter in, one value out. */
   functionName: functionName;
@@ -86,6 +116,17 @@ export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctio
    */
   skipped: number[];
 };
+
+/** The gas model `batch.gas` gives on `chainId`. */
+function gasFor(gas: LensBatchOptions["gas"], chainId: number | undefined): LensGas | undefined {
+  if (gas === undefined) return undefined;
+  if (gas.fixed === undefined) return (chainId === undefined ? undefined : gas.overrides?.[chainId]) ?? gas.default;
+  if ("default" in gas || "overrides" in gas)
+    throw new Error(
+      "readLens: batch.gas is one gas model ({ fixed, item }) or one per chain ({ default, overrides }), not both",
+    );
+  return gas;
+}
 
 /**
  * Reads a paginated lens: calls `functionName` once per element of `args` through the `deployless`
@@ -123,6 +164,7 @@ export async function readLens(
     );
   }
   if (args.length === 0) return { results: [], skipped: [] };
+  const gas = gasFor(batch?.gas, client.chain?.id);
   const fragment = arrayifiedAbi(candidates[0]!);
   const paginated: readonly [typeof fragment] = [fragment];
   const block: { blockNumber: bigint } | { blockTag?: BlockTag } =
@@ -133,7 +175,10 @@ export async function readLens(
     factory,
     factoryData,
     data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
-    stateOverride: [...(stateOverride ?? []), policy({ abi: fragment, batch: { ...DEFAULT_BATCH, ...batch }, cache })],
+    stateOverride: [
+      ...(stateOverride ?? []),
+      policy({ abi: fragment, batch: { ...DEFAULT_BATCH, ...batch, gas }, cache }),
+    ],
     blockOverrides,
     ...block,
   });
@@ -157,79 +202,41 @@ export async function readLens(
   return { results, skipped };
 }
 
-/** One gas figure for every chain, or one per chain id, for `batch.gas`. */
-export type LensGasByChain = { default?: LensGas; overrides?: Readonly<Record<number, LensGas>> };
-
-type MappableReadParameters = { args: readonly unknown[]; batch?: EthCallPolicy["batch"] };
-
-export type ReadLensMapParameters<parameters extends MappableReadParameters, result, mapKey, mapValue> = Omit<
-  parameters,
-  "args"
-> & {
-  args: parameters["args"];
-  /** The map's key for an item. */
-  key: (item: parameters["args"][number]) => mapKey;
-  /** The map's value for an item and its result; the result itself when omitted. */
-  value?: (item: parameters["args"][number], result: result) => mapValue;
-  /**
-   * `throw` (default): any skipped item fails the read, naming how many. `omit`: skipped items are
-   * left out of the map, so a missing key means the lens declined it, or gas or size did: it doesn't
-   * prove the item's read reverts.
-   */
-  onSkipped?: "throw" | "omit";
-  /** `batch.gas`, chosen by `client.chain.id`. */
-  gas?: LensGasByChain;
-};
-
-type MappableRead<parameters, result> = (
-  client: LensClient,
-  parameters: parameters,
-) => Promise<{ results: result[]; skipped: number[] }>;
-
 /**
- * Reads `args` once through `read` (a built lens, or a function calling `readLens` with bound
- * parameters) and joins the dense results back to their items around `skipped`, as a `Map` from
- * `key(item)` to `value(item, result)`, or to the result itself.
+ * Rejoins a lens page (`{ results, skipped }` from `readLens` or a `#lenses` action) to the `args` it
+ * read, as a `Map` from `key(item)` to `value(item, result)`, or to the result itself.
  */
-export function readLensMap<parameters extends MappableReadParameters, result, mapKey>(
-  client: LensClient,
-  read: MappableRead<parameters, result>,
-  parameters: ReadLensMapParameters<parameters, result, mapKey, never> & { value?: undefined },
-): Promise<Map<mapKey, result>>;
-export function readLensMap<parameters extends MappableReadParameters, result, mapKey, mapValue>(
-  client: LensClient,
-  read: MappableRead<parameters, result>,
-  parameters: ReadLensMapParameters<parameters, result, mapKey, mapValue> & {
-    value: (item: parameters["args"][number], result: result) => mapValue;
-  },
-): Promise<Map<mapKey, mapValue>>;
-export async function readLensMap<parameters extends MappableReadParameters, result, mapKey, mapValue>(
-  client: LensClient,
-  read: MappableRead<parameters, result>,
-  {
-    args,
-    key,
-    value,
-    onSkipped = "throw",
-    gas,
-    ...readParameters
-  }: ReadLensMapParameters<parameters, result, mapKey, mapValue>,
-): Promise<Map<mapKey, mapValue | result>> {
-  const chainId = client.chain?.id;
-  const chainGas = (chainId === undefined ? undefined : gas?.overrides?.[chainId]) ?? gas?.default;
-  const batch = chainGas === undefined ? readParameters.batch : { ...readParameters.batch, gas: chainGas };
-  const { results, skipped } = await read(client, { ...readParameters, batch, args } as unknown as parameters);
+export function mapLensResults<item, result, mapKey>(
+  args: readonly item[],
+  page: LensPage<result>,
+  options: MapLensResultsOptions<item, result, mapKey, never> & { value?: undefined },
+): Map<mapKey, result>;
+export function mapLensResults<item, result, mapKey, mapValue>(
+  args: readonly item[],
+  page: LensPage<result>,
+  options: MapLensResultsOptions<item, result, mapKey, mapValue> & { value: (item: item, result: result) => mapValue },
+): Map<mapKey, mapValue>;
+export function mapLensResults<item, result, mapKey, mapValue>(
+  args: readonly item[],
+  { results, skipped }: LensPage<result>,
+  { key, value, onSkipped = "throw" }: MapLensResultsOptions<item, result, mapKey, mapValue>,
+): Map<mapKey, mapValue | result> {
+  const mismatch = new Error(
+    `mapLensResults: the page has ${results.length} results and ${skipped.length} skipped for ${args.length} items; pass the args it read`,
+  );
+  if (results.length + skipped.length !== args.length) throw mismatch;
   if (onSkipped === "throw" && skipped.length > 0)
     throw new Error(
-      `readLensMap: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
+      `mapLensResults: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
     );
   const skippedIndices = new Set(skipped);
+  const remaining = results.values();
   const byKey = new Map<mapKey, mapValue | result>();
-  let resultIndex = 0;
-  args.forEach((item, i) => {
-    if (skippedIndices.has(i)) return;
-    const result = results[resultIndex++] as result;
-    byKey.set(key(item), value ? value(item, result) : result);
-  });
+  for (const [i, item] of args.entries()) {
+    if (skippedIndices.has(i)) continue;
+    const next = remaining.next();
+    if (next.done) throw mismatch;
+    byKey.set(key(item), value ? value(item, next.value) : next.value);
+  }
   return byKey;
 }

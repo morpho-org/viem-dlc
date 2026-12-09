@@ -562,12 +562,14 @@ is bounded by the request size rather than the chain's initcode cap, and falls b
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
 sending anything, and throws if a page doesn't account for every item exactly once.
 
-`readLensMap(client, read, { args, key, value?, onSkipped?, gas?, ...parameters })` reads once through
-`read`, a built lens or a function calling `readLens` with bound parameters, and joins the results
-back to their items as a `Map` from `key(input)` to `value(input, output)` (or the output). With
-`onSkipped: 'throw'`, the default, any skipped item fails the read; with `'omit'` it is left out, so a
-missing key doesn't prove the item's read reverts: gas or size may have declined it. `gas` picks
-`batch.gas` by chain: `{ default, overrides: { [chainId]: gas } }`.
+`batch.gas` is one gas model, `{ fixed, item }`, or one per chain, `{ default, overrides: { [chainId]: gas } }`,
+chosen by `client.chain.id`; a lens passes its `batch` through, so it takes either too.
+
+`mapLensResults(args, page, { key, value?, onSkipped? })` joins a page, `{ results, skipped }` from
+`readLens` or a lens, back to the `args` it read, as a `Map` from `key(input)` to
+`value(input, output)` (or the output). It throws when the page doesn't answer every item of `args`.
+With `onSkipped: 'throw'`, the default, any skipped item throws; with `'omit'` it is left out, so a
+missing key doesn't prove the item's read reverts: gas or size may have declined it.
 
 ```ts
 import { readLens } from '@morpho-org/viem-dlc/actions'
@@ -987,16 +989,19 @@ deterministic deployment proxy (`0x4e59…956c`) within the call, so the client 
 options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch` and `cache`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
-A built lens goes straight into [`readLensMap`](#readlens), which infers `args`, `contracts` and the
-map's value from it:
+[`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
+and the page:
 
 ```ts
-import { readLensMap } from '@morpho-org/viem-dlc/actions'
+import { mapLensResults } from '@morpho-org/viem-dlc/actions'
 import { positionOf } from '#lenses'
 
-const byOwner = await readLensMap(client, positionOf, {
+const page = await positionOf(client, {
   args: owners,
   contracts: { vault: vaultAddress },
+  batch: { gas: { default: gas, overrides: { 8453: baseGas } } }, // baseGas on Base, gas elsewhere
+})
+const byOwner = mapLensResults(owners, page, {
   key: (owner) => owner,
   onSkipped: 'omit',                // Map<Address, { shares: bigint; assets: bigint }>, skipped owners left out
 })

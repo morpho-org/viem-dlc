@@ -5,7 +5,9 @@ import {
   custom,
   decodeAbiParameters,
   defineChain,
+  encodeAbiParameters,
   encodeDeployData,
+  fromHex,
   getAddress,
   getContractAddress,
   type Hex,
@@ -20,12 +22,13 @@ import {
 import { foundry } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { readLensMap } from "../../src/actions/read-lens.js";
+import { type LensClient, mapLensResults } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
 import { DETERMINISTIC_DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
+import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
 import * as lenses from "./fixtures/author/src/lenses.ts";
@@ -90,6 +93,30 @@ it("refuses .using on a source lens, pointing at .rename", () => {
   expect(() => lenses.sharesOf.using({ vault: "source" })).toThrow(
     "sharesOf(address owner) returns (uint256): .using declares what a view reads; rename a source lens's slots with .rename({ ... })",
   );
+});
+
+it("passes a built lens's per-chain batch.gas to readLens, which picks the client chain's", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+  const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+
+  await built.sharesOf(client, {
+    args: [bob],
+    contracts: { vault: bob },
+    batch: {
+      gas: { default: { fixed: 1, item: { avg: 1 } }, overrides: { [foundry.id]: { fixed: 7, item: { avg: 8 } } } },
+    },
+  });
+
+  const overrides = (request.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+    string,
+    { code?: Hex }
+  >;
+  const [, policy] = Object.entries(overrides).find(
+    ([address]) => address.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+  )!;
+  expect(JSON.parse(fromHex(policy.code!, "string")).batch.gas).toEqual({ fixed: 7, item: { avg: 8 } });
 });
 
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
@@ -316,9 +343,8 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     });
     expect(calls).toHaveLength(1);
 
-    const byVault = await readLensMap(client, built.vaultOf, {
-      args: [two, broken, one],
-      contracts: { oracle },
+    const vaults = [two, broken, one];
+    const byVault = mapLensResults(vaults, await built.vaultOf(client, { args: vaults, contracts: { oracle } }), {
       key: (vault) => vault,
       onSkipped: "omit",
     });
