@@ -30,7 +30,7 @@ export const positionOf = view("positionOf(address owner) returns (Position)").u
 export const splitOf = view("splitOf(address owner) returns (Position)").using({
   Position,
   vault: vaultAbi,
-  sharesOf: sharesOf.using({ vault: "source" }),
+  sharesOf: sharesOf.rename({ vault: "source" }),
 })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });

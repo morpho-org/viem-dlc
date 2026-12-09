@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { BuiltContract } from "../lens.js";
-import type { Artifact } from "../runtime.js";
+import type { LensArtifact } from "../runtime.js";
 
 import { type BuildOptions, buildNamespace } from "./namespace.js";
 
@@ -23,7 +23,7 @@ export async function buildLenses(
   module: URL | string,
   outDir: string,
   options: BuildOptions = {},
-): Promise<Record<string, Artifact | BuiltContract>> {
+): Promise<Record<string, LensArtifact | BuiltContract>> {
   const file = module instanceof URL ? fileURLToPath(module) : path.resolve(module);
   return buildNamespace(await import(pathToFileURL(file).href), outDir, options, file);
 }

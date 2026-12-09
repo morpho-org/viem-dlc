@@ -176,7 +176,7 @@ export type ReadLensMapParameters<parameters extends MappableReadParameters, res
    * left out of the map, so a missing key means the lens declined it, or gas or size did: it doesn't
    * prove the item's read reverts.
    */
-  declined?: "throw" | "omit";
+  onSkipped?: "throw" | "omit";
   /** `batch.gas`, chosen by `client.chain.id`. */
   gas?: LensGasByChain;
 };
@@ -193,7 +193,7 @@ export async function readLensMap<parameters extends MappableReadParameters, res
     args,
     key,
     value,
-    declined = "throw",
+    onSkipped = "throw",
     gas,
     ...readParameters
   }: ReadLensMapParameters<parameters, result, mapKey, mapValue>,
@@ -202,7 +202,7 @@ export async function readLensMap<parameters extends MappableReadParameters, res
   const chainGas = (chainId === undefined ? undefined : gas?.overrides?.[chainId]) ?? gas?.default;
   const batch = chainGas === undefined ? readParameters.batch : { ...readParameters.batch, gas: chainGas };
   const { results, skipped } = await read(client, { ...readParameters, batch, args } as unknown as parameters);
-  if (declined === "throw" && skipped.length > 0)
+  if (onSkipped === "throw" && skipped.length > 0)
     throw new Error(
       `readLensMap: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
     );

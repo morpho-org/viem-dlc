@@ -70,7 +70,7 @@ describe("emitted source", () => {
         ),
         pair: stringLens(
           "pairOf(address owner)",
-          { vault: vaultAbi, source: vaultAbi, here: sharesOf, there: sharesOf.using({ vault: "source" }) },
+          { vault: vaultAbi, source: vaultAbi, here: sharesOf, there: sharesOf.rename({ vault: "source" }) },
           "return here(owner) + there(owner);",
         ),
         inherited: stringLens("inheritedOf(address owner)", { sharesOf }, "return sharesOf(owner) * 2;"),
@@ -224,7 +224,7 @@ describe("emitted source", () => {
       /^export declare const answer: \$Lens<\{ .*readonly "name": "answerOf"; .*\}, never>;$/m,
     );
     expect(fs.readFileSync(`${OUT_DIR}/index.js`, "utf8")).toMatch(
-      /^export const splitOf = \$compiled\(\{"abi":.*\}\);$/m,
+      /^export const splitOf = \$lensFromArtifact\(\{"abi":.*\}\);$/m,
     );
     expect(JSON.parse(fs.readFileSync(`${OUT_DIR}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
@@ -275,13 +275,13 @@ describe("what builds and what doesn't", () => {
     ],
     [
       "a renamed child's slot, which brings the child's ABI",
-      { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "source" }) },
+      { vault: vaultAbi, sharesOf: sharesOf.rename({ vault: "source" }) },
       "return sharesOf(owner) + vault.balanceOf(owner);",
       ["source", "vault"],
     ],
     [
       "a rename to undefined, which keeps the slot",
-      { vault: vaultAbi, sharesOf: sharesOf.using({ vault: undefined }) },
+      { vault: vaultAbi, sharesOf: sharesOf.rename({ vault: undefined }) },
       "return sharesOf(owner);",
       ["vault"],
     ],
@@ -317,12 +317,12 @@ describe("what builds and what doesn't", () => {
     const { single, chained } = build({
       single: stringLens(
         "renamedOf(address owner)",
-        { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "source" }) },
+        { vault: vaultAbi, sharesOf: sharesOf.rename({ vault: "source" }) },
         body,
       ),
       chained: stringLens(
         "renamedOf(address owner)",
-        { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "x" }).using({ x: "source" }) },
+        { vault: vaultAbi, sharesOf: sharesOf.rename({ vault: "x" }).rename({ x: "source" }) },
         body,
       ),
     });
@@ -381,7 +381,7 @@ describe("what builds and what doesn't", () => {
       {
         conflicting: stringLens("conflictingOf(address owner)", {
           source: tokenAbi,
-          sharesOf: sharesOf.using({ vault: "source" }),
+          sharesOf: sharesOf.rename({ vault: "source" }),
         }),
       },
       "conflicting: slot source has two different ABIs in conflictingOf(address owner)",
@@ -392,10 +392,10 @@ describe("what builds and what doesn't", () => {
         unknown: stringLens("unknownOf(address owner)", {
           vault: vaultAbi,
           // @ts-expect-error sharesOf has no slot named nope
-          sharesOf: sharesOf.using({ nope: "vault" }),
+          sharesOf: sharesOf.rename({ nope: "vault" }),
         }),
       },
-      "unknown: sharesOf.using({ nope: 'vault' }) in unknownOf(address owner) returns (uint256) renames a slot sharesOf(address owner) returns (uint256) doesn't have",
+      "unknown: sharesOf.rename({ nope: 'vault' }) in unknownOf(address owner) returns (uint256) renames a slot sharesOf(address owner) returns (uint256) doesn't have",
     ],
     [
       "a .using value that is neither an ABI nor a lens",
@@ -1025,7 +1025,7 @@ describe("check", () => {
 
 it("lets an export be named like what the generated modules import", async () => {
   const outDir = `${OUT_DIR}-imports`;
-  buildNamespace({ compiled: answer, Lens: answer, Hex: Vault }, outDir);
+  buildNamespace({ lensFromArtifact: answer, Lens: answer, Hex: Vault }, outDir);
 
   // Loaded by Node itself: vitest's module transform would hide a clashing import.
   const keys = execFileSync(
@@ -1037,7 +1037,7 @@ it("lets an export be named like what the generated modules import", async () =>
     ],
     { encoding: "utf8", stdio: "pipe" },
   );
-  expect(keys.trim()).toBe("Hex,Lens,compiled");
+  expect(keys.trim()).toBe("Hex,Lens,lensFromArtifact");
   // Type-checks the generated declarations themselves, against the built package.
   execFileSync(TSC, [
     "--ignoreConfig",

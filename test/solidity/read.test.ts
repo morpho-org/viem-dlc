@@ -84,6 +84,13 @@ it("throws when a source lens is called", () => {
   );
 });
 
+it("refuses .using on a source lens, pointing at .rename", () => {
+  // @ts-expect-error a source lens renames its slots with .rename
+  expect(() => lenses.sharesOf.using({ vault: "source" })).toThrow(
+    "sharesOf(address owner) returns (uint256): .using declares what a view reads; rename a source lens's slots with .rename({ ... })",
+  );
+});
+
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   let anvil: Awaited<ReturnType<typeof startAnvil>>;
   let vaultA: Address;

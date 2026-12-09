@@ -75,6 +75,8 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   // @ts-expect-error Position has no such field
   void one.results[0]?.balance;
   // @ts-expect-error #lenses gives built lenses, which don't compose
+  sharesOf.rename({ vault: "source" });
+  // @ts-expect-error #lenses gives built lenses, which don't compose
   sharesOf.using({ vault: "source" });
   // @ts-expect-error a source lens is read through #lenses, not called
   await sourceSharesOf(client, { args: [owner], contracts: { vault } });
@@ -90,7 +92,9 @@ export function definitions() {
   // @ts-expect-error a struct has a name and a body
   struct("Leg");
   // @ts-expect-error sharesOf has no slot named token
-  sourceSharesOf.using({ token: "vault" });
+  sourceSharesOf.rename({ token: "vault" });
+  // @ts-expect-error a source lens renames its slots with .rename
+  sourceSharesOf.using({ vault: "source" });
   // @ts-expect-error a built lens doesn't compose
   view("doubleOf(address owner) returns (uint256)").using({ sharesOf })`return sharesOf(owner) * 2;`;
 
@@ -98,12 +102,12 @@ export function definitions() {
   view("countOf(uint256) returns (uint256)");
   // @ts-expect-error a lens input is a type, not an inline tuple
   view("pairOf((uint256 a, uint256 b) pair) returns (uint256)");
-  const kept = sourceSharesOf.using({ vault: undefined });
+  const kept = sourceSharesOf.rename({ vault: undefined });
   type _kept = Expect<Equal<ContractsOf<typeof kept>, { vault: Address }>>;
-  const chained = sourceSharesOf.using({ vault: "source" }).using({ source: "token" });
+  const chained = sourceSharesOf.rename({ vault: "source" }).rename({ source: "token" });
   type _chained = Expect<Equal<ContractsOf<typeof chained>, { token: Address }>>;
 
-  const renamed = sourceSharesOf.using({ vault: "token" });
+  const renamed = sourceSharesOf.rename({ vault: "token" });
   const ratio = view("ratioOf(address owner) returns (uint256)").using({
     vault: vaultAbi,
     token: tokenAbi,

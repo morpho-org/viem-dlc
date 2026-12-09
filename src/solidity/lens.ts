@@ -37,7 +37,7 @@ export type Lens<abiFunction extends AbiFunction = AbiFunction, slot extends str
 declare const phantomTypes: unique symbol;
 
 /**
- * A lens as its source defines it: composable with `.using`, and not callable. Read it through
+ * A lens as its source defines it: composable in a parent's `.using`, and not callable. Read it through
  * `#lenses`, whose types are `Built<typeof import('./lenses.ts')>`.
  */
 export interface LensSource<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> {
@@ -45,9 +45,9 @@ export interface LensSource<abiFunction extends AbiFunction = AbiFunction, slot 
   readonly [phantomTypes]?: { abiFunction: abiFunction; slot: slot };
   /**
    * This lens with some slots bound to the parent's slots of other names:
-   * `sharesOf.using({ vault: 'source' })`. Renames chain, and an `undefined` name keeps the slot's.
+   * `sharesOf.rename({ vault: 'source' })`. Renames chain, and an `undefined` name keeps the slot's.
    */
-  using<const rename extends { readonly [name in slot]?: string }>(
+  rename<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
   ): LensSource<
     abiFunction,
@@ -204,7 +204,7 @@ export type BuiltContract = { abi: Abi; bytecode: Hex; deployedBytecode: Hex };
 /** What a template may substitute: a contract value, written as its name. */
 export type Substitution = ContractSource;
 
-/** A slot rename, as `.using` records it: `undefined` keeps the slot's name. */
+/** A slot rename, as `.rename` records it: `undefined` keeps the slot's name. */
 export type Rename = Readonly<Record<string, string | undefined>>;
 
 /** The definition behind a source lens, and the renames applied to it, in order. */
@@ -254,7 +254,7 @@ export function struct<const body extends string>(
   return structDeclaredIn(undefined);
 }
 
-/** A source lens: it throws when called, and `.using` renames its slots. */
+/** A source lens: it throws when called, and `.rename` renames its slots. */
 function sourceLens(definition: Definition, renames: readonly Rename[] = []): LensSource {
   const lens = () => {
     throw new Error(
@@ -264,7 +264,12 @@ function sourceLens(definition: Definition, renames: readonly Rename[] = []): Le
   return Object.assign(lens, {
     [DEFINITION]: definition,
     [RENAMES]: renames,
-    using: (rename: Rename) => sourceLens(definition, [...renames, rename]),
+    rename: (rename: Rename) => sourceLens(definition, [...renames, rename]),
+    using: () => {
+      throw new Error(
+        `${definition.signature}: .using declares what a view reads; rename a source lens's slots with .rename({ ... })`,
+      );
+    },
   }) as LensSource;
 }
 

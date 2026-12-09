@@ -562,10 +562,10 @@ is bounded by the request size rather than the chain's initcode cap, and falls b
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
 sending anything, and throws if a page doesn't account for every item exactly once.
 
-`readLensMap(client, read, { args, key, value?, declined?, gas?, ...parameters })` reads once through
+`readLensMap(client, read, { args, key, value?, onSkipped?, gas?, ...parameters })` reads once through
 `read`, a built lens or a function calling `readLens` with bound parameters, and joins the results
 back to their items as a `Map` from `key(input)` to `value(input, output)` (or the output). With
-`declined: 'throw'`, the default, any skipped item fails the read; with `'omit'` it is left out, so a
+`onSkipped: 'throw'`, the default, any skipped item fails the read; with `'omit'` it is left out, so a
 missing key doesn't prove the item's read reverts: gas or size may have declined it. `gas` picks
 `batch.gas` by chain: `{ default, overrides: { [chainId]: gas } }`.
 
@@ -794,9 +794,9 @@ export const positionOf = view('positionOf(address owner) returns (Position)')
   `vault` are one contract, given once, and the caller's `contracts` type shows the merged slots. When
   two children mean different contracts by one name, rename one of them. To bind a child's slot to a
   parent's slot of another name, rename it:
-  `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
+  `sharesOf.rename({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
   another child also declares `source`, the ABIs must match. Renames chain:
-  `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
+  `sharesOf.rename({ vault: 'x' }).rename({ x: 'source' })` is the same rename.
 - The template is copied verbatim into the contract. A `${}` substitution is a `contract()` value,
   written as its name and imported from its file; the types and the runtime refuse anything else,
   ABIs included. solc owns everything else: syntax, overloads, conversions and returns.
@@ -806,7 +806,7 @@ export const positionOf = view('positionOf(address owner) returns (Position)')
 ```ts
 /** Shares held in the source vault, valued at vault's rate. */
 export const splitOf = view('splitOf(address owner) returns (Position)')
-  .using({ Position, vault: vaultAbi, sharesOf: sharesOf.using({ vault: 'source' }) })`
+  .using({ Position, vault: vaultAbi, sharesOf: sharesOf.rename({ vault: 'source' }) })`
     uint256 shares = sharesOf(owner);
     return Position({ shares: shares, assets: vault.convertToAssets(shares) });
   `

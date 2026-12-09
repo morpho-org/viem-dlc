@@ -267,14 +267,14 @@ describe("readLensMap", () => {
       args,
       key: (input) => input.toLowerCase(),
       value: (input, output) => `${input.slice(-1)}:${output}`,
-      declined: "omit",
+      onSkipped: "omit",
     });
 
     expect([...map]).toEqual([
       [addr(1), "1:10"],
       [addr(3), "3:30"],
     ]);
-    expect(await readLensMap(client, read, { args, key: (input) => input, declined: "omit" })).toEqual(
+    expect(await readLensMap(client, read, { args, key: (input) => input, onSkipped: "omit" })).toEqual(
       new Map([
         [addr(1), 10n],
         [addr(3), 30n],
@@ -300,7 +300,7 @@ describe("readLensMap", () => {
     await readLensMap(client, read, {
       args,
       key: (input) => input,
-      declined: "omit",
+      onSkipped: "omit",
       gas: { default: { fixed: 1, item: { avg: 2 } }, overrides: { 8453: { fixed: 9, item: { avg: 9 } } } },
     });
 

@@ -13,4 +13,4 @@ export {
   struct,
   view,
 } from "./lens.js";
-export { type Artifact, compiled, DETERMINISTIC_DEPLOYMENT_PROXY } from "./runtime.js";
+export { DETERMINISTIC_DEPLOYMENT_PROXY, type LensArtifact, lensFromArtifact } from "./runtime.js";

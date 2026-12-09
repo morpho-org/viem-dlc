@@ -8,7 +8,7 @@ import type { Lens, LensParameters } from "./lens.js";
 /** The deterministic deployment proxy: `salt || initcode` in, CREATE2 out. Most chains carry it. */
 export const DETERMINISTIC_DEPLOYMENT_PROXY: Address = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
 
-export type Artifact = {
+export type LensArtifact = {
   abi: Abi;
   bytecode: Hex;
   /** The slots the constructor takes, in its order. */
@@ -20,9 +20,10 @@ export type Artifact = {
  * and the items go through `readLens`. Emitted by `buildLenses`; call it yourself only with an
  * artifact it produced.
  */
-export function compiled({ abi, bytecode, slots }: Artifact): Lens {
+export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
   const abiFunction = abi.find((item) => item.type === "function");
-  if (!abiFunction) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
+  if (!abiFunction)
+    throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = abiFunction.name;
   return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
