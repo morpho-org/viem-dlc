@@ -573,13 +573,22 @@ missing key doesn't prove the item's read reverts: gas or size may have declined
 import { readLens } from '@morpho-org/viem-dlc/actions'
 
 const { results, skipped } = await readLens(client, {
-  ...healthLens.with(MORPHO),          // abi, address, factory, factoryData
+  abi: healthAbi,                      // the lens's ABI
+  address,                             // its counterfactual address
+  factory,                             // the deployer factoryData calls to create it there
+  factoryData,
   functionName: 'healthOf',            // f(T) returns (U), one parameter, one value
   args: inputs,                        // T[]
   batch: { compress: true },
   cache: { blobKey: 'blue-health', ttl: 60_000 },
 })
 ```
+
+`abi`, `address`, `factory` and `factoryData` are any deployless-factory descriptor, viem's own
+`readContract` shape for a contract that isn't deployed. A lens built from
+[Solidity lenses](#solidity-lenses) fills them in itself, its address the CREATE2 address of its
+bytecode and slots through the deterministic deployment proxy:
+`positionOf(client, { args: owners, contracts: { vault } })` is this call.
 
 A partial result is a **successful response**: `skipped` merges elements the lens declined
 (its per-item call reverted), elements declined client-side for size, and elements
@@ -680,6 +689,8 @@ contract BlueHealthLens {
 }
 ```
 
+To write a lens in TypeScript and have this package build it, see [Solidity lenses](#solidity-lenses).
+
 The envelope — the bytecode this package puts in front of every deployless call — reads the element
 array, calls the per-item function **once per element in its own frame** with all remaining gas,
 and deposits each result straight into the response. Per element, exactly one of three things
@@ -717,11 +728,13 @@ function. Through plain viem, the chunked calls aggregate into one page over the
 the shape `arrayifiedAbi` declares, so `readContract` and `decodeFunctionResult` work too:
 
 ```ts
-const pageAbi = arrayifiedAbi(getAbiItem({ abi: healthLens.abi, name: 'healthOf' }))
+const pageAbi = arrayifiedAbi(getAbiItem({ abi: healthAbi, name: 'healthOf' }))
 
 const [results, skipped] = await readContract(client, {
-  ...healthLens.with(MORPHO),
-  abi: [pageAbi],                       // after the spread: the real ABI has no array function
+  address,                              // the lens's deployless-factory descriptor, as for readLens
+  factory,
+  factoryData,
+  abi: [pageAbi],                       // the page form: the lens's own ABI has no array function
   functionName: 'healthOf',
   args: [inputs],
   stateOverride: [policy({ abi: pageAbi })],
@@ -846,11 +859,12 @@ A struct a contract's file already declares is used as it is, with no copy:
 
 ```ts
 const IMarkets = contract('./contracts/IMarkets.sol')
+const Flow = struct('Flow { address from; uint256 amount; }').from(IMarkets)
 const Params = struct('Params { address loan; uint256 lltv; }').from(IMarkets)
-const Market = struct('Market { bytes32 id; Params[] params; }').from(IMarkets)
+const Market = struct('Market { bytes32 id; Params[] params; Flow last; }').from(IMarkets)
 
 export const marketOf = view('marketOf(bytes32 id) returns (Market)')
-  .using({ Market, Params, markets: IMarkets })`
+  .using({ Market, Params, Flow, markets: IMarkets })`
     return markets.market(id);
   `
 ```
@@ -861,6 +875,19 @@ names and types and nested structs' identities, and refuses the lens naming both
 The generated code imports the declaration and names it as Solidity does, `IMarkets.Market` for one
 nested in `IMarkets` and `Market` for one at file level, and so must the body: the build never
 rewrites it.
+
+**Where lenses live.** A lens can't be called where it is defined: the callable one is the built
+lens, imported from `#lenses`. The lenses module exports only lenses and contracts. Keep each lens in
+a file next to its caller, such as `rpc/erc4626.lens.ts` beside `rpc/erc4626.ts`, re-export them all
+from a barrel `src/lenses.ts` that `buildLenses` builds, and import them in the caller from `#lenses`:
+
+```ts
+// src/lenses.ts
+export * from './rpc/erc4626.lens.ts'
+
+// src/rpc/erc4626.ts
+import { positionOf } from '#lenses'
+```
 
 ### Building
 
@@ -885,7 +912,11 @@ generated `.sol` header, so `check` reports a version change.
 It refuses, naming the export: a slot whose types differ between a parent and a child or between two
 children (ABIs merge when they declare the same interface, whatever their key order; contracts when
 they are the same contract), a rename of a slot the child doesn't have, a cycle, one struct name
-with two layouts, and two contracts of one name from different files. A solc error inside a body points at
+with two layouts, one short struct name meaning two `.from` structs (`ILeft.Config` and
+`IRight.Config`), two contracts of one name from different files, bytecode that needs a library
+linked (make the library's functions `internal`), and an export that is neither a lens nor a
+contract. `view()` itself refuses a data location in a signature (`memory`, `calldata`, `storage`):
+signatures name types only. A solc error inside a body points at
 the author file and line; one elsewhere points at the generated `.sol`.
 
 Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`; per contract, a
@@ -932,9 +963,10 @@ The build writes `generated/source.d.cts`, which maps the lenses module to its b
 `index.d.ts` built yet; commit `source.d.cts` (it changes only when the lenses module moves) or build
 before type-checking.
 
-`Built` maps each source lens to its built type, callable and with no `.using`, and each contract to
+`Built` maps each source lens to its built type, callable and with no `.using` or `.rename`, and each contract to
 `{ abi, bytecode, deployedBytecode }`. A source lens is the other way round, so calling one is a type
-error (and throws). Node runs the built JavaScript. Packages that depend on yours get the generated
+error (and throws). So is calling `.using` on a source lens, which throws pointing at `.rename`:
+`.using` declares what a `view` reads. Node runs the built JavaScript. Packages that depend on yours get the generated
 declarations and need neither your sources nor solc.
 
 ### Reading
@@ -952,8 +984,23 @@ const { results, skipped } = await positionOf(client, {
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
-options are `blockNumber`, `blockTag`, `stateOverride`, `batch` and `cache`. `results` is dense and
-ordered, and `skipped` holds indices into `args`.
+options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch` and `cache`.
+`results` is dense and ordered, and `skipped` holds indices into `args`.
+
+A built lens goes straight into [`readLensMap`](#readlens), which infers `args`, `contracts` and the
+map's value from it:
+
+```ts
+import { readLensMap } from '@morpho-org/viem-dlc/actions'
+import { positionOf } from '#lenses'
+
+const byOwner = await readLensMap(client, positionOf, {
+  args: owners,
+  contracts: { vault: vaultAddress },
+  key: (owner) => owner,
+  onSkipped: 'omit',                // Map<Address, { shares: bigint; assets: bigint }>, skipped owners left out
+})
+```
 
 ### Limits
 
