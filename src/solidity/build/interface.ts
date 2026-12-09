@@ -1,4 +1,4 @@
-import type { Abi, AbiParameter } from "viem";
+import type { Abi, AbiFunction, AbiParameter } from "viem";
 
 const dynamic = (type: string) =>
   type === "bytes" || type === "string" || type.endsWith("]") || type.startsWith("tuple");
@@ -27,9 +27,17 @@ export function interfaceOf(id: string, abi: Abi): string {
   const parameter = (location: "memory" | "calldata") => (p: AbiParameter) =>
     dynamic(p.type) ? `${typeOf(p)} ${location}` : typeOf(p);
 
+  // Sorted by name and input types, so item order changes neither the text nor the tuples' names.
+  const signature = (p: AbiParameter): string =>
+    p.type.startsWith("tuple") && "components" in p
+      ? `(${p.components.map(signature).join(",")})${p.type.slice("tuple".length)}`
+      : p.type;
+  const keyOf = (item: AbiFunction) => `${item.name}(${item.inputs.map(signature).join(",")})`;
+  const items = abi
+    .filter((item): item is AbiFunction => item.type === "function")
+    .sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
   const functions = new Set<string>();
-  for (const item of abi) {
-    if (item.type !== "function") continue;
+  for (const item of items) {
     const outputs = item.outputs.map(parameter("memory")).join(", ");
     const mutability = item.stateMutability === "nonpayable" ? "" : ` ${item.stateMutability}`;
     functions.add(

@@ -258,6 +258,12 @@ describe("what builds and what doesn't", () => {
       ["vault"],
     ],
     [
+      "ABIs that differ only in the order of their items",
+      { vault: [...vaultAbi].reverse(), sharesOf },
+      "return sharesOf(owner) + vault.balanceOf(owner);",
+      ["vault"],
+    ],
+    [
       "a deep-equal copy of a slot's ABI",
       { vault: JSON.parse(JSON.stringify(vaultAbi)), sharesOf },
       "return sharesOf(owner);",
