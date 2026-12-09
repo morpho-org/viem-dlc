@@ -278,6 +278,7 @@ describe("what builds and what doesn't", () => {
       [],
       "fixedOf(uint256[3] xs) returns (Pair[2])",
     ],
+    ["a named output the body assigns", {}, "answer = x * 2;", [], "doubleOf(uint256 x) returns (uint256 answer)"],
     [
       "a signature over several lines",
       { Leg },

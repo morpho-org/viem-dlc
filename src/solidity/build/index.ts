@@ -260,7 +260,7 @@ function emit(
   for (const { helper, definition, aliases } of functions) {
     const sites = sitesOf(definition);
     solidity += `\n\n  // ${definition.signature}${sites[0] ? ` at ${format(sites[0], outDir)}` : ""}`;
-    solidity += `\n  function ${helper}(${located(definition.input)} ${definition.param}) internal view returns (${located(definition.output)}) {${aliases.join("")}`;
+    solidity += `\n  function ${helper}(${located(definition.input)} ${definition.param}) internal view returns (${located(definition.output)}${definition.returned ? ` ${definition.returned}` : ""}) {${aliases.join("")}`;
     definition.strings.forEach((text, i) => {
       bodies.push({ start: Buffer.byteLength(solidity), text, site: sites[i] });
       solidity += text;
