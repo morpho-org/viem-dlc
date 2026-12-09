@@ -13,7 +13,7 @@ import type { Abi, Hex } from "viem";
 export const SOLC_RANGE = "^0.8.24";
 
 /** Bumped when what an entry holds, or what the build checks before caching it, changes. */
-const CACHE_FORMAT = 3;
+const CACHE_FORMAT = 4;
 
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
@@ -53,8 +53,8 @@ type SolcOutput = {
   contracts?: Record<string, Record<string, { abi: Abi; evm: { bytecode: Bytecode; deployedBytecode: Bytecode } }>>;
 };
 
-/** A cache entry: one contract, and the hash of every file its unit imports. */
-type Entry = { imports: Record<string, string>; compiled: Compiled };
+/** A cache entry: one contract, and the footprint of its unit's imports. */
+type Entry = { imports: string; compiled: Compiled };
 
 const require = createRequire(import.meta.url);
 let loaded: Solc | undefined;
@@ -122,19 +122,17 @@ function code(source: string): string {
   return out;
 }
 
-/** Where a bare import such as `@scope/pkg/src/I.sol` lands from `importer`, as Node resolves it. */
+/**
+ * Where a bare import such as `@scope/pkg/src/I.sol` lands from `importer`: the first
+ * `node_modules/@scope/pkg/src/I.sol` up from it, as Node finds packages, whatever their `exports` say.
+ * Resolved afresh each time, so a switched symlink is seen, which Node's own resolver caches.
+ */
 export function resolveImport(importer: string, spec: string): string | undefined {
-  try {
-    return createRequire(importer).resolve(spec);
-  } catch {}
-  // A package whose `exports` hide its `.sol` files: walk `node_modules` up from the importer.
-  const [, name, rest] = /^((?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(spec) ?? [];
-  for (let dir = path.dirname(importer); name && rest; dir = path.dirname(dir)) {
-    const candidate = path.join(dir, "node_modules", name, rest);
+  for (let dir = path.dirname(importer); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules", spec);
     if (fs.existsSync(candidate)) return fs.realpathSync(candidate);
     if (dir === path.dirname(dir)) return undefined;
   }
-  return undefined;
 }
 
 /** How each bare import resolved: from the importing file, the spec, to the file. */
@@ -176,14 +174,19 @@ const reader = (files: Record<string, string>) => ({
   },
 });
 
-/** The hash of every file but `root` in `files`, to tell when a cached unit's imports change. */
-const hashes = (files: Record<string, string>, root: string) =>
-  Object.fromEntries(Object.entries(files).flatMap(([file, text]) => (file === root ? [] : [[file, hash(text)]])));
+/** How `root`'s imports resolved and what they hold, to tell when a cached unit's imports change. */
+const footprint = ({ files, edges }: { files: Record<string, string>; edges: Edge[] }, root: string) =>
+  hash(
+    JSON.stringify([
+      edges,
+      Object.entries(files).flatMap(([file, text]) => (file === root ? [] : [[file, hash(text)]])),
+    ]),
+  );
 
 /**
  * Returns each of `contracts` by `file:name`, compiling `sources` (absolute path to content) as
  * needed. Every contract has its own cache entry, keyed by the compiler, the settings and its unit's
- * source, and valid while every file its unit imports is unchanged. The misses compile together, in
+ * source, and valid while its unit's imports resolve to the same files, unchanged. The misses compile together, in
  * one solc pass that reads their imports from disk. On failure, `sources` holds every unit solc saw,
  * so errors can be placed.
  */
@@ -198,11 +201,17 @@ export function compile(
       cacheDir,
       `${hash(JSON.stringify([CACHE_FORMAT, toolchain.version(), settings, file, name, sources[file]]))}.json`,
     );
+  // Each unit's imports, every bare one resolved from the file importing it.
+  const graphs = new Map<string, ReturnType<typeof importGraph>>();
+  const graphOf = (file: string) => {
+    if (!graphs.has(file)) graphs.set(file, importGraph({ [file]: sources[file]! }));
+    return graphs.get(file)!;
+  };
   const compiled: Record<string, Compiled> = {};
   const misses = contracts.filter((contract) => {
     try {
       const entry: Entry = JSON.parse(fs.readFileSync(entryOf(contract), "utf8"));
-      if (!Object.entries(entry.imports).every(([file, digest]) => hash(read(file) ?? "") === digest)) return true;
+      if (entry.imports !== footprint(graphOf(contract.file), contract.file)) return true;
       compiled[`${contract.file}:${contract.name}`] = entry.compiled;
       return false;
     } catch {
@@ -212,9 +221,7 @@ export function compile(
   if (misses.length === 0) return { compiled };
 
   const solc = toolchain.load();
-  // Each missed unit's imports, every bare one resolved from the file importing it.
-  const graphs = new Map(misses.map(({ file }) => [file, importGraph({ [file]: sources[file]! })]));
-  const files = Object.assign({}, ...[...graphs.values()].map((graph) => graph.files));
+  const files = Object.assign({}, ...misses.map(({ file }) => graphOf(file).files));
   const outputSelection: Record<string, Record<string, string[]>> = {};
   for (const { file, name } of misses)
     outputSelection[file] = {
@@ -233,7 +240,7 @@ export function compile(
     settings: {
       ...settings,
       outputSelection,
-      remappings: [...new Set(remappings([...graphs.values()].flatMap((graph) => graph.edges)))],
+      remappings: [...new Set(remappings(misses.flatMap(({ file }) => graphOf(file).edges)))],
     },
   };
   const output: SolcOutput = JSON.parse(solc.compile(JSON.stringify(input), reader(files)));
@@ -257,7 +264,7 @@ export function compile(
     const { file, name } = contract;
     const found = output.contracts![file]![name]!;
     const entry: Entry = {
-      imports: hashes(graphs.get(file)!.files, file),
+      imports: footprint(graphOf(file), file),
       compiled: {
         abi: found.abi,
         bytecode: `0x${found.evm.bytecode.object}`,
@@ -282,15 +289,14 @@ export function structsIn(file: string, cacheDir: string): Record<string, [field
   const content = read(file);
   if (content === undefined) throw new Error(`cannot read ${path.relative(process.cwd(), file)}`);
   const cached = path.join(cacheDir, `${hash(JSON.stringify([toolchain.version(), "structs", file, content]))}.json`);
+  const graph = importGraph({ [file]: content });
   try {
-    const entry: { imports: Record<string, string>; structs: Record<string, [string, string][]> } = JSON.parse(
+    const entry: { imports: string; structs: Record<string, [string, string][]> } = JSON.parse(
       fs.readFileSync(cached, "utf8"),
     );
-    if (Object.entries(entry.imports).every(([imported, digest]) => hash(read(imported) ?? "") === digest))
-      return entry.structs;
+    if (entry.imports === footprint(graph, file)) return entry.structs;
   } catch {}
 
-  const graph = importGraph({ [file]: content });
   const output: SolcOutput = JSON.parse(
     toolchain.load().compile(
       JSON.stringify({
@@ -315,7 +321,7 @@ export function structsIn(file: string, cacheDir: string): Record<string, [field
     }
   };
   collect(output.sources?.[file]?.ast.nodes ?? []);
-  const imports = hashes(graph.files, file);
+  const imports = footprint(graph, file);
   fs.mkdirSync(cacheDir, { recursive: true });
   const temporary = `${cached}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify({ imports, structs }));

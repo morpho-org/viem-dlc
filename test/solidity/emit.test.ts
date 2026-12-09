@@ -817,6 +817,52 @@ describe("cache", () => {
     ).toEqual([]);
   });
 
+  it("rebuilds what a package's symlink switch reaches, though the old target stays on disk", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-switch-"));
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text);
+    };
+    const header = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n";
+    for (const [version, n] of [
+      ["1", 2],
+      ["2", 3],
+    ] as const) {
+      write(`store/math-${version}/package.json`, '{ "name": "math" }');
+      write(
+        `store/math-${version}/src/Math.sol`,
+        `${header}uint256 constant N = ${n};\nlibrary Math { function value() internal pure returns (uint256) { return ${version}; } }\n`,
+      );
+    }
+    fs.mkdirSync(path.join(dir, "node_modules"));
+    fs.symlinkSync(path.join(dir, "store/math-1"), path.join(dir, "node_modules/math"));
+    write(
+      "contracts/Uses.sol",
+      `${header}import {Math, N} from "math/src/Math.sol";\nstruct Pair { uint256[N] values; }\nlibrary Uses { function value() internal pure returns (uint256) { return Math.value(); } }\n`,
+    );
+    const Uses = contract(path.join(dir, "contracts/Uses.sol"));
+    const lenses = (n: number) => ({
+      valueOf: view("valueOf(uint256 x) returns (uint256)").using({})`return ${Uses}.value() + x;`,
+      pairOf: lens(
+        "pairOf(uint256 x) returns (Pair)",
+        { Pair: struct(`Pair { uint256[${n}] values; }`).from(Uses) },
+        "Pair memory p; return p;",
+      ),
+    });
+    const options = { cacheDir: path.join(dir, "cache") };
+    const before = buildNamespace(lenses(2), path.join(dir, "out"), options);
+
+    fs.rmSync(path.join(dir, "node_modules/math"));
+    fs.symlinkSync(path.join(dir, "store/math-2"), path.join(dir, "node_modules/math"));
+
+    expect(() => buildNamespace(lenses(2), path.join(dir, "out"), { ...options, check: true })).toThrow(
+      /pairOf: struct Pair \{ uint256\[2\] values; \} differs from struct Pair \{ uint256\[3\] values; \}/,
+    );
+    expect(buildNamespace(lenses(3), path.join(dir, "out"), options).valueOf.bytecode).not.toBe(
+      before.valueOf.bytecode,
+    );
+  });
+
   it("compiles every miss in one pass, and only the units an edit reaches", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-units-"));
     const shared = (one: number) =>

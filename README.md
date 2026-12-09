@@ -837,7 +837,7 @@ export const nameOf = view('nameOf(address token) returns (string)').using({})`
 ```
 
 A `.sol` file may import others by relative path or from a package (`@openzeppelin/contracts/...`),
-resolved like Node from `node_modules` from the file importing it, even when the package's `exports` hide its `.sol` files; there
+resolved from the `node_modules` folders above the file importing it, as Node finds packages, whatever their `exports` say; there
 are no remappings. Also, `${IVault}.submitCap.selector` works like any
 Solidity selector. The interface generated for an ABI slot declares every function, so
 `vault.submitCap.selector` compiles too.
@@ -877,7 +877,7 @@ await buildLenses(new URL('../src/lenses.ts', import.meta.url), 'generated', {
 Every export must be a lens or a `contract()` value, and each is a root; type-only exports are fine,
 and the module may re-export lenses from as many files as you like. It compiles with the solc your project
 installs, an optional peer dependency (solc `^0.8.24`), and caches each lens and contract in
-`node_modules/.cache/viem-dlc-solidity`, by its source and the files it imports: a build compiles
+`node_modules/.cache/viem-dlc-solidity`, by its source, where its imports resolve and what they hold: a build compiles
 only what an edit reaches, all of it in one solc pass. When everything is cached, the compiler isn't
 loaded at all: the version in the cache key comes from solc's `package.json`. The compiler's version is part of the cache key and of each
 generated `.sol` header, so `check` reports a version change.
