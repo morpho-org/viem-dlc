@@ -12,6 +12,9 @@ import type { Abi, Hex } from "viem";
 /** The oldest solc the generated code compiles with: the first to know the default EVM version, Cancun. */
 export const SOLC_RANGE = "^0.8.24";
 
+/** Bumped when what an entry holds, or what the build checks before caching it, changes. */
+const CACHE_FORMAT = 2;
+
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
   metadata: { bytecodeHash: "none", appendCBOR: false },
@@ -40,14 +43,14 @@ type AstNode = {
   members?: { name: string; typeDescriptions: { typeString: string } }[];
 };
 
+/** Code as solc emits it: hex, with the libraries it would need linked, by file and name. */
+type Bytecode = { object: string; linkReferences?: Record<string, Record<string, unknown>> };
+
 /** The part of solc's standard JSON output the build reads. */
 type SolcOutput = {
   errors?: SolcError[];
   sources?: Record<string, { ast: { nodes: AstNode[] } }>;
-  contracts?: Record<
-    string,
-    Record<string, { abi: Abi; evm: { bytecode: { object: string }; deployedBytecode: { object: string } } }>
-  >;
+  contracts?: Record<string, Record<string, { abi: Abi; evm: { bytecode: Bytecode; deployedBytecode: Bytecode } }>>;
 };
 
 /** A cache entry: one contract, and the hash of every file its unit imports. */
@@ -103,12 +106,15 @@ const read = (file: string) => {
  */
 export function compile(
   sources: Record<string, string>,
-  contracts: readonly { file: string; name: string }[],
+  contracts: readonly { file: string; name: string; root: string }[],
   { cacheDir, evmVersion = "cancun" }: { cacheDir: string; evmVersion?: string | undefined },
 ): { compiled: Record<string, Compiled> } | { errors: SolcError[]; sources: Record<string, string> } {
   const settings = { ...SETTINGS, evmVersion };
   const entryOf = ({ file, name }: { file: string; name: string }) =>
-    path.join(cacheDir, `${hash(JSON.stringify([toolchain.version(), settings, file, name, sources[file]]))}.json`);
+    path.join(
+      cacheDir,
+      `${hash(JSON.stringify([CACHE_FORMAT, toolchain.version(), settings, file, name, sources[file]]))}.json`,
+    );
   const compiled: Record<string, Compiled> = {};
   const misses = contracts.filter((contract) => {
     try {
@@ -129,7 +135,13 @@ export function compile(
     outputSelection[file] = {
       ...outputSelection[file],
       "": ["ast"],
-      [name]: ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"],
+      [name]: [
+        "abi",
+        "evm.bytecode.object",
+        "evm.bytecode.linkReferences",
+        "evm.deployedBytecode.object",
+        "evm.deployedBytecode.linkReferences",
+      ],
     };
   const imported: Record<string, string> = {};
   const input = {
@@ -157,11 +169,22 @@ export function compile(
         importsOf(node.absolutePath, found.add(node.absolutePath));
     return found;
   };
+  // Nothing is linked: code that calls a library's public functions is refused before it is cached.
+  for (const { file, name, root } of misses) {
+    const found = output.contracts?.[file]?.[name];
+    if (!found) throw new Error(`${file} has no contract named ${name}`);
+    const [library] = [found.evm.bytecode, found.evm.deployedBytecode].flatMap((code) =>
+      Object.values(code.linkReferences ?? {}).flatMap(Object.keys),
+    );
+    if (library !== undefined)
+      throw new Error(
+        `${root}: its bytecode calls library ${library}, which buildLenses doesn't link; make the library's functions internal`,
+      );
+  }
   fs.mkdirSync(cacheDir, { recursive: true });
   for (const contract of misses) {
     const { file, name } = contract;
-    const found = output.contracts?.[file]?.[name];
-    if (!found) throw new Error(`${file} has no contract named ${name}`);
+    const found = output.contracts![file]![name]!;
     const entry: Entry = {
       imports: Object.fromEntries(
         [...importsOf(file)].map((imported) => [imported, hash(sources[imported] ?? read(imported) ?? "")]),

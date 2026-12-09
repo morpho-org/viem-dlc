@@ -587,6 +587,30 @@ describe("contracts", () => {
   ])("refuses %s", (_, lenses, message) => {
     expect(() => buildLenses(lenses, `${OUT}-contracts-refused`)).toThrow(message);
   });
+
+  it("refuses a public library call, which would need linking, naming the library and the export", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-link-"));
+    fs.writeFileSync(
+      path.join(dir, "PublicLib.sol"),
+      "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nlibrary PublicLib { function twice(uint256 x) public pure returns (uint256) { return 2 * x; } }\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "UsesLib.sol"),
+      '// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nimport {PublicLib} from "./PublicLib.sol";\ncontract UsesLib { function f(uint256 x) external pure returns (uint256) { return PublicLib.twice(x); } }\n',
+    );
+    const PublicLib = contract(path.join(dir, "PublicLib.sol"));
+    const linked = view("linkedOf(uint256 x) returns (uint256)").using({})`return ${PublicLib}.twice(x);`;
+    const options = { cacheDir: path.join(dir, "cache") };
+
+    expect(() => buildLenses({ linked }, path.join(dir, "out"), options)).toThrow(
+      "linked: its bytecode calls library PublicLib, which buildLenses doesn't link; make the library's functions internal",
+    );
+    expect(() =>
+      buildLenses({ UsesLib: contract(path.join(dir, "UsesLib.sol")) }, path.join(dir, "out"), options),
+    ).toThrow(
+      "UsesLib: its bytecode calls library PublicLib, which buildLenses doesn't link; make the library's functions internal",
+    );
+  });
 });
 
 describe("cache", () => {
