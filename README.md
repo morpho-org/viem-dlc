@@ -777,8 +777,10 @@ export const positionOf = view('positionOf(address owner) returns (Position)')
   contract the caller names by address, which the body sees as a local of the generated interface or
   of the Solidity contract. A lens is a child, which the body calls as a typed internal function. A
   struct is declared for the signature and the body.
-- Slots merge by name: `positionOf`'s `vault` and its child's `vault` are one contract, given once.
-  To bind a child's slot to a parent's slot of another name, rename it:
+- Slots merge by name: the same name is the same contract. `positionOf`'s `vault` and its child's
+  `vault` are one contract, given once, and the caller's `contracts` type shows the merged slots. When
+  two children mean different contracts by one name, rename one of them. To bind a child's slot to a
+  parent's slot of another name, rename it:
   `sharesOf.using({ vault: 'source' })`. The new slot keeps the child's ABI; if the parent or
   another child also declares `source`, the ABIs must match. Renames chain:
   `sharesOf.using({ vault: 'x' }).using({ x: 'source' })` is the same rename.
@@ -874,8 +876,12 @@ the author file and line; one elsewhere points at the generated `.sol`.
 
 Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`; per contract, a
 `<name>.json` of its `abi`, `bytecode` and `deployedBytecode`, which `index.js` exports too, with
-the ABI typed `as const` in `index.d.ts`. A package of interface ABIs plus a mock whose
-`deployedBytecode` a test injects with `setCode` is a lenses module that exports contracts. The constructor takes the lens's merged slots in alphabetical order.
+the ABI typed `as const` in `index.d.ts`. The constructor takes the lens's merged slots in
+alphabetical order.
+
+Keep test-only contracts out of the app's `#lenses`: export mocks, such as one whose
+`deployedBytecode` a test injects with `setCode`, from a second lenses module that builds into its
+own `outDir`.
 `index.js` lists the files each build wrote; when a lens or contract is removed or changes kind, the
 next build deletes the listed files it no longer writes, and nothing else in `outDir`.
 
