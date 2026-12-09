@@ -18,7 +18,7 @@ import {
   zeroHash,
 } from "viem";
 import { foundry } from "viem/chains";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
@@ -56,6 +56,21 @@ const lensAddress = (name: keyof typeof artifacts, contracts: readonly Address[]
 
 it("exports from #lenses at runtime exactly what the source module exports", () => {
   expect(Object.keys(built)).toEqual(Object.keys(lenses));
+});
+
+it("still checks the contracts for no items, then sends nothing", async () => {
+  const client = createPublicClient({ chain: anvilChain, transport: deployless(custom({ request: vi.fn() })) });
+  const request = vi.spyOn(client, "request");
+
+  // @ts-expect-error splitOf needs its source slot
+  await expect(built.splitOf(client, { args: [], contracts: { vault: bob } })).rejects.toThrow(
+    "splitOf: contracts.source is missing",
+  );
+  expect(await built.splitOf(client, { args: [], contracts: { vault: bob, source: alice } })).toEqual({
+    results: [],
+    skipped: [],
+  });
+  expect(request).not.toHaveBeenCalled();
 });
 
 it("throws when a source lens is called", () => {

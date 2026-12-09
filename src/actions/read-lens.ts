@@ -106,6 +106,7 @@ export async function readLens(
       `readLens: ${candidates.length === 0 ? "no" : "more than one"} function named ${functionName} in the lens abi`,
     );
   }
+  if (args.length === 0) return { results: [], skipped: [] };
   const fragment = arrayifiedAbi(candidates[0]!);
   const paginated: readonly [typeof fragment] = [fragment];
   const block: { blockNumber: bigint } | { blockTag?: BlockTag } =

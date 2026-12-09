@@ -139,6 +139,14 @@ describe("readLens", () => {
     expect(JSON.parse(fromHex(overrides[keys[1]!]!.code!, "string")).abi).toEqual(arrayAbi);
   });
 
+  it("returns an empty page for no items without sending anything", async () => {
+    const client = deploylessClient(vi.fn());
+    const request = vi.spyOn(client, "request");
+
+    expect(await readLens(client, { ...readLensArgs, args: [] })).toEqual({ results: [], skipped: [] });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("throws when the abi has no function of that name", async () => {
     const client = deploylessClient(vi.fn());
 
