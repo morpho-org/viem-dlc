@@ -6,6 +6,10 @@ import { vaultAbi } from "./vault.ts";
 export const MockVault = contract("./contracts/MockVault.sol");
 export const IVault = contract("./contracts/IVault.sol");
 const MetadataLib = contract("./contracts/MetadataLib.sol");
+export const MockAdapter = contract("./contracts/MockAdapter.sol");
+export const MockOracle = contract("./contracts/MockOracle.sol");
+const IAdapter = contract("./contracts/IAdapter.sol");
+const IOracle = contract("./contracts/IOracle.sol");
 
 const Position = struct("Position { uint256 shares; uint256 assets; }");
 
@@ -79,4 +83,22 @@ export const timelockOf = view("timelockOf(address vault) returns (uint256)").us
 /** A library imported from its file. */
 export const nameOf = view("nameOf(address token) returns (string)").using({})`
     return ${MetadataLib}.name(token);
+  `;
+
+const Allocation = struct("Allocation { address adapter; uint256 assets; }");
+const Vault = struct("Vault { uint256 totalAssets; uint256 price; Allocation[] allocations; }");
+
+/** A vault's allocations across its adapters, and the price of its asset. */
+export const vaultOf = view("vaultOf(address vault) returns (Vault)").using({ Vault, Allocation, oracle: IOracle })`
+    IVault v = ${IVault}(vault);
+    address[] memory adapters = v.adapters();
+    Vault memory out;
+    out.allocations = new Allocation[](adapters.length);
+    for (uint256 i; i < adapters.length; i++) {
+      uint256 assets = ${IAdapter}(adapters[i]).realAssets();
+      out.allocations[i] = Allocation(adapters[i], assets);
+      out.totalAssets += assets;
+    }
+    out.price = oracle.price(v.asset());
+    return out;
   `;

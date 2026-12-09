@@ -274,6 +274,38 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("reads each vault's adapters and prices, one vault reverting, in one eth_call", async () => {
+    const [oracle, a1, a2, a3] = [
+      await anvil.deploy(built.MockOracle),
+      await anvil.deploy(built.MockAdapter, [100n]),
+      await anvil.deploy(built.MockAdapter, [250n]),
+      await anvil.deploy(built.MockAdapter, [40n]),
+    ];
+    const [two, one, broken] = [await anvil.deployVault(1n), await anvil.deployVault(1n), await anvil.deployVault(1n)];
+    await anvil.write(two, "setAdapters", [[a1, a2]]);
+    await anvil.write(one, "setAdapters", [[a3]]);
+    // An adapter with no code: realAssets() reverts, so the vault is declined.
+    await anvil.write(broken, "setAdapters", [[a1, bob]]);
+    const { client, calls } = deploylessClient();
+    const price = (vault: Address) => BigInt(Number.parseInt(vault.slice(-2), 16) + 1);
+
+    expect(await built.vaultOf(client, { args: [two, broken, one], contracts: { oracle } })).toEqual({
+      results: [
+        {
+          totalAssets: 350n,
+          price: price(two),
+          allocations: [
+            { adapter: getAddress(a1), assets: 100n },
+            { adapter: getAddress(a2), assets: 250n },
+          ],
+        },
+        { totalAssets: 40n, price: price(one), allocations: [{ adapter: getAddress(a3), assets: 40n }] },
+      ],
+      skipped: [1],
+    });
+    expect(calls).toHaveLength(1);
+  });
+
   it("emits contracts whose deployed bytecode runs where setCode puts it", async () => {
     const at = owner(5000);
     await anvil.setCode(at, built.MockVault.deployedBytecode);

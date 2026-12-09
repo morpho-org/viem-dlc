@@ -58,6 +58,10 @@ contract MockVault is IVault {
         return adapterList;
     }
 
+    function asset() external view returns (address) {
+        return address(this);
+    }
+
     function timelock(bytes4 selector) external pure returns (uint256) {
         return uint32(selector);
     }
