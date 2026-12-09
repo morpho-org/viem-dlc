@@ -81,6 +81,24 @@ type LastOf<union> = (union extends unknown ? (_: () => union) => void : never) 
     : never
   : never;
 
+/** `s` with whitespace collapsed as `collapse` does at run time: abitype parses one line. */
+type Collapse<s extends string> = s extends `${infer head}${"\n" | "\t" | "\r"}${infer tail}`
+  ? Collapse<`${head} ${tail}`>
+  : s extends `${infer head}  ${infer tail}`
+    ? Collapse<`${head} ${tail}`>
+    : s extends `${infer head}( ${infer tail}`
+      ? Collapse<`${head}(${tail}`>
+      : s extends `${infer head} )${infer tail}`
+        ? Collapse<`${head})${tail}`>
+        : s extends ` ${infer tail}`
+          ? Collapse<tail>
+          : s extends `${infer head} `
+            ? Collapse<head>
+            : s;
+
+/** A signature or struct on one line, its whitespace runs single spaces, none inside parentheses. */
+const collapse = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+
 /** A lens signature's parts, when it has one named input and one output. */
 type Signature<signature extends string> =
   signature extends `${infer name}(${infer type} ${infer param}) returns (${infer output})`
@@ -206,8 +224,10 @@ type CheckStruct<body extends string> = string extends body
  * `struct('Leg { address token; uint256 amount; }')`. A lens holds it in `.using` to name it in its
  * signature and body; a struct its fields name must be there too.
  */
-export function struct<const body extends string>(body: body & CheckStruct<body>): Struct<`struct ${body}`> {
-  const [, name, list] = /^\s*([A-Za-z_]\w*)\s*\{([^{}]*)\}\s*$/.exec(body) ?? [];
+export function struct<const body extends string>(
+  body: body & CheckStruct<Collapse<body>>,
+): Struct<`struct ${Collapse<body>}`> {
+  const [, name, list] = /^([A-Za-z_]\w*) ?\{([^{}]*)\}$/.exec(collapse(body)) ?? [];
   const fields = (list ?? "")
     .split(";")
     .map((field) => field.trim())
@@ -215,9 +235,9 @@ export function struct<const body extends string>(body: body & CheckStruct<body>
     .map((field) => /^(\S+)\s+([A-Za-z_]\w*)$/.exec(field));
   if (!name || fields.length === 0 || fields.some((field) => !field))
     throw new Error(`struct('${body}'): write a struct like 'Leg { address token; uint256 amount; }'`);
-  const declared = (declaredIn: ContractSource | undefined): Struct<`struct ${body}`> => ({
+  const declared = (declaredIn: ContractSource | undefined): Struct<`struct ${Collapse<body>}`> => ({
     kind: "struct",
-    signature: `struct ${body}`,
+    signature: `struct ${collapse(body)}` as `struct ${Collapse<body>}`,
     name,
     fields: fields.map((field) => [field![1]!, field![2]!] as const),
     declaredIn,
@@ -248,7 +268,9 @@ function source(found: Definition, renames: readonly Rename[] = []): LensSource 
  * Solidity, copied verbatim into the generated contract, where `${contract}` writes the contract's
  * name and imports its file.
  */
-export function view<const signature extends string>(signature: signature & CheckSignature<signature>) {
+export function view<const written extends string>(written: written & CheckSignature<Collapse<written>>) {
+  type signature = Collapse<written>;
+  const signature = collapse(written);
   const [, name, input, param, output] =
     /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: [A-Za-z_]\w*)?\)$/.exec(signature) ?? [];
   if (!name || !input || !param || !output)

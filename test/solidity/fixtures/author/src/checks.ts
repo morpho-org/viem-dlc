@@ -115,4 +115,46 @@ export function definitions() {
   type _ratio = Expect<Equal<ContractsOf<typeof ratio>, { vault: Address; token: Address }>>;
 }
 
+const Wide = struct(`Wide {
+  uint256 f0;
+  uint256 f1;
+  uint256 f2;
+  uint256 f3;
+  uint256 f4;
+  uint256 f5;
+  uint256 f6;
+  uint256 f7;
+  uint256 f8;
+  uint256 f9;
+  uint256 f10;
+  uint256 f11;
+  uint256 f12;
+  uint256 f13;
+  uint256 f14;
+  uint256 f15;
+  uint256 f16;
+  uint256 f17;
+  uint256 f18;
+  uint256 f19;
+  uint256 f20;
+  uint256 f21;
+}`);
+const wideOf = view(`wideOf(
+  uint256 x
+) returns (
+  Wide
+)`).using({ Wide })`
+  Wide memory wide;
+  wide.f21 = x;
+  return wide;
+`;
+
+export function multiline(wide: Awaited<ReturnType<BuiltLens<typeof wideOf>>>["results"][number]) {
+  type _first = Expect<Equal<typeof wide.f0, bigint>>;
+  type _last = Expect<Equal<typeof wide.f21, bigint>>;
+  type _args = Expect<Equal<Parameters<BuiltLens<typeof wideOf>>[1]["args"], readonly bigint[]>>;
+  // @ts-expect-error Wide has 22 fields
+  wide.f22;
+}
+
 declare const owner: Address;

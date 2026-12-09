@@ -264,6 +264,20 @@ describe("what builds and what doesn't", () => {
       [],
       "fixedOf(uint256[3] xs) returns (Pair[2])",
     ],
+    [
+      "a signature over several lines",
+      { Leg },
+      "return Leg(owner, 1);",
+      [],
+      "legOf(\n    address owner\n  ) returns (\n    Leg\n  )",
+    ],
+    [
+      "a struct of 22 fields over 24 lines",
+      { Wide: struct(`Wide {\n${Array.from({ length: 22 }, (_, i) => `    uint256 f${i};`).join("\n")}\n  }`) },
+      "Wide memory wide; wide.f21 = x; return wide;",
+      [],
+      "wideOf(uint256 x) returns (Wide)",
+    ],
   ])("builds %s", (_, using, body, slots, signature = "builtOf(address owner)") => {
     expect(build({ built: lens(signature, using, body) }).built.slots).toEqual(slots);
   });
