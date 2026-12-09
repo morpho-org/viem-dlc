@@ -1,4 +1,4 @@
-export { tokenAbi, vaultAbi } from "./vault.ts";
+export { tokenAbi, vaultAbi } from "./abis.ts";
 export {
   adaptersOf,
   balancesOf,

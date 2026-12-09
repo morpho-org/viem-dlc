@@ -6,7 +6,7 @@ import { type LensClient, readLens } from "../actions/read-lens.js";
 import type { Lens, LensParameters } from "./lens.js";
 
 /** The deterministic deployment proxy: `salt || initcode` in, CREATE2 out. Most chains carry it. */
-export const DEPLOYMENT_PROXY: Address = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
+export const DETERMINISTIC_DEPLOYMENT_PROXY: Address = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
 
 export type Artifact = {
   abi: Abi;
@@ -21,9 +21,9 @@ export type Artifact = {
  * artifact it produced.
  */
 export function compiled({ abi, bytecode, slots }: Artifact): Lens {
-  const entry = abi.find((item) => item.type === "function");
-  if (!entry) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
-  const functionName = entry.name;
+  const abiFunction = abi.find((item) => item.type === "function");
+  if (!abiFunction) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
+  const functionName = abiFunction.name;
   return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
@@ -32,8 +32,13 @@ export function compiled({ abi, bytecode, slots }: Artifact): Lens {
       ...parameters,
       abi,
       functionName,
-      address: getContractAddress({ opcode: "CREATE2", from: DEPLOYMENT_PROXY, salt: zeroHash, bytecode: initcode }),
-      factory: DEPLOYMENT_PROXY,
+      address: getContractAddress({
+        opcode: "CREATE2",
+        from: DETERMINISTIC_DEPLOYMENT_PROXY,
+        salt: zeroHash,
+        bytecode: initcode,
+      }),
+      factory: DETERMINISTIC_DEPLOYMENT_PROXY,
       factoryData: concat([zeroHash, initcode]),
     });
   };

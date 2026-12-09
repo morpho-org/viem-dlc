@@ -7,13 +7,15 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import type { Abi, Hex } from "viem";
+import type { Abi } from "viem";
+
+import type { BuiltContract, StructField } from "../lens.js";
 
 /** The oldest solc the generated code compiles with: the first to know the default EVM version, Cancun. */
 export const SOLC_RANGE = "^0.8.24";
 
 /** Bumped when what an entry holds, or what the build checks before caching it, changes. */
-const CACHE_FORMAT = 4;
+const CACHE_FORMAT = 5;
 
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
@@ -26,8 +28,6 @@ export type SolcError = {
   message: string;
   sourceLocation?: { file: string; start: number };
 };
-
-export type Compiled = { abi: Abi; bytecode: Hex; deployedBytecode: Hex };
 
 type Solc = {
   version(): string;
@@ -53,13 +53,12 @@ type SolcOutput = {
   contracts?: Record<string, Record<string, { abi: Abi; evm: { bytecode: Bytecode; deployedBytecode: Bytecode } }>>;
 };
 
-/** A cache entry: one contract, and the footprint of its unit's imports. */
-type Entry = { imports: string; compiled: Compiled };
+type CacheEntry = { importsFootprint: string; compiled: BuiltContract };
 
 const require = createRequire(import.meta.url);
 let loaded: Solc | undefined;
 
-const missing = (cause: unknown) =>
+const solcMissingError = (cause: unknown) =>
   new Error(
     `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@"${SOLC_RANGE}" as a devDependency.`,
     { cause },
@@ -72,15 +71,15 @@ export const toolchain = {
     try {
       return (JSON.parse(fs.readFileSync(require.resolve("solc/package.json"), "utf8")) as { version: string }).version;
     } catch (cause) {
-      throw missing(cause);
+      throw solcMissingError(cause);
     }
   },
   /** The compiler, loaded on the first cache miss. */
-  load(): Solc {
+  loadOnce(): Solc {
     try {
       loaded ??= require("solc");
     } catch (cause) {
-      throw missing(cause);
+      throw solcMissingError(cause);
     }
     return loaded!;
   },
@@ -88,8 +87,7 @@ export const toolchain = {
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** Reads a file, or nothing if it can't. */
-const read = (file: string) => {
+const tryRead = (file: string) => {
   try {
     return fs.readFileSync(file, "utf8");
   } catch {
@@ -97,8 +95,7 @@ const read = (file: string) => {
   }
 };
 
-/** `source` without its comments, strings kept, so only real code is searched for imports. */
-function code(source: string): string {
+function stripComments(source: string): string {
   let out = "";
   for (let i = 0; i < source.length; ) {
     const c = source[i]!;
@@ -148,10 +145,10 @@ export function importGraph(roots: Record<string, string>): { files: Record<stri
   const queue = Object.keys(roots);
   for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
     if (file in files) continue;
-    const source = roots[file] ?? read(file);
+    const source = roots[file] ?? tryRead(file);
     if (source === undefined) continue;
     files[file] = source;
-    for (const [, spec] of code(source).matchAll(/\bimport\s+[^;"']*?["']([^"']+)["'][^;]*;/g)) {
+    for (const [, spec] of stripComments(source).matchAll(/\bimport\s+[^;"']*?["']([^"']+)["'][^;]*;/g)) {
       const relative = spec!.startsWith("./") || spec!.startsWith("../");
       const imported =
         relative || path.isAbsolute(spec!) ? path.resolve(path.dirname(file), spec!) : resolveImport(file, spec!);
@@ -167,9 +164,9 @@ export function importGraph(roots: Record<string, string>): { files: Record<stri
 const remappings = (edges: readonly Edge[]) => edges.map(([importer, spec, file]) => `${importer}:${spec}=${file}`);
 
 /** solc's import callback: with the remappings, every unit is an absolute path. */
-const reader = (files: Record<string, string>) => ({
+const importCallback = (files: Record<string, string>) => ({
   import(unit: string): { contents: string } | { error: string } {
-    const contents = files[unit] ?? read(unit);
+    const contents = files[unit] ?? tryRead(unit);
     return contents === undefined ? { error: `cannot read ${unit}` } : { contents };
   },
 });
@@ -184,34 +181,33 @@ const footprint = ({ files, edges }: { files: Record<string, string>; edges: Edg
   );
 
 /**
- * Returns each of `contracts` by `file:name`, compiling `sources` (absolute path to content) as
+ * Returns each of `targets` by `file:name`, compiling `sources` (absolute path to content) as
  * needed. Every contract has its own cache entry, keyed by the compiler, the settings and its unit's
- * source, and valid while its unit's imports resolve to the same files, unchanged. The misses compile together, in
- * one solc pass that reads their imports from disk. On failure, `sources` holds every unit solc saw,
- * so errors can be placed.
+ * source, and valid while its unit's imports resolve to the same files, unchanged. The misses compile
+ * together, in one solc pass that reads their imports from disk. On failure, `sources` holds every
+ * unit solc saw, so errors can be placed.
  */
 export function compile(
   sources: Record<string, string>,
-  contracts: readonly { file: string; name: string; root: string }[],
+  targets: readonly { file: string; name: string; root: string }[],
   { cacheDir, evmVersion = "cancun" }: { cacheDir: string; evmVersion?: string | undefined },
-): { compiled: Record<string, Compiled> } | { errors: SolcError[]; sources: Record<string, string> } {
+): { compiled: Record<string, BuiltContract> } | { errors: SolcError[]; sources: Record<string, string> } {
   const settings = { ...SETTINGS, evmVersion };
-  const entryOf = ({ file, name }: { file: string; name: string }) =>
+  const cacheFileOf = ({ file, name }: { file: string; name: string }) =>
     path.join(
       cacheDir,
       `${hash(JSON.stringify([CACHE_FORMAT, toolchain.version(), settings, file, name, sources[file]]))}.json`,
     );
-  // Each unit's imports, every bare one resolved from the file importing it.
   const graphs = new Map<string, ReturnType<typeof importGraph>>();
   const graphOf = (file: string) => {
     if (!graphs.has(file)) graphs.set(file, importGraph({ [file]: sources[file]! }));
     return graphs.get(file)!;
   };
-  const compiled: Record<string, Compiled> = {};
-  const misses = contracts.filter((contract) => {
+  const compiled: Record<string, BuiltContract> = {};
+  const misses = targets.filter((contract) => {
     try {
-      const entry: Entry = JSON.parse(fs.readFileSync(entryOf(contract), "utf8"));
-      if (entry.imports !== footprint(graphOf(contract.file), contract.file)) return true;
+      const entry: CacheEntry = JSON.parse(fs.readFileSync(cacheFileOf(contract), "utf8"));
+      if (entry.importsFootprint !== footprint(graphOf(contract.file), contract.file)) return true;
       compiled[`${contract.file}:${contract.name}`] = entry.compiled;
       return false;
     } catch {
@@ -220,7 +216,7 @@ export function compile(
   });
   if (misses.length === 0) return { compiled };
 
-  const solc = toolchain.load();
+  const solc = toolchain.loadOnce();
   const files = Object.assign({}, ...misses.map(({ file }) => graphOf(file).files));
   const outputSelection: Record<string, Record<string, string[]>> = {};
   for (const { file, name } of misses)
@@ -243,7 +239,7 @@ export function compile(
       remappings: [...new Set(remappings(misses.flatMap(({ file }) => graphOf(file).edges)))],
     },
   };
-  const output: SolcOutput = JSON.parse(solc.compile(JSON.stringify(input), reader(files)));
+  const output: SolcOutput = JSON.parse(solc.compile(JSON.stringify(input), importCallback(files)));
   const errors = (output.errors ?? []).filter((error) => error.severity === "error");
   if (errors.length > 0) return { errors, sources: { ...sources, ...files } };
 
@@ -263,8 +259,8 @@ export function compile(
   for (const contract of misses) {
     const { file, name } = contract;
     const found = output.contracts![file]![name]!;
-    const entry: Entry = {
-      imports: footprint(graphOf(file), file),
+    const entry: CacheEntry = {
+      importsFootprint: footprint(graphOf(file), file),
       compiled: {
         abi: found.abi,
         bytecode: `0x${found.evm.bytecode.object}`,
@@ -273,58 +269,60 @@ export function compile(
     };
     compiled[`${file}:${name}`] = entry.compiled;
     // Renamed into place, so a concurrent build never reads half an entry.
-    const temporary = `${entryOf(contract)}.${process.pid}.tmp`;
+    const temporary = `${cacheFileOf(contract)}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(entry));
-    fs.renameSync(temporary, entryOf(contract));
+    fs.renameSync(temporary, cacheFileOf(contract));
   }
   return { compiled };
 }
 
 /**
  * The structs `file` declares, at file level or in its contracts, by canonical name (`Flow`,
- * `IMarkets.Market`): each member's name and type as solc writes it. Cached like a compiled unit, so
+ * `IMarkets.Market`): each member's type, as solc writes it, and name. Cached like a compiled unit, so
  * a warm build doesn't load the compiler.
  */
-export function structsIn(file: string, cacheDir: string): Record<string, [field: string, type: string][]> {
-  const content = read(file);
+export function structsIn(file: string, cacheDir: string): Record<string, StructField[]> {
+  const content = tryRead(file);
   if (content === undefined) throw new Error(`cannot read ${path.relative(process.cwd(), file)}`);
-  const cached = path.join(cacheDir, `${hash(JSON.stringify([toolchain.version(), "structs", file, content]))}.json`);
+  const cacheFile = path.join(
+    cacheDir,
+    `${hash(JSON.stringify([CACHE_FORMAT, toolchain.version(), "structs", file, content]))}.json`,
+  );
   const graph = importGraph({ [file]: content });
   try {
-    const entry: { imports: string; structs: Record<string, [string, string][]> } = JSON.parse(
-      fs.readFileSync(cached, "utf8"),
+    const entry: { importsFootprint: string; structs: Record<string, StructField[]> } = JSON.parse(
+      fs.readFileSync(cacheFile, "utf8"),
     );
-    if (entry.imports === footprint(graph, file)) return entry.structs;
+    if (entry.importsFootprint === footprint(graph, file)) return entry.structs;
   } catch {}
 
   const output: SolcOutput = JSON.parse(
-    toolchain.load().compile(
+    toolchain.loadOnce().compile(
       JSON.stringify({
         language: "Solidity",
         sources: { [file]: { content } },
         settings: { outputSelection: { "*": { "": ["ast"] } }, remappings: remappings(graph.edges) },
       }),
-      reader(graph.files),
+      importCallback(graph.files),
     ),
   );
   const error = (output.errors ?? []).find((error) => error.severity === "error");
   if (error) throw new Error(`${path.relative(process.cwd(), file)}: ${error.message}`);
-  const structs: Record<string, [string, string][]> = {};
+  const structs: Record<string, StructField[]> = {};
   const collect = (nodes: readonly AstNode[]) => {
     for (const node of nodes) {
       if (node.nodeType === "ContractDefinition") collect(node.nodes ?? []);
       if (node.nodeType === "StructDefinition")
         structs[node.canonicalName!] = (node.members ?? []).map((member) => [
-          member.name,
           member.typeDescriptions.typeString,
+          member.name,
         ]);
     }
   };
   collect(output.sources?.[file]?.ast.nodes ?? []);
-  const imports = footprint(graph, file);
   fs.mkdirSync(cacheDir, { recursive: true });
-  const temporary = `${cached}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify({ imports, structs }));
-  fs.renameSync(temporary, cached);
+  const temporary = `${cacheFile}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify({ importsFootprint: footprint(graph, file), structs }));
+  fs.renameSync(temporary, cacheFile);
   return structs;
 }

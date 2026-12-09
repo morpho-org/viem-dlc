@@ -39,24 +39,28 @@ export function sitesOf({ stack, strings }: Definition): (Site | undefined)[] {
   } catch {}
   if (!site || text === undefined) return strings.map(() => site);
   const source = text;
-  const end = (i: number) => (i === strings.length - 1 ? "`" : "${");
-  const reported =
+  const delimiterAfter = (i: number) => (i === strings.length - 1 ? "`" : "${");
+  const callOffset =
     source
       .split("\n")
       .slice(0, site.line - 1)
       .join("\n").length + site.column;
-  const first = `\`${strings[0]}${end(0)}`;
-  let at = -1;
-  for (let found = source.indexOf(first); found >= 0; found = source.indexOf(first, found + 1))
-    if (at < 0 || Math.abs(found - reported) < Math.abs(at - reported)) at = found;
-  if (at < 0) return strings.map(() => site);
-  at += 1;
+  const firstString = `\`${strings[0]}${delimiterAfter(0)}`;
+  let offset = -1;
+  for (
+    let candidate = source.indexOf(firstString);
+    candidate >= 0;
+    candidate = source.indexOf(firstString, candidate + 1)
+  )
+    if (offset < 0 || Math.abs(candidate - callOffset) < Math.abs(offset - callOffset)) offset = candidate;
+  if (offset < 0) return strings.map(() => site);
+  offset += 1;
   return strings.map((string, i) => {
-    if (at < 0) return undefined;
-    if (i > 0) at = source.indexOf(string + end(i), at);
-    if (at < 0) return undefined;
-    const found = { file: site.file, ...position(source.slice(0, at)) };
-    at += string.length;
+    if (offset < 0) return undefined;
+    if (i > 0) offset = source.indexOf(string + delimiterAfter(i), offset);
+    if (offset < 0) return undefined;
+    const found = { file: site.file, ...position(source.slice(0, offset)) };
+    offset += string.length;
     return found;
   });
 }

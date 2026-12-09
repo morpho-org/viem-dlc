@@ -14,6 +14,7 @@ import { buildLenses } from "../../src/solidity/build/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type ContractSource, contract, type LensSource, type Struct, struct, view } from "../../src/solidity/index.js";
 
+import { tokenAbi, vaultAbi } from "./fixtures/author/src/abis.ts";
 import {
   adaptersOf,
   balancesOf,
@@ -28,19 +29,21 @@ import {
   splitOf,
   timelockOf,
 } from "./fixtures/author/src/lenses.ts";
-import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
 import { TSC } from "./helpers/author.js";
 
-const OUT = "test/solidity/.generated/emit";
-/** The fixture's lenses build into `OUT`, and this file's into `LOCAL`: a build takes one module's. */
-const LOCAL = `${OUT}-local`;
+const OUT_DIR = "test/solidity/.generated/emit";
+/** The fixture's lenses build into `OUT_DIR`, and this file's into `LOCAL_OUT_DIR`: a build takes one module's. */
+const LOCAL_OUT_DIR = `${OUT_DIR}-local`;
 const solidity = (name: string) =>
-  fs.readFileSync(fs.existsSync(`${OUT}/${name}.sol`) ? `${OUT}/${name}.sol` : `${LOCAL}/${name}.sol`, "utf8");
+  fs.readFileSync(
+    fs.existsSync(`${OUT_DIR}/${name}.sol`) ? `${OUT_DIR}/${name}.sol` : `${LOCAL_OUT_DIR}/${name}.sol`,
+    "utf8",
+  );
 const Position = struct("Position { uint256 shares; uint256 assets; }");
 const Leg = struct("Leg { address token; uint256 amount; }");
 
 /** A lens whose body is a string, for lenses the tests only build or refuse. */
-const lens = (
+const stringLens = (
   signature: string,
   using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>,
   body = "return 0;",
@@ -51,47 +54,46 @@ const lens = (
       : `${signature} returns (uint256)`) as "f(uint256 x) returns (uint256)",
   ).using(using)(Object.assign([body], { raw: [body] }) as unknown as TemplateStringsArray) as LensSource;
 
-const answer = lens("answerOf(uint256 x)", {}, "return x + 42;");
-/** Copies of fixture roots, for builds of this file's lenses: a build takes one module's. */
-const shares = lens("sharesOf(address owner)", { vault: vaultAbi }, "return vault.balanceOf(owner);");
+const answer = stringLens("answerOf(uint256 x)", {}, "return x + 42;");
+const shares = stringLens("sharesOf(address owner)", { vault: vaultAbi }, "return vault.balanceOf(owner);");
 const Vault = contract("./fixtures/author/src/contracts/IVault.sol");
 
 describe("emitted source", () => {
   const artifacts = {
-    ...buildNamespace({ positionOf, splitOf, balancesOf, legsOf, adaptersOf, timelockOf, marketOf, flowOf }, OUT),
+    ...buildNamespace({ positionOf, splitOf, balancesOf, legsOf, adaptersOf, timelockOf, marketOf, flowOf }, OUT_DIR),
     ...buildNamespace(
       {
-        shared: lens(
+        shared: stringLens(
           "sharedOf(address owner)",
           { first: sharesOf, second: sharesOf },
           "return first(owner) + second(owner);",
         ),
-        pair: lens(
+        pair: stringLens(
           "pairOf(address owner)",
           { vault: vaultAbi, source: vaultAbi, here: sharesOf, there: sharesOf.using({ vault: "source" }) },
           "return here(owner) + there(owner);",
         ),
-        inherited: lens("inheritedOf(address owner)", { sharesOf }, "return sharesOf(owner) * 2;"),
-        ratio: lens(
+        inherited: stringLens("inheritedOf(address owner)", { sharesOf }, "return sharesOf(owner) * 2;"),
+        ratio: stringLens(
           "ratioOf(address owner)",
           { vault: vaultAbi, token: tokenAbi },
           "return vault.balanceOf(owner) / token.balanceOf(owner);",
         ),
-        ordered: lens(
+        ordered: stringLens(
           "orderedOf(address owner) returns (Ordered)",
           { Ordered: struct("Ordered { uint256 z; address a; bool m; }"), vault: vaultAbi },
           "return Ordered({ z: vault.balanceOf(owner), a: owner, m: true });",
         ),
         answer,
         // An export, its contract and its entry point can share a name, and authors can use names like generated ones.
-        balanceOf: lens("balanceOf(address owner)", { vault: vaultAbi }, "return vault.balanceOf(owner);"),
-        Position: lens(
+        balanceOf: stringLens("balanceOf(address owner)", { vault: vaultAbi }, "return vault.balanceOf(owner);"),
+        Position: stringLens(
           "positionOf(address slot0) returns (Position)",
           { Position, I0: vaultAbi, Lens: vaultAbi },
           "uint256 shares = I0.balanceOf(slot0); return Position(shares, Lens.convertToAssets(shares));",
         ),
       },
-      LOCAL,
+      LOCAL_OUT_DIR,
     ),
   };
 
@@ -186,7 +188,7 @@ describe("emitted source", () => {
   ] as const)("names %s's output in its ABI and declarations as its signature does", (name, output, type) => {
     expect(artifacts[name].abi.find((item) => item.type === "function")).toMatchObject({ outputs: [{ name: output }] });
     const declaration = fs
-      .readFileSync(`${OUT}/index.d.ts`, "utf8")
+      .readFileSync(`${OUT_DIR}/index.d.ts`, "utf8")
       .split("\n")
       .find((line) => line.startsWith(`export declare const ${name}:`));
     expect(declaration).toContain(
@@ -207,7 +209,7 @@ describe("emitted source", () => {
   });
 
   it("emits a typed module for #lenses", () => {
-    const declarations = fs.readFileSync(`${OUT}/index.d.ts`, "utf8");
+    const declarations = fs.readFileSync(`${OUT_DIR}/index.d.ts`, "utf8");
     // Each lens is typed by its entry point's ABI, as solc wrote it, and its slots.
     expect(declarations).toMatch(
       /^export declare const splitOf: \$Lens<\{ readonly "inputs": readonly \[\{ readonly "internalType": "address"; readonly "name": "owner"; readonly "type": "address" \}\]; .*readonly "name": "splitOf"; .*\}, "source" \| "vault">;$/m,
@@ -218,32 +220,34 @@ describe("emitted source", () => {
     expect(solidity("balancesOf")).toContain(
       "  function balancesOf(Key memory key) external view returns (Balances memory) {",
     );
-    expect(fs.readFileSync(`${LOCAL}/index.d.ts`, "utf8")).toMatch(
+    expect(fs.readFileSync(`${LOCAL_OUT_DIR}/index.d.ts`, "utf8")).toMatch(
       /^export declare const answer: \$Lens<\{ .*readonly "name": "answerOf"; .*\}, never>;$/m,
     );
-    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = \$compiled\(\{"abi":.*\}\);$/m);
-    expect(JSON.parse(fs.readFileSync(`${OUT}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
+    expect(fs.readFileSync(`${OUT_DIR}/index.js`, "utf8")).toMatch(
+      /^export const splitOf = \$compiled\(\{"abi":.*\}\);$/m,
+    );
+    expect(JSON.parse(fs.readFileSync(`${OUT_DIR}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
 });
 
 describe("what builds and what doesn't", () => {
   const build = <const lenses extends Parameters<typeof buildNamespace>[0]>(lenses: lenses) =>
-    buildNamespace(lenses, `${OUT}-refused`);
+    buildNamespace(lenses, `${OUT_DIR}-refused`);
   /** Reverses the key order of every object, at every level. */
-  const permute = (value: unknown): unknown =>
+  const reverseKeys = (value: unknown): unknown =>
     Array.isArray(value)
-      ? value.map(permute)
+      ? value.map(reverseKeys)
       : typeof value === "object" && value !== null
         ? Object.fromEntries(
             Object.entries(value)
               .reverse()
-              .map(([key, field]) => [key, permute(field)]),
+              .map(([key, field]) => [key, reverseKeys(field)]),
           )
         : value;
-  const permuted = permute(vaultAbi) as typeof vaultAbi;
+  const keysReversed = reverseKeys(vaultAbi) as typeof vaultAbi;
 
   it("permutes key order at every level, for the merge below", () => {
-    const market = permuted.find((item) => item.type === "function" && item.name === "market");
+    const market = keysReversed.find((item) => item.type === "function" && item.name === "market");
     expect([Object.keys(market!)[0], Object.keys(market!.outputs[0].components[0])[0]]).toEqual([
       "outputs",
       "components",
@@ -253,7 +257,7 @@ describe("what builds and what doesn't", () => {
   it.each([
     [
       "ABIs that differ only in key order",
-      { vault: permuted, sharesOf },
+      { vault: keysReversed, sharesOf },
       "return sharesOf(owner) + vault.balanceOf(owner);",
       ["vault"],
     ],
@@ -305,18 +309,18 @@ describe("what builds and what doesn't", () => {
       "wideOf(uint256 x) returns (Wide)",
     ],
   ])("builds %s", (_, using, body, slots, signature = "builtOf(address owner)") => {
-    expect(build({ built: lens(signature, using, body) }).built.slots).toEqual(slots);
+    expect(build({ built: stringLens(signature, using, body) }).built.slots).toEqual(slots);
   });
 
   it("composes chained renames like a single one", () => {
     const body = "return sharesOf(owner) + vault.balanceOf(owner);";
     const { single, chained } = build({
-      single: lens(
+      single: stringLens(
         "renamedOf(address owner)",
         { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "source" }) },
         body,
       ),
-      chained: lens(
+      chained: stringLens(
         "renamedOf(address owner)",
         { vault: vaultAbi, sharesOf: sharesOf.using({ vault: "x" }).using({ x: "source" }) },
         body,
@@ -327,7 +331,7 @@ describe("what builds and what doesn't", () => {
   });
 
   const cyclic: Record<string, LensSource> = {};
-  const loop = lens("loopOf(address owner)", cyclic, "return again(owner);");
+  const loop = stringLens("loopOf(address owner)", cyclic, "return again(owner);");
   cyclic.again = loop;
 
   it.each([
@@ -335,7 +339,7 @@ describe("what builds and what doesn't", () => {
     [
       "one struct name with two layouts",
       {
-        conflict: lens("conflictOf(address owner) returns (Position)", {
+        conflict: stringLens("conflictOf(address owner) returns (Position)", {
           Position: struct("Position { uint256 shares; }"),
           positionOf,
         }),
@@ -344,18 +348,18 @@ describe("what builds and what doesn't", () => {
     ],
     [
       "a parent and child slot with different ABIs",
-      { mixed: lens("mixedOf(address owner)", { vault: tokenAbi, sharesOf }) },
+      { mixed: stringLens("mixedOf(address owner)", { vault: tokenAbi, sharesOf }) },
       "mixed: slot vault has two different ABIs in mixedOf(address owner)",
     ],
     [
       "a slot that is a contract in one lens and an ABI in another",
-      { typed: lens("typedOf(address owner)", { vault: vaultAbi, legsOf }) },
+      { typed: stringLens("typedOf(address owner)", { vault: vaultAbi, legsOf }) },
       "typed: slot vault has two different ABIs in typedOf(address owner)",
     ],
     [
       "two contracts of one name from different files",
       {
-        twins: lens("twinsOf(address owner)", {
+        twins: stringLens("twinsOf(address owner)", {
           vault: IVault,
           other: contract("./fixtures/author/src/contracts/MetadataLib.sol", "IVault"),
         }),
@@ -365,9 +369,9 @@ describe("what builds and what doesn't", () => {
     [
       "two children's slots with different ABIs",
       {
-        siblings: lens("siblingsOf(address owner)", {
+        siblings: stringLens("siblingsOf(address owner)", {
           sharesOf,
-          tokens: lens("tokensOf(address owner)", { vault: tokenAbi }),
+          tokens: stringLens("tokensOf(address owner)", { vault: tokenAbi }),
         }),
       },
       "siblings: slot vault has two different ABIs in siblingsOf(address owner)",
@@ -375,7 +379,7 @@ describe("what builds and what doesn't", () => {
     [
       "a renamed slot whose ABI differs from the parent's",
       {
-        conflicting: lens("conflictingOf(address owner)", {
+        conflicting: stringLens("conflictingOf(address owner)", {
           source: tokenAbi,
           sharesOf: sharesOf.using({ vault: "source" }),
         }),
@@ -385,7 +389,7 @@ describe("what builds and what doesn't", () => {
     [
       "a rename of a slot the child doesn't have",
       {
-        unknown: lens("unknownOf(address owner)", {
+        unknown: stringLens("unknownOf(address owner)", {
           vault: vaultAbi,
           // @ts-expect-error sharesOf has no slot named nope
           sharesOf: sharesOf.using({ nope: "vault" }),
@@ -396,7 +400,7 @@ describe("what builds and what doesn't", () => {
     [
       "a .using value that is neither an ABI nor a lens",
       {
-        captured: lens("capturedOf(address owner)", {
+        captured: stringLens("capturedOf(address owner)", {
           // @ts-expect-error .using takes ABIs and source lenses
           other: { address: "0x01", abi: vaultAbi },
         }),
@@ -406,7 +410,7 @@ describe("what builds and what doesn't", () => {
     [
       "a struct whose layout differs from its declaration",
       {
-        mismatched: lens("mismatchedOf(bytes32 id) returns (Market)", {
+        mismatched: stringLens("mismatchedOf(bytes32 id) returns (Market)", {
           Market: struct("Market { bytes32 id; uint256 x; }").from(IMarkets),
         }),
       },
@@ -415,7 +419,7 @@ describe("what builds and what doesn't", () => {
     [
       "a declared struct whose field is a struct the lens declares",
       {
-        nested: lens("nestedOf(bytes32 id) returns (Market)", {
+        nested: stringLens("nestedOf(bytes32 id) returns (Market)", {
           Market: struct("Market { bytes32 id; Params[] params; Flow last; }").from(IMarkets),
           Params: struct("Params { address loan; uint256 lltv; }"),
           Flow: struct("Flow { address from; uint256 amount; }").from(IMarkets),
@@ -426,7 +430,7 @@ describe("what builds and what doesn't", () => {
     [
       "a struct its contract's file doesn't declare",
       {
-        undeclared: lens("undeclaredOf(uint256 x) returns (Nope)", {
+        undeclared: stringLens("undeclaredOf(uint256 x) returns (Nope)", {
           Nope: struct("Nope { uint256 x; }").from(IMarkets),
         }),
       },
@@ -435,7 +439,7 @@ describe("what builds and what doesn't", () => {
     [
       "a copy of a declared struct, as solc does: .from is what returns it as it is",
       {
-        copied: lens(
+        copied: stringLens(
           "copiedOf(bytes32 id) returns (Market)",
           {
             Market: struct("Market { bytes32 id; Params[] params; Flow last; }"),
@@ -469,18 +473,18 @@ describe("what builds and what doesn't", () => {
         "interface IRight { struct Config { uint256 x; } function right() external view returns (Config memory); }\n",
     );
     const [ILeft, IRight] = [contract(file, "ILeft"), contract(file, "IRight")];
-    const leftOf = lens(
+    const leftOf = stringLens(
       "leftOf(uint256 x) returns (Config)",
       { Config: struct("Config { uint256 x; }").from(ILeft), left: ILeft },
       "return left.left();",
     );
-    const rightOf = lens(
+    const rightOf = stringLens(
       "rightOf(uint256 x) returns (Config)",
       { Config: struct("Config { uint256 x; }").from(IRight), right: IRight },
       "return right.right();",
     );
     const sharedVia = (side: ContractSource) =>
-      lens(
+      stringLens(
         "sharedOf(uint256 x) returns (Shared)",
         { Shared: struct("Shared { uint256 y; }").from(side) },
         "return Shared(x);",
@@ -489,7 +493,7 @@ describe("what builds and what doesn't", () => {
 
     expect(() =>
       buildNamespace(
-        { both: lens("bothOf(uint256 x)", { leftOf, rightOf }, "return leftOf(x).x + rightOf(x).x;") },
+        { both: stringLens("bothOf(uint256 x)", { leftOf, rightOf }, "return leftOf(x).x + rightOf(x).x;") },
         path.join(dir, "both"),
         options,
       ),
@@ -499,7 +503,7 @@ describe("what builds and what doesn't", () => {
     expect(
       buildNamespace(
         {
-          twice: lens(
+          twice: stringLens(
             "twiceOf(uint256 x)",
             { a: sharedVia(ILeft), b: sharedVia(IRight), leftOf },
             "return a(x).y + b(x).y + leftOf(x).x;",
@@ -523,7 +527,7 @@ describe("what builds and what doesn't", () => {
     expect(() => build({ broken })).toThrow(
       `broken: solc rejected the lens\n  test/solidity/emit.test.ts:${line}:${column}: TypeError: Member "convertToAsset" not found`,
     );
-    expect(fs.readFileSync(`${OUT}-refused/broken.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
+    expect(fs.readFileSync(`${OUT_DIR}-refused/broken.sol`, "utf8")).toContain("vault.convertToAsset(shares)");
   });
 
   it("maps a solc error after a substitution to the author file and line", () => {
@@ -565,23 +569,24 @@ describe("what builds and what doesn't", () => {
     ["storage", () => view("f(uint256 x) returns (bytes storage b)"), /drop the data location/],
     [
       "a struct the signature names but .using doesn't hold",
-      () => lens("f(Key key)", {}),
+      () => stringLens("f(Key key)", {}),
       "f(Key key) returns (uint256): struct Key, which the signature names, isn't in .using",
     ],
     [
       "a struct another struct names but .using doesn't hold",
-      () => lens("f(uint256 x) returns (Balances)", { Balances: struct("Balances { uint256 total; Leg[] legs; }") }),
+      () =>
+        stringLens("f(uint256 x) returns (Balances)", { Balances: struct("Balances { uint256 total; Leg[] legs; }") }),
       "f(uint256 x) returns (Balances): struct Leg, which Balances names, isn't in .using",
     ],
-    ["a type abitype doesn't know", () => lens("f(uint7 x)", {}), /^f\(uint7 x\) returns \(uint256\): /],
+    ["a type abitype doesn't know", () => stringLens("f(uint7 x)", {}), /^f\(uint7 x\) returns \(uint256\): /],
     [
       "a struct under another name in .using",
-      () => lens("f(uint256 x)", { Other: Position }),
+      () => stringLens("f(uint256 x)", { Other: Position }),
       "f(uint256 x) returns (uint256): .using({ Other }) names struct Position",
     ],
     [
       "a .using name with $",
-      () => lens("f(uint256 x)", { $I0: answer }),
+      () => stringLens("f(uint256 x)", { $I0: answer }),
       /\.using\(\{ \$I0 \}\) is not a name without \$/,
     ],
     [
@@ -602,18 +607,18 @@ describe("what builds and what doesn't", () => {
 });
 
 describe("buildLenses", () => {
-  const out = `${OUT}-module`;
+  const outDir = `${OUT_DIR}-module`;
   const module = new URL("./fixtures/author/src/lenses.ts", import.meta.url);
 
   it("builds the module it imports, re-exports from several files included, and maps it in source.d.cts", async () => {
-    fs.rmSync(out, { recursive: true, force: true });
-    const artifacts = await buildLenses(module, out);
+    fs.rmSync(outDir, { recursive: true, force: true });
+    const artifacts = await buildLenses(module, outDir);
 
     // The barrel re-exports lenses from markets.ts and vaults.ts.
     expect(Object.keys(artifacts)).toEqual(
       expect.arrayContaining(["marketOf", "MockMarkets", "sharesOf", "MockVault"]),
     );
-    expect(fs.readFileSync(`${out}/source.d.cts`, "utf8")).toBe(
+    expect(fs.readFileSync(`${outDir}/source.d.cts`, "utf8")).toBe(
       [
         "// Generated by buildLenses. Do not edit.",
         "// What #lenses is under the lens-source condition: the built types of the lenses module, before any build.",
@@ -626,11 +631,11 @@ describe("buildLenses", () => {
         "",
       ].join("\n"),
     );
-    expect(fs.readFileSync(`${out}/index.js`, "utf8")).toMatch(/^\/\/ files: \[.*"source\.d\.cts"\]$/m);
-    await expect(buildLenses(fileURLToPath(module), out, { check: true })).resolves.toEqual(artifacts);
-    fs.writeFileSync(`${out}/source.d.cts`, "export {};\n");
-    await expect(buildLenses(module, out, { check: true })).rejects.toThrow(
-      `the lenses in ${out} are out of date; build them again:\n  stale: ${out}/source.d.cts`,
+    expect(fs.readFileSync(`${outDir}/index.js`, "utf8")).toMatch(/^\/\/ files: \[.*"source\.d\.cts"\]$/m);
+    await expect(buildLenses(fileURLToPath(module), outDir, { check: true })).resolves.toEqual(artifacts);
+    fs.writeFileSync(`${outDir}/source.d.cts`, "export {};\n");
+    await expect(buildLenses(module, outDir, { check: true })).rejects.toThrow(
+      `the lenses in ${outDir} are out of date; build them again:\n  stale: ${outDir}/source.d.cts`,
     );
   });
 });
@@ -638,10 +643,10 @@ describe("buildLenses", () => {
 describe("contracts", () => {
   const file = "test/solidity/fixtures/author/src/contracts/MockVault.sol";
   const artifacts = {
-    ...buildNamespace({ MockVault, IVault }, `${OUT}-contracts`),
+    ...buildNamespace({ MockVault, IVault }, `${OUT_DIR}-contracts`),
     ...buildNamespace(
       { ViaUrl: contract(new URL("./fixtures/author/src/contracts/IVault.sol", import.meta.url), "IVault") },
-      `${OUT}-contracts-url`,
+      `${OUT_DIR}-contracts-url`,
     ),
   };
 
@@ -662,10 +667,10 @@ describe("contracts", () => {
       expect.stringMatching(/^0x60/),
     ]);
     expect(artifacts.ViaUrl).toEqual(artifacts.IVault);
-    expect(fs.readFileSync(`${OUT}-contracts/index.d.ts`, "utf8")).toContain(
+    expect(fs.readFileSync(`${OUT_DIR}-contracts/index.d.ts`, "utf8")).toContain(
       'export declare const IVault: { readonly abi: readonly [{ readonly "inputs": readonly []; readonly "name": "adapters";',
     );
-    expect(fs.readFileSync(`${OUT}-contracts/index.js`, "utf8")).toMatch(
+    expect(fs.readFileSync(`${OUT_DIR}-contracts/index.js`, "utf8")).toMatch(
       /^export const MockVault = \{"abi":\[.*\],"bytecode":"0x.*","deployedBytecode":"0x.*"\};$/m,
     );
   });
@@ -682,7 +687,7 @@ describe("contracts", () => {
       "Missing: cannot read test/solidity/fixtures/author/src/contracts/Nope.sol",
     ],
   ])("refuses %s", (_, lenses, message) => {
-    expect(() => buildNamespace(lenses, `${OUT}-contracts-refused`)).toThrow(message);
+    expect(() => buildNamespace(lenses, `${OUT_DIR}-contracts-refused`)).toThrow(message);
   });
 
   it("refuses a public library call, which would need linking, naming the library and the export", () => {
@@ -712,14 +717,14 @@ describe("contracts", () => {
 
 describe("cache", () => {
   it("doesn't load solc when every unit is cached", () => {
-    const out = `${OUT}-warm`;
+    const outDir = `${OUT_DIR}-warm`;
     const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-warm-"));
-    buildNamespace({ sharesOf: shares, answer }, out, { cacheDir });
-    const load = vi.spyOn(toolchain, "load");
+    buildNamespace({ sharesOf: shares, answer }, outDir, { cacheDir });
+    const load = vi.spyOn(toolchain, "loadOnce");
     try {
-      buildNamespace({ sharesOf: shares, answer }, out, { cacheDir });
+      buildNamespace({ sharesOf: shares, answer }, outDir, { cacheDir });
       expect(load).not.toHaveBeenCalled();
-      buildNamespace({ sharesOf: shares, answer: lens("answerOf(uint256 x)", {}, "return x + 44;") }, out, {
+      buildNamespace({ sharesOf: shares, answer: stringLens("answerOf(uint256 x)", {}, "return x + 44;") }, outDir, {
         cacheDir,
       });
       expect(load).toHaveBeenCalledOnce();
@@ -843,7 +848,7 @@ describe("cache", () => {
     const Uses = contract(path.join(dir, "contracts/Uses.sol"));
     const lenses = (n: number) => ({
       valueOf: view("valueOf(uint256 x) returns (uint256)").using({})`return ${Uses}.value() + x;`,
-      pairOf: lens(
+      pairOf: stringLens(
         "pairOf(uint256 x) returns (Pair)",
         { Pair: struct(`Pair { uint256[${n}] values; }`).from(Uses) },
         "Pair memory p; return p;",
@@ -875,9 +880,13 @@ describe("cache", () => {
     const User = contract(path.join(dir, "User.sol"));
     const viaUser = view("viaOf(uint256 x) returns (uint256)").using({})`return ${User}.f(x);`;
     const build = (plain: string) =>
-      buildNamespace({ viaUser, plain: lens("plainOf(uint256 x)", {}, plain), IVault: Vault }, path.join(dir, "out"), {
-        cacheDir: path.join(dir, "cache"),
-      });
+      buildNamespace(
+        { viaUser, plain: stringLens("plainOf(uint256 x)", {}, plain), IVault: Vault },
+        path.join(dir, "out"),
+        {
+          cacheDir: path.join(dir, "cache"),
+        },
+      );
     const compile = solc.compile.bind(solc);
     const passes: string[][] = [];
     const spy = vi.spyOn(solc, "compile").mockImplementation((input, callbacks) => {
@@ -895,7 +904,7 @@ describe("cache", () => {
       expect(warm).toEqual(cold);
       // A unit compiled alone gives the bytecode it gives in a batch.
       expect(
-        buildNamespace({ plain: lens("plainOf(uint256 x)", {}, "return x;") }, path.join(dir, "alone"), {
+        buildNamespace({ plain: stringLens("plainOf(uint256 x)", {}, "return x;") }, path.join(dir, "alone"), {
           cacheDir: path.join(dir, "alone-cache"),
         }).plain,
       ).toEqual(cold.plain);
@@ -906,44 +915,44 @@ describe("cache", () => {
 });
 
 describe("check", () => {
-  const out = `${OUT}-check`;
+  const outDir = `${OUT_DIR}-check`;
   const report = (...lines: string[]) =>
-    [`the lenses in ${out} are out of date; build them again:`, ...lines.map((line) => `  ${line}`)].join("\n");
+    [`the lenses in ${outDir} are out of date; build them again:`, ...lines.map((line) => `  ${line}`)].join("\n");
 
   it("passes on an unchanged tree from any working directory, and names stale and missing files without writing", () => {
-    fs.rmSync(out, { recursive: true, force: true });
-    buildNamespace({ sharesOf: shares, answer }, out);
+    fs.rmSync(outDir, { recursive: true, force: true });
+    buildNamespace({ sharesOf: shares, answer }, outDir);
     const cwd = process.cwd();
     try {
       process.chdir("test");
-      expect(() => buildNamespace({ sharesOf: shares, answer }, `../${out}`, { check: true })).not.toThrow();
+      expect(() => buildNamespace({ sharesOf: shares, answer }, `../${outDir}`, { check: true })).not.toThrow();
     } finally {
       process.chdir(cwd);
     }
-    fs.rmSync(`${out}/sharesOf.json`);
+    fs.rmSync(`${outDir}/sharesOf.json`);
 
     expect(() =>
-      buildNamespace({ sharesOf: shares, answer: lens("answerOf(uint256 x)", {}, "return x + 43;") }, out, {
+      buildNamespace({ sharesOf: shares, answer: stringLens("answerOf(uint256 x)", {}, "return x + 43;") }, outDir, {
         check: true,
       }),
     ).toThrow(
       report(
-        `stale: ${out}/answer.sol`,
-        `missing: ${out}/sharesOf.json`,
-        `stale: ${out}/answer.json`,
-        `stale: ${out}/index.js`,
+        `stale: ${outDir}/answer.sol`,
+        `missing: ${outDir}/sharesOf.json`,
+        `stale: ${outDir}/answer.json`,
+        `stale: ${outDir}/index.js`,
       ),
     );
-    expect(fs.readFileSync(`${out}/answer.sol`, "utf8")).toContain("return x + 42;");
-    expect(fs.existsSync(`${out}/sharesOf.json`)).toBe(false);
+    expect(fs.readFileSync(`${outDir}/answer.sol`, "utf8")).toContain("return x + 42;");
+    expect(fs.existsSync(`${outDir}/sharesOf.json`)).toBe(false);
   });
 
   it("reports every lens stale when solc's version changes", () => {
-    buildNamespace({ sharesOf: shares, answer }, out);
+    buildNamespace({ sharesOf: shares, answer }, outDir);
     const version = vi.spyOn(toolchain, "version").mockReturnValue("0.8.99");
     try {
-      expect(() => buildNamespace({ sharesOf: shares, answer }, out, { check: true })).toThrow(
-        report(`stale: ${out}/sharesOf.sol`, `stale: ${out}/answer.sol`),
+      expect(() => buildNamespace({ sharesOf: shares, answer }, outDir, { check: true })).toThrow(
+        report(`stale: ${outDir}/sharesOf.sol`, `stale: ${outDir}/answer.sol`),
       );
     } finally {
       version.mockRestore();
@@ -953,7 +962,7 @@ describe("check", () => {
   it("cleans up only the files the last build wrote", () => {
     const check = (lenses: Parameters<typeof buildNamespace>[0]) => {
       try {
-        buildNamespace(lenses, out, { check: true });
+        buildNamespace(lenses, outDir, { check: true });
         return "";
       } catch (error) {
         return (error as Error).message;
@@ -961,62 +970,62 @@ describe("check", () => {
     };
     const files = () =>
       fs
-        .readdirSync(out)
+        .readdirSync(outDir)
         .filter((file) => file.startsWith("Bump"))
         .sort();
 
     // A removed contract wrote only its .json: a hand-made .sol of the same name stays.
-    fs.rmSync(out, { recursive: true, force: true });
-    buildNamespace({ sharesOf: shares, Bump: Vault }, out);
-    fs.writeFileSync(`${out}/Bump.sol`, "// hand-made\n");
-    expect(check({ sharesOf: shares })).toContain(`extra: ${out}/Bump.json`);
-    expect(check({ sharesOf: shares })).not.toContain(`${out}/Bump.sol`);
-    buildNamespace({ sharesOf: shares }, out);
+    fs.rmSync(outDir, { recursive: true, force: true });
+    buildNamespace({ sharesOf: shares, Bump: Vault }, outDir);
+    fs.writeFileSync(`${outDir}/Bump.sol`, "// hand-made\n");
+    expect(check({ sharesOf: shares })).toContain(`extra: ${outDir}/Bump.json`);
+    expect(check({ sharesOf: shares })).not.toContain(`${outDir}/Bump.sol`);
+    buildNamespace({ sharesOf: shares }, outDir);
     expect(files()).toEqual(["Bump.sol"]);
 
     // A lens that becomes a contract leaves its .sol behind, which goes.
-    fs.rmSync(out, { recursive: true, force: true });
-    buildNamespace({ sharesOf: shares, Bump: answer }, out);
-    expect(check({ sharesOf: shares, Bump: Vault })).toContain(`extra: ${out}/Bump.sol`);
-    buildNamespace({ sharesOf: shares, Bump: Vault }, out);
+    fs.rmSync(outDir, { recursive: true, force: true });
+    buildNamespace({ sharesOf: shares, Bump: answer }, outDir);
+    expect(check({ sharesOf: shares, Bump: Vault })).toContain(`extra: ${outDir}/Bump.sol`);
+    buildNamespace({ sharesOf: shares, Bump: Vault }, outDir);
     expect(files()).toEqual(["Bump.json"]);
 
     // A contract that becomes a lens writes both, and both go with it.
-    buildNamespace({ sharesOf: shares, Bump: answer }, out);
+    buildNamespace({ sharesOf: shares, Bump: answer }, outDir);
     expect(files()).toEqual(["Bump.json", "Bump.sol"]);
-    buildNamespace({ sharesOf: shares }, out);
+    buildNamespace({ sharesOf: shares }, outDir);
     expect(files()).toEqual([]);
   });
 
   it("removes the files of a removed lens, and check mode names them", () => {
-    fs.rmSync(out, { recursive: true, force: true });
-    buildNamespace({ sharesOf: shares, answer }, out);
-    fs.writeFileSync(`${out}/notes.json`, "{}");
+    fs.rmSync(outDir, { recursive: true, force: true });
+    buildNamespace({ sharesOf: shares, answer }, outDir);
+    fs.writeFileSync(`${outDir}/notes.json`, "{}");
 
-    expect(() => buildNamespace({ sharesOf: shares }, out, { check: true })).toThrow(
+    expect(() => buildNamespace({ sharesOf: shares }, outDir, { check: true })).toThrow(
       report(
-        `stale: ${out}/index.js`,
-        `stale: ${out}/index.d.ts`,
-        `extra: ${out}/answer.sol`,
-        `extra: ${out}/answer.json`,
+        `stale: ${outDir}/index.js`,
+        `stale: ${outDir}/index.d.ts`,
+        `extra: ${outDir}/answer.sol`,
+        `extra: ${outDir}/answer.json`,
       ),
     );
-    buildNamespace({ sharesOf: shares }, out);
+    buildNamespace({ sharesOf: shares }, outDir);
 
-    expect(fs.readdirSync(out).sort()).toEqual([
+    expect(fs.readdirSync(outDir).sort()).toEqual([
       "index.d.ts",
       "index.js",
       "notes.json",
       "sharesOf.json",
       "sharesOf.sol",
     ]);
-    expect(() => buildNamespace({ sharesOf: shares }, out, { check: true })).not.toThrow();
+    expect(() => buildNamespace({ sharesOf: shares }, outDir, { check: true })).not.toThrow();
   });
 });
 
 it("lets an export be named like what the generated modules import", async () => {
-  const out = `${OUT}-imports`;
-  buildNamespace({ compiled: answer, Lens: answer, Hex: Vault }, out);
+  const outDir = `${OUT_DIR}-imports`;
+  buildNamespace({ compiled: answer, Lens: answer, Hex: Vault }, outDir);
 
   // Loaded by Node itself: vitest's module transform would hide a clashing import.
   const keys = execFileSync(
@@ -1024,7 +1033,7 @@ it("lets an export be named like what the generated modules import", async () =>
     [
       "--input-type=module",
       "-e",
-      `console.log(Object.keys(await import(${JSON.stringify(pathToFileURL(path.resolve(out, "index.js")).href)})).sort().join())`,
+      `console.log(Object.keys(await import(${JSON.stringify(pathToFileURL(path.resolve(outDir, "index.js")).href)})).sort().join())`,
     ],
     { encoding: "utf8", stdio: "pipe" },
   );
@@ -1038,16 +1047,16 @@ it("lets an export be named like what the generated modules import", async () =>
     "nodenext",
     "--types",
     "node",
-    path.resolve(out, "index.d.ts"),
+    path.resolve(outDir, "index.d.ts"),
   ]);
 });
 
 it("compiles for the EVM version asked, keyed in the cache", () => {
-  const cancun = buildNamespace({ sharesOf: shares }, `${OUT}-cancun`).sharesOf.bytecode;
-  const paris = buildNamespace({ sharesOf: shares }, `${OUT}-paris`, { evmVersion: "paris" }).sharesOf.bytecode;
+  const cancun = buildNamespace({ sharesOf: shares }, `${OUT_DIR}-cancun`).sharesOf.bytecode;
+  const paris = buildNamespace({ sharesOf: shares }, `${OUT_DIR}-paris`, { evmVersion: "paris" }).sharesOf.bytecode;
 
   expect(paris).not.toBe(cancun);
-  expect(buildNamespace({ sharesOf: shares }, `${OUT}-cancun`, { evmVersion: "cancun" }).sharesOf.bytecode).toBe(
+  expect(buildNamespace({ sharesOf: shares }, `${OUT_DIR}-cancun`, { evmVersion: "cancun" }).sharesOf.bytecode).toBe(
     cancun,
   );
 });

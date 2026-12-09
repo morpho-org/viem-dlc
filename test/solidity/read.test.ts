@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
-import { DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
+import { DETERMINISTIC_DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
@@ -49,7 +49,7 @@ const position = (shares: bigint, assets: bigint) => ({ shares, assets });
 const lensAddress = (name: keyof typeof artifacts, contracts: readonly Address[]) =>
   getContractAddress({
     opcode: "CREATE2",
-    from: DEPLOYMENT_PROXY,
+    from: DETERMINISTIC_DEPLOYMENT_PROXY,
     salt: zeroHash,
     bytecode: encodeDeployData({ ...artifacts[name], args: contracts }),
   });
@@ -93,13 +93,16 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     anvil = await startAnvil(built.MockVault);
     vaultA = await anvil.deployVault(2n);
     vaultB = await anvil.deployVault(3n);
-    await anvil.write(vaultA, "setBalances", [
+    await anvil.writeVault(vaultA, "setBalances", [
       [bob, alice],
       [5n, 11n],
     ]);
-    await anvil.write(vaultA, "setConfig", [pad(bob, { size: 32 }), { cap: 1000n, enabled: true, removableAt: 0n }]);
-    await anvil.write(vaultA, "setAdapters", [[bob, alice]]);
-    await anvil.write(vaultB, "setBalances", [
+    await anvil.writeVault(vaultA, "setConfig", [
+      pad(bob, { size: 32 }),
+      { cap: 1000n, enabled: true, removableAt: 0n },
+    ]);
+    await anvil.writeVault(vaultA, "setAdapters", [[bob, alice]]);
+    await anvil.writeVault(vaultB, "setBalances", [
       [bob, alice],
       [19n, 7n],
     ]);
@@ -136,8 +139,8 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   it("pages many inputs under a small wire cap, ordered, with the exact skipped indices", async () => {
     const vault = await anvil.deployVault(1n);
     const owners = Array.from({ length: 220 }, (_, i) => owner(i));
-    await anvil.write(vault, "setBalances", [owners, owners.map((_, i) => BigInt(i * 7 + 1))]);
-    for (const blocked of [1, 182]) await anvil.write(vault, "setBlocked", [owners[blocked], true]);
+    await anvil.writeVault(vault, "setBalances", [owners, owners.map((_, i) => BigInt(i * 7 + 1))]);
+    for (const blocked of [1, 182]) await anvil.writeVault(vault, "setBlocked", [owners[blocked], true]);
     // Override chunks carry no envelope code, so a small cap still pages 220 items over 10 calls.
     const cap = 1536;
     const { client, calls } = deploylessClient(cap);
@@ -166,17 +169,17 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
         to: getAddress(ENVELOPE_ADDRESS),
         initcode: false,
         target: lensAddress("sharesOf", [vault]),
-        factory: getAddress(DEPLOYMENT_PROXY),
+        factory: getAddress(DETERMINISTIC_DEPLOYMENT_PROXY),
       });
     }
   });
 
   it("rebinds one compiled lens to other vaults, and reads history for one item and many", async () => {
     const [vault1, vault2] = [await anvil.deployVault(2n), await anvil.deployVault(2n)];
-    await anvil.write(vault1, "setBalances", [[bob], [10n]]);
-    const older = await anvil.write(vault2, "setBalances", [[bob], [20n]]);
-    await anvil.write(vault1, "setBalances", [[bob], [11n]]);
-    await anvil.write(vault2, "setBalances", [
+    await anvil.writeVault(vault1, "setBalances", [[bob], [10n]]);
+    const older = await anvil.writeVault(vault2, "setBalances", [[bob], [20n]]);
+    await anvil.writeVault(vault1, "setBalances", [[bob], [11n]]);
+    await anvil.writeVault(vault2, "setBalances", [
       [bob, alice],
       [21n, 1n],
     ]);
@@ -256,7 +259,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   });
 
   it("reads a contract found per item, a library, and a selector, in one eth_call each", async () => {
-    await anvil.write(vaultB, "setAdapters", [[alice]]);
+    await anvil.writeVault(vaultB, "setAdapters", [[alice]]);
     const { client, calls } = deploylessClient();
     const selector = BigInt(toFunctionSelector("submitCap(uint256)"));
 
@@ -282,10 +285,10 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       await anvil.deploy(built.MockAdapter, [40n]),
     ];
     const [two, one, broken] = [await anvil.deployVault(1n), await anvil.deployVault(1n), await anvil.deployVault(1n)];
-    await anvil.write(two, "setAdapters", [[a1, a2]]);
-    await anvil.write(one, "setAdapters", [[a3]]);
+    await anvil.writeVault(two, "setAdapters", [[a1, a2]]);
+    await anvil.writeVault(one, "setAdapters", [[a3]]);
     // An adapter with no code: realAssets() reverts, so the vault is declined.
-    await anvil.write(broken, "setAdapters", [[a1, bob]]);
+    await anvil.writeVault(broken, "setAdapters", [[a1, bob]]);
     const { client, calls } = deploylessClient();
     const price = (vault: Address) => BigInt(Number.parseInt(vault.slice(-2), 16) + 1);
 

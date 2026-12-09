@@ -11,7 +11,7 @@ import { pad, toHex } from "viem";
 import { expect, it } from "vitest";
 
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
-import { cleanCopy, REPOSITORY, TSC } from "./helpers/author.js";
+import { copyAuthorFixture, REPOSITORY, TSC } from "./helpers/author.js";
 
 const run = (command: string, args: readonly string[], cwd: string) =>
   execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, NODE_OPTIONS: "" } });
@@ -79,10 +79,10 @@ console.log(JSON.stringify({ shares: String(position?.shares), assets: String(po
 
 it("type-checks a clean author checkout before any build, and packs readers that run without its sources or solc", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lens-distribution-"));
-  const library = pack(REPOSITORY, root);
+  const libraryTarball = pack(REPOSITORY, root);
 
-  const author = cleanCopy(path.join(root, "author"));
-  install(author, "@morpho-org/viem-dlc", library);
+  const author = copyAuthorFixture(path.join(root, "author"));
+  install(author, "@morpho-org/viem-dlc", libraryTarball);
   link(author, "viem", "valibot", "solc");
   // Stock TS7 checks src/checks.ts against the source lenses through #lenses, with nothing generated.
   run(TSC, ["--project", author], author);
@@ -98,7 +98,7 @@ it("type-checks a clean author checkout before any build, and packs readers that
   expect(fs.readFileSync(path.join(author, "generated/positionOf.sol"), "utf8")).toMatch(
     new RegExp(`// positionOf\\(address owner\\) returns \\(Position\\) at \\.\\./src/vaults\\.ts:${line}:\\d+\\n`),
   );
-  const authored = pack(author, root);
+  const authorTarball = pack(author, root);
 
   const consumer = path.join(root, "consumer");
   fs.mkdirSync(consumer);
@@ -110,8 +110,8 @@ it("type-checks a clean author checkout before any build, and packs readers that
     }),
   );
   fs.writeFileSync(path.join(consumer, "index.ts"), CONSUMER);
-  install(consumer, "lens-author", authored);
-  install(consumer, "@morpho-org/viem-dlc", library);
+  install(consumer, "lens-author", authorTarball);
+  install(consumer, "@morpho-org/viem-dlc", libraryTarball);
   link(consumer, "viem", "valibot", "@types/node");
   expect(fs.readdirSync(path.join(consumer, "node_modules/lens-author")).sort()).toEqual([
     "dist",
@@ -126,7 +126,7 @@ it("type-checks a clean author checkout before any build, and packs readers that
   try {
     const vault = await anvil.deployVault(4n);
     const owner = pad(toHex(7), { size: 20 });
-    await anvil.write(vault, "setBalances", [[owner], [3n]]);
+    await anvil.writeVault(vault, "setBalances", [[owner], [3n]]);
     const output = run(process.execPath, ["index.ts", anvil.url, vault, owner], consumer);
     expect(JSON.parse(output)).toEqual({ shares: "3", assets: "12", batch: 2, skipped: [] });
   } finally {

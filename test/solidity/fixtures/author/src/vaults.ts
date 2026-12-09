@@ -1,6 +1,6 @@
 import { contract, struct, view } from "@morpho-org/viem-dlc/solidity";
 
-import { vaultAbi } from "./vault.ts";
+import { vaultAbi } from "./abis.ts";
 
 /** The vaults the tests deploy, the interface they implement, which they import, and their lenses. */
 export const MockVault = contract("./contracts/MockVault.sol");
@@ -86,19 +86,23 @@ export const nameOf = view("nameOf(address token) returns (string)").using({})`
   `;
 
 const Allocation = struct("Allocation { address adapter; uint256 assets; }");
-const Vault = struct("Vault { uint256 totalAssets; uint256 price; Allocation[] allocations; }");
+const VaultSummary = struct("VaultSummary { uint256 totalAssets; uint256 price; Allocation[] allocations; }");
 
 /** A vault's allocations across its adapters, and the price of its asset. */
-export const vaultOf = view("vaultOf(address vault) returns (Vault)").using({ Vault, Allocation, oracle: IOracle })`
-    IVault v = ${IVault}(vault);
-    address[] memory adapters = v.adapters();
-    Vault memory out;
-    out.allocations = new Allocation[](adapters.length);
+export const vaultOf = view("vaultOf(address vault) returns (VaultSummary)").using({
+  VaultSummary,
+  Allocation,
+  oracle: IOracle,
+})`
+    IVault vaultContract = ${IVault}(vault);
+    address[] memory adapters = vaultContract.adapters();
+    VaultSummary memory summary;
+    summary.allocations = new Allocation[](adapters.length);
     for (uint256 i; i < adapters.length; i++) {
       uint256 assets = ${IAdapter}(adapters[i]).realAssets();
-      out.allocations[i] = Allocation(adapters[i], assets);
-      out.totalAssets += assets;
+      summary.allocations[i] = Allocation(adapters[i], assets);
+      summary.totalAssets += assets;
     }
-    out.price = oracle.price(v.asset());
-    return out;
+    summary.price = oracle.price(vaultContract.asset());
+    return summary;
   `;

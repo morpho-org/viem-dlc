@@ -1,12 +1,12 @@
 import type { Abi, AbiFunction, AbiParameter } from "viem";
 
-const dynamic = (type: string) =>
+const needsDataLocation = (type: string) =>
   type === "bytes" || type === "string" || type.endsWith("]") || type.startsWith("tuple");
 
 /**
  * An interface declaring every function of `abi`, overloads included, so a body can call its views
- * and take any function's `.selector`. Tuples
- * become structs inside the interface, named after their `internalType` where the ABI gives one.
+ * and take any function's `.selector`. Tuples become structs inside the interface, named after their
+ * `internalType` where the ABI gives one.
  */
 export function interfaceOf(id: string, abi: Abi): string {
   const structs = new Map<string, string>();
@@ -25,7 +25,7 @@ export function interfaceOf(id: string, abi: Abi): string {
     return name + tuple[1];
   };
   const parameter = (location: "memory" | "calldata") => (p: AbiParameter) =>
-    dynamic(p.type) ? `${typeOf(p)} ${location}` : typeOf(p);
+    needsDataLocation(p.type) ? `${typeOf(p)} ${location}` : typeOf(p);
 
   // Sorted by name and input types, so item order changes neither the text nor the tuples' names.
   const signature = (p: AbiParameter): string =>

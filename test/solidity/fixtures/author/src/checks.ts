@@ -2,8 +2,8 @@
 import { type BuiltLens, type LensClient, struct, view } from "@morpho-org/viem-dlc/solidity";
 import type { Abi, Address, Hex } from "viem";
 
+import { tokenAbi, vaultAbi } from "./abis.ts";
 import { sharesOf as sourceSharesOf } from "./lenses.ts";
-import { tokenAbi, vaultAbi } from "./vault.ts";
 import {
   type adaptersOf,
   type balancesOf,

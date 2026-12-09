@@ -1,38 +1,48 @@
-import type { Abi, AbiFunction, AbiParameter, AbiParameterToPrimitiveType, Address, Hex, ParseAbiItem } from "viem";
+import type {
+  Abi,
+  AbiFunction,
+  AbiParameter,
+  AbiParameterKind,
+  AbiParameterToPrimitiveType,
+  Address,
+  Hex,
+  ParseAbiItem,
+} from "viem";
 import { parseAbiItem } from "viem";
 
 import type { LensClient, ReadLensParameters } from "../actions/read-lens.js";
 
 /** The function a lens's entry point is, for the types. */
-type ItemOf<lens extends AbiFunction, part extends "inputs" | "outputs"> = lens[part] extends readonly [
-  infer parameter extends AbiParameter,
-]
-  ? AbiParameterToPrimitiveType<parameter, part>
+type SoleParameterType<
+  abiFunction extends AbiFunction,
+  kind extends AbiParameterKind,
+> = abiFunction[kind] extends readonly [infer parameter extends AbiParameter]
+  ? AbiParameterToPrimitiveType<parameter, kind>
   : unknown;
 
-export type LensParameters<item extends AbiFunction, slot extends string> = Pick<
+export type LensParameters<abiFunction extends AbiFunction, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
   "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "cache"
 > & {
   /** One item per call of the lens's entry point. */
-  args: readonly ItemOf<item, "inputs">[];
+  args: readonly SoleParameterType<abiFunction, "inputs">[];
 } & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
-/** A lens: a viem-style action over its items, through `readLens`. `item` is its entry point's ABI. */
-export type Lens<item extends AbiFunction = AbiFunction, slot extends string = string> = (
+/** A lens: a viem-style action over its items, through `readLens`. `abiFunction` is its entry point's ABI. */
+export type Lens<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> = (
   client: LensClient,
-  parameters: LensParameters<item, slot>,
-) => Promise<{ results: ItemOf<item, "outputs">[]; skipped: number[] }>;
+  parameters: LensParameters<abiFunction, slot>,
+) => Promise<{ results: SoleParameterType<abiFunction, "outputs">[]; skipped: number[] }>;
 
-declare const shape: unique symbol;
+declare const phantomTypes: unique symbol;
 
 /**
  * A lens as its source defines it: composable with `.using`, and not callable. Read it through
  * `#lenses`, whose types are `Built<typeof import('./lenses.ts')>`.
  */
-export interface LensSource<item extends AbiFunction = AbiFunction, slot extends string = string> {
+export interface LensSource<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> {
   /** What the built lens is, for the types. Never set. */
-  readonly [shape]?: { item: item; slot: slot };
+  readonly [phantomTypes]?: { abiFunction: abiFunction; slot: slot };
   /**
    * This lens with some slots bound to the parent's slots of other names:
    * `sharesOf.using({ vault: 'source' })`. Renames chain, and an `undefined` name keeps the slot's.
@@ -40,13 +50,14 @@ export interface LensSource<item extends AbiFunction = AbiFunction, slot extends
   using<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
   ): LensSource<
-    item,
+    abiFunction,
     { [name in slot]: name extends keyof rename ? (rename[name] extends string ? rename[name] : name) : name }[slot]
   >;
 }
 
 /** The built lens a source lens becomes. */
-export type BuiltLens<source> = source extends LensSource<infer item, infer slot> ? Lens<item, slot> : never;
+export type BuiltLens<source> =
+  source extends LensSource<infer abiFunction, infer slot> ? Lens<abiFunction, slot> : never;
 
 /** The built types of a lenses module's exports: `Built<typeof import('./lenses.ts')>`. */
 export type Built<module> = {
@@ -91,13 +102,13 @@ type Collapse<s extends string> = s extends `${infer head}${"\n" | "\t" | "\r"}$
 const collapse = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
 
 /** A lens signature's parts, when it has one named input and one output. */
-type Signature<signature extends string> =
-  signature extends `${infer name}(${infer type} ${infer param}) returns (${infer output})`
-    ? `${name}${type}${param}` extends `${string}${" " | "," | "(" | ")"}${string}`
+type SignatureParts<signature extends string> =
+  signature extends `${infer functionName}(${infer inputType} ${infer inputName}) returns (${infer outputType})`
+    ? `${functionName}${inputType}${inputName}` extends `${string}${" " | "," | "(" | ")"}${string}`
       ? never
-      : output extends `${string}${"," | "(" | ")"}${string}`
+      : outputType extends `${string}${"," | "(" | ")"}${string}`
         ? never
-        : { name: name; type: type; param: param; output: output }
+        : { functionName: functionName; inputType: inputType; inputName: inputName; outputType: outputType }
     : never;
 
 type DataLocation = "memory" | "calldata" | "storage";
@@ -106,12 +117,12 @@ type CheckSignature<signature extends string> = string extends signature
   ? unknown
   : signature extends `${string}${" " | "("}${DataLocation}${" " | ")"}${string}`
     ? "drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'"
-    : [Signature<signature>] extends [never]
+    : [SignatureParts<signature>] extends [never]
       ? "a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'"
       : unknown;
 
 /** The entry point's ABI, parsed by abitype with the structs `.using` holds. */
-type ItemFor<signature extends string, using> = ParseAbiItem<
+type LensAbiFunction<signature extends string, using> = ParseAbiItem<
   [
     ...UnionToTuple<{ [name in keyof using]: using[name] extends Struct<infer struct> ? struct : never }[keyof using]>,
     signature extends `${infer head} returns ${infer output}` ? `function ${head} view returns ${output}` : never,
@@ -121,15 +132,13 @@ type ItemFor<signature extends string, using> = ParseAbiItem<
 /** What `view`, `.using` and the template recorded. The build reads it; nothing at runtime does. */
 export type Definition = {
   signature: string;
-  /** The entry point's name. */
-  name: string;
-  /** The input's name. */
-  param: string;
+  functionName: string;
+  inputName: string;
   /** The input's and the output's Solidity types, as the signature writes them. */
-  input: string;
-  output: string;
+  inputType: string;
+  outputType: string;
   /** The output's name, when the signature gives one: the entry point returns it by that name. */
-  returned: string | undefined;
+  outputName: string | undefined;
   using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>;
   /** The template's raw strings, around its substitutions. */
   strings: readonly string[];
@@ -139,8 +148,11 @@ export type Definition = {
   stack: string;
 };
 
-const definition = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
-const renamed = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
+const DEFINITION = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
+const RENAMES = Symbol.for("@morpho-org/viem-dlc/solidity.renamed");
+
+/** A struct field as Solidity declares it: its type, then its name. */
+export type StructField = readonly [type: string, name: string];
 
 /** A Solidity struct, from `struct()`. */
 export interface Struct<signature extends string = string> {
@@ -148,8 +160,7 @@ export interface Struct<signature extends string = string> {
   /** The full struct signature, `struct Leg { address token; uint256 amount; }`, as abitype parses it. */
   readonly signature: signature;
   readonly name: string;
-  /** Each field's type and name, in order. */
-  readonly fields: readonly (readonly [type: string, name: string])[];
+  readonly fields: readonly StructField[];
   /** The contract whose file declares this struct, when `.from()` named one. */
   readonly declaredIn: ContractSource | undefined;
   /**
@@ -198,17 +209,17 @@ export type Rename = Readonly<Record<string, string | undefined>>;
 
 /** The definition behind a source lens, and the renames applied to it, in order. */
 export const sourceOf = (value: unknown): { definition: Definition; renames: readonly Rename[] } | undefined => {
-  const found = (value as { [definition]?: Definition } | null | undefined)?.[definition];
-  return found && { definition: found, renames: (value as { [renamed]?: readonly Rename[] })[renamed] ?? [] };
+  const definition = (value as { [DEFINITION]?: Definition } | null | undefined)?.[DEFINITION];
+  return definition && { definition, renames: (value as { [RENAMES]?: readonly Rename[] })[RENAMES] ?? [] };
 };
 
 /** A name an author gives the generated Solidity. Generated names all contain `$`, so no author name can. */
-const IDENTIFIER = /^[A-Za-z_]\w*$/;
+const IDENTIFIER_WITHOUT_DOLLAR = /^[A-Za-z_]\w*$/;
 const ELEMENTARY = /^(address|bool|string|bytes\d*|u?int\d*)$/;
 
 /** A type's name without its array suffixes: `Leg` for `Leg[2][]`. */
-export const baseOf = (type: string) => type.replace(/(\[\d*\])+$/, "");
-export const isElementary = (type: string) => ELEMENTARY.test(baseOf(type));
+export const baseTypeOf = (type: string) => type.replace(/(\[\d*\])+$/, "");
+export const isElementary = (type: string) => ELEMENTARY.test(baseTypeOf(type));
 
 type CheckStruct<body extends string> = string extends body
   ? unknown
@@ -224,36 +235,36 @@ type CheckStruct<body extends string> = string extends body
 export function struct<const body extends string>(
   body: body & CheckStruct<Collapse<body>>,
 ): Struct<`struct ${Collapse<body>}`> {
-  const [, name, list] = /^([A-Za-z_]\w*) ?\{([^{}]*)\}$/.exec(collapse(body)) ?? [];
-  const fields = (list ?? "")
+  const [, name, fieldList] = /^([A-Za-z_]\w*) ?\{([^{}]*)\}$/.exec(collapse(body)) ?? [];
+  const fields = (fieldList ?? "")
     .split(";")
     .map((field) => field.trim())
     .filter(Boolean)
     .map((field) => /^(\S+)\s+([A-Za-z_]\w*)$/.exec(field));
   if (!name || fields.length === 0 || fields.some((field) => !field))
     throw new Error(`struct('${body}'): write a struct like 'Leg { address token; uint256 amount; }'`);
-  const declared = (declaredIn: ContractSource | undefined): Struct<`struct ${Collapse<body>}`> => ({
+  const structDeclaredIn = (declaredIn: ContractSource | undefined): Struct<`struct ${Collapse<body>}`> => ({
     kind: "struct",
     signature: `struct ${collapse(body)}` as `struct ${Collapse<body>}`,
     name,
     fields: fields.map((field) => [field![1]!, field![2]!] as const),
     declaredIn,
-    from: declared,
+    from: structDeclaredIn,
   });
-  return declared(undefined);
+  return structDeclaredIn(undefined);
 }
 
 /** A source lens: it throws when called, and `.using` renames its slots. */
-function source(found: Definition, renames: readonly Rename[] = []): LensSource {
+function sourceLens(definition: Definition, renames: readonly Rename[] = []): LensSource {
   const lens = () => {
     throw new Error(
-      `${found.signature}: this is the source lens, which only describes it. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
+      `${definition.signature}: this is the source lens, which only describes it. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
     );
   };
   return Object.assign(lens, {
-    [definition]: found,
-    [renamed]: renames,
-    using: (next: Rename) => source(found, [...renames, next]),
+    [DEFINITION]: definition,
+    [RENAMES]: renames,
+    using: (rename: Rename) => sourceLens(definition, [...renames, rename]),
   }) as LensSource;
 }
 
@@ -272,9 +283,9 @@ export function view<const written extends string>(written: written & CheckSigna
     throw new Error(
       `view('${signature}'): drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'`,
     );
-  const [, name, input, param, output, returned] =
+  const [, functionName, inputType, inputName, outputType, outputName] =
     /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: ([A-Za-z_]\w*))?\)$/.exec(signature) ?? [];
-  if (!name || !input || !param || !output)
+  if (!functionName || !inputType || !inputName || !outputType)
     throw new Error(
       `view('${signature}'): a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'`,
     );
@@ -284,14 +295,14 @@ export function view<const written extends string>(written: written & CheckSigna
       function body(
         strings: TemplateStringsArray,
         ...substitutions: Substitution[]
-      ): ItemFor<signature, using> extends infer item extends AbiFunction
-        ? [item] extends [never]
+      ): LensAbiFunction<signature, using> extends infer abiFunction extends AbiFunction
+        ? [abiFunction] extends [never]
           ? "a struct the signature or a struct names isn't in .using"
-          : unknown extends ItemOf<item, "inputs"> | ItemOf<item, "outputs">
+          : unknown extends SoleParameterType<abiFunction, "inputs"> | SoleParameterType<abiFunction, "outputs">
             ? "a struct the signature or a struct names isn't in .using"
-            : LensSource<item, Slots<using>>
+            : LensSource<abiFunction, Slots<using>>
         : never {
-        const misnamed = Object.keys(using).find((alias) => !IDENTIFIER.test(alias));
+        const misnamed = Object.keys(using).find((alias) => !IDENTIFIER_WITHOUT_DOLLAR.test(alias));
         if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
         if (substitutions.some((value) => !isContract(value)))
           throw new Error(
@@ -303,30 +314,30 @@ export function view<const written extends string>(written: written & CheckSigna
           if (value.name !== alias) throw new Error(`${signature}: .using({ ${alias} }) names struct ${value.name}`);
           structs.set(alias, value);
         }
-        const known = (type: string, where: string) => {
-          if (!isElementary(type) && !structs.has(baseOf(type)))
-            throw new Error(`${signature}: struct ${baseOf(type)}, which ${where} names, isn't in .using`);
+        const assertDeclared = (type: string, namedBy: string) => {
+          if (!isElementary(type) && !structs.has(baseTypeOf(type)))
+            throw new Error(`${signature}: struct ${baseTypeOf(type)}, which ${namedBy} names, isn't in .using`);
         };
-        known(input, "the signature");
-        known(output, "the signature");
-        for (const struct of structs.values()) for (const [type] of struct.fields) known(type, struct.name);
+        assertDeclared(inputType, "the signature");
+        assertDeclared(outputType, "the signature");
+        for (const struct of structs.values()) for (const [type] of struct.fields) assertDeclared(type, struct.name);
         try {
           parseAbiItem([
             ...[...structs.values()].map((struct) => struct.signature),
-            `function ${name}(${input} ${param}) view returns (${output})`,
+            `function ${functionName}(${inputType} ${inputName}) view returns (${outputType})`,
           ]);
         } catch (cause) {
           throw new Error(`${signature}: ${(cause as Error).message.split("\n")[0]}`, { cause });
         }
         const site: { stack?: string } = {};
         Error.captureStackTrace(site, body);
-        return source({
+        return sourceLens({
           signature,
-          name,
-          param,
-          input,
-          output,
-          returned,
+          functionName,
+          inputName,
+          inputType,
+          outputType,
+          outputName,
           using,
           strings: strings.raw,
           substitutions,

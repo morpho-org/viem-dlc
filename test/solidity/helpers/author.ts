@@ -10,7 +10,7 @@ export const TSC = path.join(REPOSITORY, "node_modules/.bin/tsc");
  * before a build: with `generated/source.d.cts`, which the build writes and only moves with the
  * lenses module, and without anything else a build or an install leaves.
  */
-export function cleanCopy(into: string): string {
+export function copyAuthorFixture(into: string): string {
   fs.cpSync(path.join(REPOSITORY, "test/solidity/fixtures/author"), into, {
     recursive: true,
     filter: (source) =>

@@ -17,7 +17,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 
-const ANVIL_ACCOUNT_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+const ANVIL_PRIVATE_KEY_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
 const hasAnvil = (() => {
   try {
@@ -79,7 +79,7 @@ export async function startAnvil(vault: { abi: Abi; bytecode: Hex }) {
   const wallet = createWalletClient({
     chain: foundry,
     transport: http(url),
-    account: privateKeyToAccount(ANVIL_ACCOUNT_0),
+    account: privateKeyToAccount(ANVIL_PRIVATE_KEY_0),
   });
 
   // Anvil mines each transaction as it arrives and then no block until the next one. viem's receipt
@@ -96,14 +96,12 @@ export async function startAnvil(vault: { abi: Abi; bytecode: Hex }) {
 
   const anvil = {
     url,
-    /** Deploys a `MockVault` at `rate` assets per share. */
-    /** Deploys `contract`, by default the vault. */
     async deploy(contract: { abi: Abi; bytecode: Hex }, args: readonly unknown[] = []): Promise<Address> {
       const hash = await wallet.deployContract({ abi: contract.abi, bytecode: contract.bytecode, args });
       return (await mined(hash)).contractAddress!;
     },
     deployVault: (rate: bigint): Promise<Address> => anvil.deploy(vault, [rate]),
-    async write(address: Address, functionName: string, args: readonly unknown[]): Promise<bigint> {
+    async writeVault(address: Address, functionName: string, args: readonly unknown[]): Promise<bigint> {
       const hash = await wallet.writeContract({ address, abi: vault.abi, functionName, args });
       return (await mined(hash)).blockNumber;
     },
