@@ -36,7 +36,7 @@ export type BuildOptions = {
 const LENS_CONTRACT = "$Lens";
 const RUNTIME_PACKAGE = "@morpho-org/viem-dlc/solidity";
 /** How index.js lists the other files a build wrote, so the next build removes only those. */
-const FILE_LIST_PREFIX = "// files: ";
+const FILE_LIST_PREFIX = "// buildLenses files: ";
 
 const isAbi = (value: unknown): value is Abi => Array.isArray(value);
 
@@ -174,10 +174,12 @@ function emit(
   );
   for (const [slot, value] of rootOwnSlots) mergeSlot(rootSlots, rootBinding.get(slot)!, value, name);
   const slots = [...rootSlots.keys()].sort();
-  // One interface per distinct slot ABI.
+  // One interface per distinct slot ABI, named after the first slot holding it.
   const interfaces = new Map<string, { id: string; abi: Abi }>();
-  for (const abi of slots.map((slot) => rootSlots.get(slot)!).filter(isAbi))
-    if (!interfaces.has(slotIdentity(abi))) interfaces.set(slotIdentity(abi), { id: `$I${interfaces.size}`, abi });
+  for (const slot of slots) {
+    const abi = rootSlots.get(slot)!;
+    if (isAbi(abi) && !interfaces.has(slotIdentity(abi))) interfaces.set(slotIdentity(abi), { id: `I$${slot}`, abi });
+  }
   const slotSourceType = (value: SlotSource) =>
     isContract(value) ? importContract(value) : interfaces.get(slotIdentity(value))!.id;
   const slotType = (slot: string) => slotSourceType(rootSlots.get(slot)!);

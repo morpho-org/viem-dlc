@@ -125,22 +125,22 @@ describe("emitted source", () => {
   });
 
   it.each([
-    ["positionOf", "constructor($I0 vault) {", ["interface $I0"]],
-    ["splitOf", "constructor($I0 source, $I0 vault) {", ["interface $I0"]],
-    ["ratio", "constructor($I0 token, $I1 vault) {", ["interface $I0", "interface $I1"]],
+    ["positionOf", "constructor(I$vault vault) {", ["interface I$vault"]],
+    ["splitOf", "constructor(I$source source, I$source vault) {", ["interface I$source"]],
+    ["ratio", "constructor(I$token token, I$vault vault) {", ["interface I$token", "interface I$vault"]],
     ["answer", "constructor() {", null],
   ])("declares %s's constructor and one interface per distinct ABI", (name, signature, interfaces) => {
     expect(solidity(name)).toContain(signature);
     expect(solidity(name).match(/^interface \S+/gm)).toEqual(interfaces);
   });
 
-  const helper = (name: string, slot: string, output = "uint256") =>
-    `function ${name}(address owner) internal view returns (${output}) {\n    $I0 vault = slot$${slot};`;
+  const helper = (name: string, slot: string, output = "uint256", type = "I$source") =>
+    `function ${name}(address owner) internal view returns (${output}) {\n    ${type} vault = slot$${slot};`;
   it.each([
     ["splitOf", [helper("sharesOf$", "source"), helper("splitOf$", "vault", "Position memory")]],
     ["pair", [helper("sharesOf$", "vault"), helper("sharesOf$1", "source")]],
     ["shared", ["first = sharesOf$;", "second = sharesOf$;"]],
-    ["inherited", [`${helper("sharesOf$", "vault")}\n    return vault.balanceOf(owner);`]],
+    ["inherited", [`${helper("sharesOf$", "vault", "uint256", "I$vault")}\n    return vault.balanceOf(owner);`]],
     [
       "legsOf",
       [
@@ -170,13 +170,13 @@ describe("emitted source", () => {
   it("copies each body verbatim, before one external function, with interfaces naming tuples", () => {
     const text = solidity("positionOf");
     expect(text).toContain(
-      "    $I0 vault = slot$vault;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  \n  }",
+      "    I$vault vault = slot$vault;\n    function (address) internal view returns (uint256) sharesOf = sharesOf$;\n    uint256 shares = sharesOf(owner);\n    return Position({ shares: shares, assets: vault.convertToAssets(shares) });\n  \n  }",
     );
     expect(text.slice(text.indexOf("contract $Lens")).split(" external ")).toHaveLength(2);
     expect(text).toContain("  struct MarketConfig { uint184 cap; bool enabled; uint64 removableAt; }\n");
     expect(text).toContain("  struct Tuple { uint192 value; uint64 validAt; }\n");
     // A slot's interface declares every function, so a body can take a setter's selector.
-    expect(text).toContain("  function submitCap(Tuple_1 calldata, uint256) external;\n");
+    expect(text).toContain("  function submitCap(Tuple$1 calldata, uint256) external;\n");
     expect(artifacts.positionOf.abi.filter((item) => item.type === "function")).toMatchObject([
       { name: "positionOf", stateMutability: "view", inputs: [{ name: "owner", type: "address" }] },
     ]);
@@ -631,7 +631,7 @@ describe("buildLenses", () => {
         "",
       ].join("\n"),
     );
-    expect(fs.readFileSync(`${outDir}/index.js`, "utf8")).toMatch(/^\/\/ files: \[.*"source\.d\.cts"\]$/m);
+    expect(fs.readFileSync(`${outDir}/index.js`, "utf8")).toMatch(/^\/\/ buildLenses files: \[.*"source\.d\.cts"\]$/m);
     await expect(buildLenses(fileURLToPath(module), outDir, { check: true })).resolves.toEqual(artifacts);
     fs.writeFileSync(`${outDir}/source.d.cts`, "export {};\n");
     await expect(buildLenses(module, outDir, { check: true })).rejects.toThrow(

@@ -20,7 +20,7 @@ export function interfaceOf(id: string, abi: Abi): string {
       .join(" ");
     const base = /struct (?:[\w$]+\.)*([\w$]+)/.exec(parameter.internalType ?? "")?.[1] ?? "Tuple";
     let name = base;
-    for (let n = 1; structs.has(name) && structs.get(name) !== fields; n++) name = `${base}_${n}`;
+    for (let n = 1; structs.has(name) && structs.get(name) !== fields; n++) name = `${base}$${n}`;
     structs.set(name, fields);
     return name + tuple[1];
   };
