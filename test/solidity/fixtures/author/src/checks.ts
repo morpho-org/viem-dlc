@@ -73,7 +73,7 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   // @ts-expect-error a lens with slots needs contracts
   await sharesOf(client, { args: [owner] });
   // @ts-expect-error Position has no such field
-  one.results[0]?.balance;
+  void one.results[0]?.balance;
   // @ts-expect-error #lenses gives built lenses, which don't compose
   sharesOf.using({ vault: "source" });
   // @ts-expect-error a source lens is read through #lenses, not called
@@ -154,7 +154,7 @@ export function multiline(wide: Awaited<ReturnType<BuiltLens<typeof wideOf>>>["r
   type _last = Expect<Equal<typeof wide.f21, bigint>>;
   type _args = Expect<Equal<Parameters<BuiltLens<typeof wideOf>>[1]["args"], readonly bigint[]>>;
   // @ts-expect-error Wide has 22 fields
-  wide.f22;
+  void wide.f22;
 }
 
 declare const owner: Address;

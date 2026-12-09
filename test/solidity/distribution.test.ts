@@ -64,7 +64,7 @@ type _nested = Expect<
   Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly { token: Address; amount: bigint }[] }[]>
 >;
 // @ts-expect-error the packaged lens is typed: Position has no such field
-one.results[0]?.balance;
+void one.results[0]?.balance;
 export function mistakes() {
 // @ts-expect-error positionOf has no slot named source
 positionOf(client, { args: [owner], contracts: { vault, source: vault } });
