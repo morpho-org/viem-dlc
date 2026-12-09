@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Abi } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
+import { toolchain } from "../../src/solidity/build/compile.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
 import {
   address,
@@ -478,6 +479,20 @@ describe("contracts", () => {
 });
 
 describe("cache", () => {
+  it("doesn't load solc when every unit is cached", () => {
+    const out = `${OUT}-warm`;
+    buildLenses({ sharesOf, answer }, out);
+    const load = vi.spyOn(toolchain, "load");
+    try {
+      buildLenses({ sharesOf, answer }, out);
+      expect(load).not.toHaveBeenCalled();
+      buildLenses({ sharesOf, answer: lens("answerOf(uint256 x)", {}, "return x + 44;") }, out);
+      expect(load).toHaveBeenCalledOnce();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   const solc: { compile(input: string, callbacks: object): string } = createRequire(import.meta.url)("solc");
 
   it("compiles every miss in one pass, and only the units an edit reaches", () => {
@@ -555,15 +570,13 @@ describe("check", () => {
 
   it("reports every lens stale when solc's version changes", () => {
     buildLenses({ sharesOf, answer }, out);
-    const solc: { version(): string } = createRequire(import.meta.url)("solc");
-    const version = solc.version;
-    solc.version = () => "0.8.99+commit.00000000";
+    const version = vi.spyOn(toolchain, "version").mockReturnValue("0.8.99");
     try {
       expect(() => buildLenses({ sharesOf, answer }, out, { check: true })).toThrow(
         report(`stale: ${out}/sharesOf.sol`, `stale: ${out}/answer.sol`),
       );
     } finally {
-      solc.version = version;
+      version.mockRestore();
     }
   });
 

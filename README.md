@@ -837,7 +837,8 @@ lens or a `contract()` value, and each is a root; type-only exports are fine. Ev
 one solc pass. It compiles with the solc your project
 installs, an optional peer dependency (solc `^0.8.24`), and caches each lens and contract in
 `node_modules/.cache/viem-dlc-solidity`, by its source and the files it imports: a build compiles
-only what an edit reaches, all of it in one solc pass. The compiler's version is part of the cache key and of each
+only what an edit reaches, all of it in one solc pass. When everything is cached, the compiler isn't
+loaded at all: the version in the cache key comes from solc's `package.json`. The compiler's version is part of the cache key and of each
 generated `.sol` header, so `check` reports a version change.
 
 It refuses, naming the export: a slot whose types differ between a parent and a child or between two

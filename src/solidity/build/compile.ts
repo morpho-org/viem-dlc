@@ -44,26 +44,35 @@ type SolcOutput = {
 /** A cache entry: one contract, and the hash of every file its unit imports. */
 type Entry = { imports: Record<string, string>; compiled: Compiled };
 
-let solc: Solc | undefined;
+const require = createRequire(import.meta.url);
+let loaded: Solc | undefined;
 
-function load(): Solc {
-  let loaded: Solc;
-  try {
-    loaded = createRequire(import.meta.url)("solc");
-  } catch (cause) {
-    throw new Error(
-      `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@"${SOLC_RANGE}" as a devDependency.`,
-      { cause },
-    );
-  }
-  return loaded;
-}
+const missing = (cause: unknown) =>
+  new Error(
+    `solc is not installed. It is an optional peer dependency of @morpho-org/viem-dlc, needed only to build lenses: add solc@"${SOLC_RANGE}" as a devDependency.`,
+    { cause },
+  );
 
-/** The installed solc's version, like `0.8.36+commit.5b8e7ff0.Emscripten.clang`. */
-export function solcVersion(): string {
-  solc ??= load();
-  return solc.version();
-}
+/** The project's solc. Its methods are looked up on each call, so a test can spy on them. */
+export const toolchain = {
+  /** The installed solc's version, from its package.json: reading it doesn't load the compiler. */
+  version(): string {
+    try {
+      return (JSON.parse(fs.readFileSync(require.resolve("solc/package.json"), "utf8")) as { version: string }).version;
+    } catch (cause) {
+      throw missing(cause);
+    }
+  },
+  /** The compiler, loaded on the first cache miss. */
+  load(): Solc {
+    try {
+      loaded ??= require("solc");
+    } catch (cause) {
+      throw missing(cause);
+    }
+    return loaded!;
+  },
+};
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -90,7 +99,7 @@ export function compile(
 ): { compiled: Record<string, Compiled> } | { errors: SolcError[]; sources: Record<string, string> } {
   const settings = { ...SETTINGS, evmVersion };
   const entryOf = ({ file, name }: { file: string; name: string }) =>
-    path.join(cacheDir, `${hash(JSON.stringify([solcVersion(), settings, file, name, sources[file]]))}.json`);
+    path.join(cacheDir, `${hash(JSON.stringify([toolchain.version(), settings, file, name, sources[file]]))}.json`);
   const compiled: Record<string, Compiled> = {};
   const misses = contracts.filter((contract) => {
     try {
@@ -104,7 +113,7 @@ export function compile(
   });
   if (misses.length === 0) return { compiled };
 
-  solc ??= load();
+  const solc = toolchain.load();
   // Every unit's AST, to know which files each one imports; each missed contract's code.
   const outputSelection: Record<string, Record<string, string[]>> = { "*": { "": ["ast"] } };
   for (const { file, name } of misses)
