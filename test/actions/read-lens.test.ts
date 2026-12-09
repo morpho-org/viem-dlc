@@ -1,4 +1,4 @@
-import type { Abi, AbiFunction, Hex } from "viem";
+import type { Abi, AbiFunction, Address, Hex } from "viem";
 import {
   createPublicClient,
   custom,
@@ -11,7 +11,7 @@ import {
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
-import { type LensClient, readLens } from "../../src/actions/read-lens.js";
+import { type LensClient, readLens, readLensMap } from "../../src/actions/read-lens.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import {
@@ -26,6 +26,7 @@ import {
   resolveArrayFunction,
   wireToArray,
 } from "../../src/utils/deployless/codec.inner.js";
+import type { LensGas } from "../../src/utils/deployless/sizing.js";
 import { ethereumChain } from "../helpers/chains.js";
 import { flatGas } from "../helpers/page.js";
 
@@ -233,5 +234,76 @@ describe("readLens", () => {
     await expect(readLens(client, { ...readLensArgs, abi: mutable, args: [addr(1)] } as never)).rejects.toThrow(
       /healthOf must be view or pure/,
     );
+  });
+});
+
+describe("readLensMap", () => {
+  const read = (client: LensClient, parameters: { args: readonly Address[]; batch?: { gas?: LensGas } }) =>
+    readLens(client, { ...readLensArgs, ...parameters });
+  const args = [addr(1), addr(2), addr(3)];
+  const answering = (chainId?: number) => {
+    const requestFn = vi.fn().mockResolvedValue(pageHex([10n, 30n], [1]));
+    const client = createPublicClient({
+      chain: chainId === undefined ? undefined : ethereumChain(chainId),
+      transport: custom({ request: requestFn as never }),
+    }) as unknown as LensClient;
+    const policyOf = () => {
+      const overrides = (requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+        string,
+        { code?: Hex }
+      >;
+      const [, entry] = Object.entries(overrides).find(
+        ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+      )!;
+      return JSON.parse(fromHex(entry.code!, "string"));
+    };
+    return { client, policyOf };
+  };
+
+  it("joins the dense results back to their items around the skipped ones, under omit", async () => {
+    const { client } = answering();
+
+    const map = await readLensMap(client, read, {
+      args,
+      key: (input) => input.toLowerCase(),
+      value: (input, output) => `${input.slice(-1)}:${output}`,
+      declined: "omit",
+    });
+
+    expect([...map]).toEqual([
+      [addr(1), "1:10"],
+      [addr(3), "3:30"],
+    ]);
+    expect(await readLensMap(client, read, { args, key: (input) => input, declined: "omit" })).toEqual(
+      new Map([
+        [addr(1), 10n],
+        [addr(3), 30n],
+      ]),
+    );
+  });
+
+  it("throws on any skipped item by default, naming how many", async () => {
+    const { client } = answering();
+
+    await expect(readLensMap(client, read, { args, key: (input) => input })).rejects.toThrow(
+      "readLensMap: the lens skipped 1 of 3 items (indices 1)",
+    );
+  });
+
+  it.each([
+    [1, { fixed: 1, item: { avg: 2 } }],
+    [8453, { fixed: 9, item: { avg: 9 } }],
+    [undefined, { fixed: 1, item: { avg: 2 } }],
+  ])("chooses the gas for chain %s", async (chainId, expected) => {
+    const { client, policyOf } = answering(chainId);
+
+    await readLensMap(client, read, {
+      args,
+      key: (input) => input,
+      declined: "omit",
+      gas: { default: { fixed: 1, item: { avg: 2 } }, overrides: { 8453: { fixed: 9, item: { avg: 9 } } } },
+    });
+
+    expect(policyOf().batch).toEqual({ envelope: "override", compress: false, gas: expected });
   });
 });

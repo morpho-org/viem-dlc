@@ -19,6 +19,7 @@ import type { cacheTransportKey } from "../transports/cache/schema.js";
 import type { deploylessTransportKey } from "../transports/deployless/index.js";
 import type { EthCallPolicy } from "../transports/state-overrides.js";
 import { arrayifiedAbi } from "../utils/deployless/codec.inner.js";
+import type { LensGas } from "../utils/deployless/sizing.js";
 
 import { policy } from "./call.js";
 
@@ -154,4 +155,57 @@ export async function readLens(
       `readLens: ${functionName} answered ${args.length} items with ${results.length} results and skipped [${skipped.join(", ")}]`,
     );
   return { results, skipped };
+}
+
+/** One gas figure for every chain, or one per chain id, for `batch.gas`. */
+export type LensGasByChain = { default?: LensGas; overrides?: Readonly<Record<number, LensGas>> };
+
+type LensReadParameters = { args: readonly unknown[]; batch?: EthCallPolicy["batch"] };
+
+export type ReadLensMapParameters<parameters extends LensReadParameters, output, key, value> = Omit<
+  parameters,
+  "args"
+> & {
+  args: parameters["args"];
+  /** The map's key for an item. */
+  key: (input: parameters["args"][number]) => key;
+  /** The map's value for an item and its result; the result itself when omitted. */
+  value?: (input: parameters["args"][number], output: output) => value;
+  /**
+   * `throw` (default): any skipped item fails the read, naming how many. `omit`: skipped items are
+   * left out of the map, so a missing key means the lens declined it, or gas or size did: it doesn't
+   * prove the item's read reverts.
+   */
+  declined?: "throw" | "omit";
+  /** `batch.gas`, chosen by `client.chain.id`. */
+  gas?: LensGasByChain;
+};
+
+/**
+ * Reads `args` once through `read` (a built lens, or a function calling `readLens` with bound
+ * parameters) and joins the dense results back to their items around `skipped`, as a `Map` from
+ * `key(input)` to `value(input, output)`, or to the output itself.
+ */
+export async function readLensMap<parameters extends LensReadParameters, output, key, value = output>(
+  client: LensClient,
+  read: (client: LensClient, parameters: parameters) => Promise<{ results: output[]; skipped: number[] }>,
+  { args, key, value, declined = "throw", gas, ...rest }: ReadLensMapParameters<parameters, output, key, value>,
+): Promise<Map<key, value>> {
+  const id = client.chain?.id;
+  const chosen = (id === undefined ? undefined : gas?.overrides?.[id]) ?? gas?.default;
+  const batch = chosen === undefined ? rest.batch : { ...rest.batch, gas: chosen };
+  const { results, skipped } = await read(client, { ...rest, batch, args } as unknown as parameters);
+  if (declined === "throw" && skipped.length > 0)
+    throw new Error(
+      `readLensMap: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
+    );
+  const skip = new Set(skipped);
+  const map = new Map<key, value>();
+  let next = 0;
+  args.forEach((input, i) => {
+    if (skip.has(i)) return;
+    const output = results[next++] as output;
+    map.set(key(input), value ? value(input, output) : (output as unknown as value));
+  });
+  return map;
 }

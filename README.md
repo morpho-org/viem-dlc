@@ -562,6 +562,13 @@ is bounded by the request size rather than the chain's initcode cap, and falls b
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
 sending anything, and throws if a page doesn't account for every item exactly once.
 
+`readLensMap(client, read, { args, key, value?, declined?, gas?, ...parameters })` reads once through
+`read`, a built lens or a function calling `readLens` with bound parameters, and joins the results
+back to their items as a `Map` from `key(input)` to `value(input, output)` (or the output). With
+`declined: 'throw'`, the default, any skipped item fails the read; with `'omit'` it is left out, so a
+missing key doesn't prove the item's read reverts: gas or size may have declined it. `gas` picks
+`batch.gas` by chain: `{ default, overrides: { [chainId]: gas } }`.
+
 ```ts
 import { readLens } from '@morpho-org/viem-dlc/actions'
 
