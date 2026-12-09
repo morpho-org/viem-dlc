@@ -1,6 +1,6 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
-import { type BuiltLens, struct, view } from "@morpho-org/viem-dlc/solidity";
-import type { Abi, Address, Client, Hex } from "viem";
+import { type BuiltLens, type LensClient, struct, view } from "@morpho-org/viem-dlc/solidity";
+import type { Abi, Address, Hex } from "viem";
 
 import { sharesOf as sourceSharesOf } from "./lenses.ts";
 import { tokenAbi, vaultAbi } from "./vault.ts";
@@ -19,7 +19,7 @@ import {
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
 type ContractsOf<lens> =
-  BuiltLens<lens> extends (client: Client, parameters: infer p extends { contracts?: unknown }) => unknown
+  BuiltLens<lens> extends (client: never, parameters: infer p extends { contracts?: unknown }) => unknown
     ? p["contracts"]
     : never;
 
@@ -30,7 +30,7 @@ const fixed = view("fixedOf(uint256[3] xs) returns (Leg[2])").using({
 })`return [Leg(address(0), xs[0]), Leg(address(0), xs[1])];`;
 const missing = view("missingOf(Key key) returns (uint256)").using({})`return 0;`;
 
-export async function reads(client: Client, vault: Address, owner: Address) {
+export async function reads(client: LensClient, vault: Address, owner: Address) {
   const one = await positionOf(client, { args: [owner], contracts: { vault }, blockTag: "latest" });
   const split = await splitOf(client, { args: [owner, owner], contracts: { vault, source: vault }, batch: {} });
 

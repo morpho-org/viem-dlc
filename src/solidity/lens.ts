@@ -1,16 +1,7 @@
-import type {
-  Abi,
-  AbiFunction,
-  AbiParameter,
-  AbiParameterToPrimitiveType,
-  Address,
-  Client,
-  Hex,
-  ParseAbiItem,
-} from "viem";
+import type { Abi, AbiFunction, AbiParameter, AbiParameterToPrimitiveType, Address, Hex, ParseAbiItem } from "viem";
 import { parseAbiItem } from "viem";
 
-import type { ReadLensParameters } from "../actions/read-lens.js";
+import type { LensClient, ReadLensParameters } from "../actions/read-lens.js";
 
 /** The function a lens's entry point is, for the types. */
 type ItemOf<lens extends AbiFunction, part extends "inputs" | "outputs"> = lens[part] extends readonly [
@@ -29,7 +20,7 @@ export type LensParameters<item extends AbiFunction, slot extends string> = Pick
 
 /** A lens: a viem-style action over its items, through `readLens`. `item` is its entry point's ABI. */
 export type Lens<item extends AbiFunction = AbiFunction, slot extends string = string> = (
-  client: Client,
+  client: LensClient,
   parameters: LensParameters<item, slot>,
 ) => Promise<{ results: ItemOf<item, "outputs">[]; skipped: number[] }>;
 

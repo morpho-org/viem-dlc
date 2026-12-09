@@ -15,12 +15,19 @@ import type {
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { call } from "viem/actions";
 
+import type { cacheTransportKey } from "../transports/cache/schema.js";
+import type { deploylessTransportKey } from "../transports/deployless/index.js";
 import type { EthCallPolicy } from "../transports/state-overrides.js";
 import { arrayifiedAbi } from "../utils/deployless/codec.inner.js";
 
 import { policy } from "./call.js";
 
 type ViewMutability = "pure" | "view";
+
+/** A client whose transport is viem-dlc's `deployless` or `cache`: only those serve a lens read. */
+export type LensClient = Client & {
+  transport: { type: typeof deploylessTransportKey | typeof cacheTransportKey };
+};
 
 /** Names of the `view`/`pure` functions in `abi` taking one parameter and returning one value. */
 export type LensFunctionName<abi extends Abi> = ContractFunctionName<abi, ViewMutability> &
@@ -81,11 +88,11 @@ export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctio
  * A partial result is a successful response — check `skipped` if you need every element.
  */
 export function readLens<const abi extends Abi, functionName extends LensFunctionName<abi>>(
-  client: Client,
+  client: LensClient,
   parameters: ReadLensParameters<abi, functionName>,
 ): Promise<ReadLensReturnType<abi, functionName>>;
 export async function readLens(
-  client: Client,
+  client: LensClient,
   {
     abi,
     functionName,

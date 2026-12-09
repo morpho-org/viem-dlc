@@ -551,7 +551,8 @@ const logs = await getLogs2(client, {
 ### `readLens`
 
 Reads a [paginated lens](#paginated-lenses): the lens's per-item function, called once per element
-of `args` through the `deployless` or `cache` transport. Takes the same deployless-factory
+of `args` through the `deployless` or `cache` transport; the client's type must say so
+(`LensClient`), so a plain `http()` client is a type error. Takes the same deployless-factory
 descriptor as viem's `readContract` (`abi`, `address`, `factory`, `factoryData`) plus the `policy`
 options; returns `{ results, skipped }`, with `results` typed from the per-item function's return
 type and `skipped` the indices into `args` that were not served.

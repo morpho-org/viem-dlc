@@ -1,3 +1,5 @@
+export type { LensClient } from "../actions/read-lens.js";
+
 export {
   type Built,
   type BuiltContract,

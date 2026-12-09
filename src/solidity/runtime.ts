@@ -1,7 +1,7 @@
-import type { Abi, AbiFunction, Address, Client, Hex } from "viem";
+import type { Abi, AbiFunction, Address, Hex } from "viem";
 import { concat, encodeDeployData, getContractAddress, zeroHash } from "viem";
 
-import { readLens } from "../actions/read-lens.js";
+import { type LensClient, readLens } from "../actions/read-lens.js";
 
 import type { Lens, LensParameters } from "./lens.js";
 
@@ -24,7 +24,7 @@ export function compiled({ abi, bytecode, slots }: Artifact): Lens {
   const entry = abi.find((item) => item.type === "function");
   if (!entry) throw new Error("compiled: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = entry.name;
-  return async (client: Client, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
+  return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });

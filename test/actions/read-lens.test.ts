@@ -11,7 +11,7 @@ import {
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
-import { readLens } from "../../src/actions/read-lens.js";
+import { type LensClient, readLens } from "../../src/actions/read-lens.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import {
@@ -95,6 +95,13 @@ function mockEnvelope(decline: number) {
   });
 }
 
+/**
+ * A client that answers the page itself, standing in for what the transports do with it: the types
+ * accept only clients over `deployless` or `cache`.
+ */
+const pageClient = (requestFn: ReturnType<typeof vi.fn>) =>
+  createPublicClient({ transport: custom({ request: requestFn as never }) }) as unknown as LensClient;
+
 function deploylessClient(requestFn: ReturnType<typeof vi.fn>) {
   return createPublicClient({ chain: ethereumChain(), transport: deployless(custom({ request: requestFn as never })) });
 }
@@ -118,7 +125,7 @@ describe("readLens", () => {
 
   it("appends the policy entry after the caller's own state overrides", async () => {
     const requestFn = vi.fn().mockResolvedValue(pageHex([7n], []));
-    const client = createPublicClient({ transport: custom({ request: requestFn as never }) });
+    const client = pageClient(requestFn);
 
     const { results, skipped } = await readLens(client, {
       ...readLensArgs,
@@ -159,7 +166,7 @@ describe("readLens", () => {
     ],
   ])("throws on a page whose items are %s", async (_, args, results, skipped, message) => {
     const requestFn = vi.fn().mockResolvedValue(pageHex(results, skipped));
-    const client = createPublicClient({ transport: custom({ request: requestFn as never }) });
+    const client = pageClient(requestFn);
 
     await expect(readLens(client, { ...readLensArgs, args })).rejects.toThrow(`readLens: healthOf ${message}`);
   });

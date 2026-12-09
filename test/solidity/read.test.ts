@@ -71,6 +71,10 @@ it("still checks the contracts for no items, then sends nothing", async () => {
     skipped: [],
   });
   expect(request).not.toHaveBeenCalled();
+  // Never called: the types refuse a client whose transport isn't deployless or cache.
+  const plain = createPublicClient({ transport: http("http://127.0.0.1:1") });
+  // @ts-expect-error a plain http client doesn't serve a lens read
+  expect(typeof (() => built.sharesOf(plain, { args: [], contracts: { vault: bob } }))).toBe("function");
 });
 
 it("throws when a source lens is called", () => {
