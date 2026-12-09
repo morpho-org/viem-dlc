@@ -106,6 +106,19 @@ function emit(
     slots.set(slot, value);
   };
 
+  /** Where a struct `.from()` a contract is declared: its file, canonical name and members. */
+  const locate = (struct: Struct) => {
+    if (!struct.declaredIn) return undefined;
+    const { file, name: contract } = resolveContract(struct.declaredIn);
+    const found = structsIn(file, cacheDir);
+    const canonicalName = [`${contract}.${struct.name}`, struct.name].find((candidate) => found[candidate]);
+    if (!canonicalName)
+      throw fail(
+        `struct ${struct.name} is declared neither in ${contract} nor at file level in ${path.relative(process.cwd(), file)}`,
+      );
+    return { file, contract, canonicalName, members: found[canonicalName]! };
+  };
+
   // Each definition's slots by its own names, merged from its own slots and its children's.
   const slotsOf = new Map<Definition, Map<string, Slot>>();
   const structs = new Map<string, Struct>();
@@ -137,9 +150,13 @@ function emit(
     }
     for (const struct of Object.values(using).filter(isStruct)) {
       const known = structs.get(struct.name);
-      const differs = (one: Struct) => [declaration(one), one.declaredIn && resolveContract(one.declaredIn).file];
-      if (known && JSON.stringify(differs(known)) !== JSON.stringify(differs(struct)))
+      if (known && declaration(known) !== declaration(struct))
         throw fail(`struct ${struct.name} has two layouts: ${declaration(known)} and ${declaration(struct)}`);
+      const [one, other] = [known && locate(known), locate(struct)];
+      if (known && (one?.file !== other?.file || one?.canonicalName !== other?.canonicalName))
+        throw fail(
+          `struct ${struct.name} means both ${[one, other].map((at) => (at ? at.canonicalName : "the lens's own")).join(" and ")} in ${path.relative(process.cwd(), (one ?? other)!.file)}: a lens can use only one struct of a name`,
+        );
       structs.set(struct.name, struct);
     }
     visiting.delete(definition);
@@ -167,17 +184,11 @@ function emit(
   // (`IMarkets.Market` or `Flow`), once its layout matches the one the lens wrote.
   const solidityName = new Map([...structs.keys()].map((struct) => [struct, struct]));
   const declared = [...structs.values()].flatMap((struct) => {
-    if (!struct.declaredIn) return [];
-    const { file, name: contract } = resolveContract(struct.declaredIn);
-    const found = structsIn(file, cacheDir);
-    const canonicalName = [`${contract}.${struct.name}`, struct.name].find((candidate) => found[candidate]);
-    if (!canonicalName)
-      throw fail(
-        `struct ${struct.name} is declared neither in ${contract} nor at file level in ${path.relative(process.cwd(), file)}`,
-      );
-    importing(canonicalName.includes(".") ? contract : struct.name, file);
-    solidityName.set(struct.name, canonicalName);
-    return [{ struct, file, canonicalName, members: found[canonicalName]! }];
+    const found = locate(struct);
+    if (!found) return [];
+    importing(found.canonicalName.includes(".") ? found.contract : struct.name, found.file);
+    solidityName.set(struct.name, found.canonicalName);
+    return [{ struct, ...found }];
   });
   /** A type as the generated Solidity writes it: a struct by the name it has there. */
   const solidityType = (type: string) =>

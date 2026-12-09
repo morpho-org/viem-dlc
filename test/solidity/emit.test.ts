@@ -459,6 +459,58 @@ describe("what builds and what doesn't", () => {
     );
   });
 
+  it("tells apart structs of one name from different contracts of one file, and merges one struct reached twice", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sides-"));
+    const file = path.join(dir, "Sides.sol");
+    fs.writeFileSync(
+      file,
+      "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\nstruct Shared { uint256 y; }\n" +
+        "interface ILeft { struct Config { uint256 x; } function left() external view returns (Config memory); }\n" +
+        "interface IRight { struct Config { uint256 x; } function right() external view returns (Config memory); }\n",
+    );
+    const [ILeft, IRight] = [contract(file, "ILeft"), contract(file, "IRight")];
+    const leftOf = lens(
+      "leftOf(uint256 x) returns (Config)",
+      { Config: struct("Config { uint256 x; }").from(ILeft), left: ILeft },
+      "return left.left();",
+    );
+    const rightOf = lens(
+      "rightOf(uint256 x) returns (Config)",
+      { Config: struct("Config { uint256 x; }").from(IRight), right: IRight },
+      "return right.right();",
+    );
+    const sharedVia = (side: ContractSource) =>
+      lens(
+        "sharedOf(uint256 x) returns (Shared)",
+        { Shared: struct("Shared { uint256 y; }").from(side) },
+        "return Shared(x);",
+      );
+    const options = { cacheDir: path.join(dir, "cache") };
+
+    expect(() =>
+      buildNamespace(
+        { both: lens("bothOf(uint256 x)", { leftOf, rightOf }, "return leftOf(x).x + rightOf(x).x;") },
+        path.join(dir, "both"),
+        options,
+      ),
+    ).toThrow(
+      `both: struct Config means both ILeft.Config and IRight.Config in ${path.relative(process.cwd(), file)}: a lens can use only one struct of a name`,
+    );
+    expect(
+      buildNamespace(
+        {
+          twice: lens(
+            "twiceOf(uint256 x)",
+            { a: sharedVia(ILeft), b: sharedVia(IRight), leftOf },
+            "return a(x).y + b(x).y + leftOf(x).x;",
+          ),
+        },
+        path.join(dir, "twice"),
+        options,
+      ).twice.slots,
+    ).toEqual(["left"]);
+  });
+
   it("maps a solc error inside a body to the author file and line", () => {
     const broken = view("brokenOf(address owner) returns (uint256)").using({ vault: vaultAbi })`
       uint256 shares = vault.balanceOf(owner);
