@@ -781,6 +781,42 @@ describe("cache", () => {
     );
   });
 
+  it("resolves each bare import from the file importing it, so a package's own dependency wins", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-nested-"));
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text);
+    };
+    const header = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n";
+    // The app installs math@2, with two(); lib depends on math@1, with one(), under its own node_modules.
+    write("node_modules/math/package.json", '{ "name": "math", "version": "2.0.0" }');
+    write(
+      "node_modules/math/src/Math.sol",
+      `${header}library Math { function two() internal pure returns (uint256) { return 2; } }\n`,
+    );
+    write("node_modules/lib/package.json", '{ "name": "lib" }');
+    write("node_modules/lib/node_modules/math/package.json", '{ "name": "math", "version": "1.0.0" }');
+    write(
+      "node_modules/lib/node_modules/math/src/Math.sol",
+      `${header}library Math { function one() internal pure returns (uint256) { return 1; } }\n`,
+    );
+    write(
+      "node_modules/lib/src/Lib.sol",
+      `${header}import {Math} from "math/src/Math.sol";\nlibrary Lib { function one() internal pure returns (uint256) { return Math.one(); } }\n`,
+    );
+    write(
+      "contracts/Uses.sol",
+      `${header}import {Lib} from "lib/src/Lib.sol";\nimport {Math} from "math/src/Math.sol";\nlibrary Uses { function both() internal pure returns (uint256) { return Lib.one() * 10 + Math.two(); } }\n`,
+    );
+    const Uses = contract(path.join(dir, "contracts/Uses.sol"));
+    const bothOf = view("bothOf(uint256 x) returns (uint256)").using({})`return ${Uses}.both() + x;`;
+
+    // Lib.one() exists only in math@1, and Math.two() only in math@2: it compiles only if each import lands right.
+    expect(
+      buildNamespace({ bothOf }, path.join(dir, "out"), { cacheDir: path.join(dir, "cache") }).bothOf.slots,
+    ).toEqual([]);
+  });
+
   it("compiles every miss in one pass, and only the units an edit reaches", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-units-"));
     const shared = (one: number) =>

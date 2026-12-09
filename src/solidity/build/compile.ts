@@ -13,7 +13,7 @@ import type { Abi, Hex } from "viem";
 export const SOLC_RANGE = "^0.8.24";
 
 /** Bumped when what an entry holds, or what the build checks before caching it, changes. */
-const CACHE_FORMAT = 2;
+const CACHE_FORMAT = 3;
 
 const SETTINGS = {
   optimizer: { enabled: true, runs: 200 },
@@ -97,43 +97,88 @@ const read = (file: string) => {
   }
 };
 
-/**
- * solc's import callback. A unit solc asks for is an absolute path, or a bare import such as
- * `@scope/pkg/src/I.sol`, which resolves with Node from the files read so far, then, for packages
- * whose `exports` hide their `.sol` files, by walking `node_modules/<package>/<rest>` up from them.
- * `files` maps each unit read to the file it came from.
- */
-function importer(roots: readonly string[]) {
-  const files: Record<string, string> = {};
-  const contents: Record<string, string> = {};
-  const resolve = (unit: string) => {
-    if (path.isAbsolute(unit)) return unit;
-    const [, name, rest] = /^((?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(unit) ?? [];
-    for (const from of [...roots, ...Object.values(files)]) {
-      try {
-        return createRequire(from).resolve(unit);
-      } catch {}
-      for (let dir = path.dirname(from); name && rest; dir = path.dirname(dir)) {
-        const candidate = path.join(dir, "node_modules", name, rest);
-        if (fs.existsSync(candidate)) return candidate;
-        if (dir === path.dirname(dir)) break;
-      }
+/** `source` without its comments, strings kept, so only real code is searched for imports. */
+function code(source: string): string {
+  let out = "";
+  for (let i = 0; i < source.length; ) {
+    const c = source[i]!;
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < source.length && source[j] !== c) j += source[j] === "\\" ? 2 : 1;
+      out += source.slice(i, j + 1);
+      i = j + 1;
+    } else if (source.startsWith("//", i)) {
+      const end = source.indexOf("\n", i);
+      i = end < 0 ? source.length : end;
+    } else if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? source.length : end + 2;
+      out += " ";
+    } else {
+      out += c;
+      i++;
     }
-    return undefined;
-  };
-  return {
-    files,
-    contents,
-    import(unit: string): { contents: string } | { error: string } {
-      const file = resolve(unit);
-      const text = file === undefined ? undefined : read(file);
-      if (file === undefined || text === undefined) return { error: `cannot read ${unit}` };
-      files[unit] = file;
-      contents[unit] = text;
-      return { contents: text };
-    },
-  };
+  }
+  return out;
 }
+
+/** Where a bare import such as `@scope/pkg/src/I.sol` lands from `importer`, as Node resolves it. */
+export function resolveImport(importer: string, spec: string): string | undefined {
+  try {
+    return createRequire(importer).resolve(spec);
+  } catch {}
+  // A package whose `exports` hide its `.sol` files: walk `node_modules` up from the importer.
+  const [, name, rest] = /^((?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(spec) ?? [];
+  for (let dir = path.dirname(importer); name && rest; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules", name, rest);
+    if (fs.existsSync(candidate)) return fs.realpathSync(candidate);
+    if (dir === path.dirname(dir)) return undefined;
+  }
+  return undefined;
+}
+
+/** How each bare import resolved: from the importing file, the spec, to the file. */
+export type Edge = [importer: string, spec: string, file: string];
+
+/**
+ * The files `roots` (absolute path to content) import, directly or not, read from their import
+ * directives, each bare import resolved from the file that imports it.
+ */
+export function importGraph(roots: Record<string, string>): { files: Record<string, string>; edges: Edge[] } {
+  const files: Record<string, string> = {};
+  const edges: Edge[] = [];
+  const queue = Object.keys(roots);
+  for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+    if (file in files) continue;
+    const source = roots[file] ?? read(file);
+    if (source === undefined) continue;
+    files[file] = source;
+    for (const [, spec] of code(source).matchAll(/\bimport\s+[^;"']*?["']([^"']+)["'][^;]*;/g)) {
+      const relative = spec!.startsWith("./") || spec!.startsWith("../");
+      const imported =
+        relative || path.isAbsolute(spec!) ? path.resolve(path.dirname(file), spec!) : resolveImport(file, spec!);
+      if (imported === undefined) continue;
+      if (!relative && !path.isAbsolute(spec!)) edges.push([file, spec!, imported]);
+      queue.push(imported);
+    }
+  }
+  return { files, edges };
+}
+
+/** solc context remappings that land every bare import where `importGraph` resolved it. */
+const remappings = (edges: readonly Edge[]) => edges.map(([importer, spec, file]) => `${importer}:${spec}=${file}`);
+
+/** solc's import callback: with the remappings, every unit is an absolute path. */
+const reader = (files: Record<string, string>) => ({
+  import(unit: string): { contents: string } | { error: string } {
+    const contents = files[unit] ?? read(unit);
+    return contents === undefined ? { error: `cannot read ${unit}` } : { contents };
+  },
+});
+
+/** The hash of every file but `root` in `files`, to tell when a cached unit's imports change. */
+const hashes = (files: Record<string, string>, root: string) =>
+  Object.fromEntries(Object.entries(files).flatMap(([file, text]) => (file === root ? [] : [[file, hash(text)]])));
 
 /**
  * Returns each of `contracts` by `file:name`, compiling `sources` (absolute path to content) as
@@ -167,12 +212,13 @@ export function compile(
   if (misses.length === 0) return { compiled };
 
   const solc = toolchain.load();
-  // Every unit's AST, to know which files each one imports; each missed contract's code.
-  const outputSelection: Record<string, Record<string, string[]>> = { "*": { "": ["ast"] } };
+  // Each missed unit's imports, every bare one resolved from the file importing it.
+  const graphs = new Map(misses.map(({ file }) => [file, importGraph({ [file]: sources[file]! })]));
+  const files = Object.assign({}, ...[...graphs.values()].map((graph) => graph.files));
+  const outputSelection: Record<string, Record<string, string[]>> = {};
   for (const { file, name } of misses)
     outputSelection[file] = {
       ...outputSelection[file],
-      "": ["ast"],
       [name]: [
         "abi",
         "evm.bytecode.object",
@@ -181,36 +227,19 @@ export function compile(
         "evm.deployedBytecode.linkReferences",
       ],
     };
-  const imported = importer(Object.keys(sources));
   const input = {
     language: "Solidity",
     sources: Object.fromEntries(misses.map(({ file }) => [file, { content: sources[file] }])),
-    settings: { ...settings, outputSelection },
+    settings: {
+      ...settings,
+      outputSelection,
+      remappings: [...new Set(remappings([...graphs.values()].flatMap((graph) => graph.edges)))],
+    },
   };
-  const output: SolcOutput = JSON.parse(solc.compile(JSON.stringify(input), { import: imported.import }));
+  const output: SolcOutput = JSON.parse(solc.compile(JSON.stringify(input), reader(files)));
   const errors = (output.errors ?? []).filter((error) => error.severity === "error");
-  // Errors and sources by the files units came from, so a package's file is placed where it is.
-  const fileOf = (unit: string) => imported.files[unit] ?? unit;
-  if (errors.length > 0)
-    return {
-      errors: errors.map((error) =>
-        error.sourceLocation
-          ? { ...error, sourceLocation: { ...error.sourceLocation, file: fileOf(error.sourceLocation.file) } }
-          : error,
-      ),
-      sources: {
-        ...sources,
-        ...Object.fromEntries(Object.entries(imported.contents).map(([unit, text]) => [fileOf(unit), text])),
-      },
-    };
+  if (errors.length > 0) return { errors, sources: { ...sources, ...files } };
 
-  /** Every file `file` imports, directly or not. */
-  const importsOf = (file: string, found = new Set<string>()): Set<string> => {
-    for (const node of output.sources?.[file]?.ast.nodes ?? [])
-      if (node.absolutePath !== undefined && !found.has(node.absolutePath))
-        importsOf(node.absolutePath, found.add(node.absolutePath));
-    return found;
-  };
   // Nothing is linked: code that calls a library's public functions is refused before it is cached.
   for (const { file, name, root } of misses) {
     const found = output.contracts?.[file]?.[name];
@@ -228,9 +257,7 @@ export function compile(
     const { file, name } = contract;
     const found = output.contracts![file]![name]!;
     const entry: Entry = {
-      imports: Object.fromEntries(
-        [...importsOf(file)].map((unit) => [fileOf(unit), hash(sources[unit] ?? imported.contents[unit] ?? "")]),
-      ),
+      imports: hashes(graphs.get(file)!.files, file),
       compiled: {
         abi: found.abi,
         bytecode: `0x${found.evm.bytecode.object}`,
@@ -263,15 +290,15 @@ export function structsIn(file: string, cacheDir: string): Record<string, [field
       return entry.structs;
   } catch {}
 
-  const imported = importer([file]);
+  const graph = importGraph({ [file]: content });
   const output: SolcOutput = JSON.parse(
     toolchain.load().compile(
       JSON.stringify({
         language: "Solidity",
         sources: { [file]: { content } },
-        settings: { outputSelection: { "*": { "": ["ast"] } } },
+        settings: { outputSelection: { "*": { "": ["ast"] } }, remappings: remappings(graph.edges) },
       }),
-      { import: imported.import },
+      reader(graph.files),
     ),
   );
   const error = (output.errors ?? []).find((error) => error.severity === "error");
@@ -288,9 +315,7 @@ export function structsIn(file: string, cacheDir: string): Record<string, [field
     }
   };
   collect(output.sources?.[file]?.ast.nodes ?? []);
-  const imports = Object.fromEntries(
-    Object.entries(imported.contents).map(([unit, contents]) => [imported.files[unit]!, hash(contents)]),
-  );
+  const imports = hashes(graph.files, file);
   fs.mkdirSync(cacheDir, { recursive: true });
   const temporary = `${cached}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify({ imports, structs }));
