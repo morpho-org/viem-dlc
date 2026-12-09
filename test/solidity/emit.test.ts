@@ -1,8 +1,10 @@
 /** The Solidity the build emits, and how it refuses what it cannot build. */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import type { Abi } from "viem";
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +28,7 @@ import {
   timelockOf,
 } from "./fixtures/author/src/lenses.ts";
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/vault.ts";
+import { TSC } from "./helpers/author.js";
 
 const OUT = "test/solidity/.generated/emit";
 const solidity = (name: string) => fs.readFileSync(`${OUT}/${name}.sol`, "utf8");
@@ -205,7 +208,7 @@ describe("emitted source", () => {
     const declarations = fs.readFileSync(`${OUT}/index.d.ts`, "utf8");
     // Each lens is typed by its entry point's ABI, as solc wrote it, and its slots.
     expect(declarations).toMatch(
-      /^export declare const splitOf: Lens<\{ readonly "inputs": readonly \[\{ readonly "internalType": "address"; readonly "name": "owner"; readonly "type": "address" \}\]; .*readonly "name": "splitOf"; .*\}, "source" \| "vault">;$/m,
+      /^export declare const splitOf: \$Lens<\{ readonly "inputs": readonly \[\{ readonly "internalType": "address"; readonly "name": "owner"; readonly "type": "address" \}\]; .*readonly "name": "splitOf"; .*\}, "source" \| "vault">;$/m,
     );
     expect(solidity("balancesOf")).toContain(
       "  struct Key { bytes32 id; address user; }\n  struct Leg { address token; uint256 amount; }\n  struct Balances { uint256 total; Leg[] legs; }\n",
@@ -214,9 +217,9 @@ describe("emitted source", () => {
       "  function balancesOf(Key memory key) external view returns (Balances memory) {",
     );
     expect(declarations).toMatch(
-      /^export declare const answer: Lens<\{ .*readonly "name": "answerOf"; .*\}, never>;$/m,
+      /^export declare const answer: \$Lens<\{ .*readonly "name": "answerOf"; .*\}, never>;$/m,
     );
-    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = compiled\(\{"abi":.*\}\);$/m);
+    expect(fs.readFileSync(`${OUT}/index.js`, "utf8")).toMatch(/^export const splitOf = \$compiled\(\{"abi":.*\}\);$/m);
     expect(JSON.parse(fs.readFileSync(`${OUT}/splitOf.json`, "utf8"))).toEqual(artifacts.splitOf);
   });
 });
@@ -779,6 +782,34 @@ describe("check", () => {
     ]);
     expect(() => buildLenses({ sharesOf }, out, { check: true })).not.toThrow();
   });
+});
+
+it("lets an export be named like what the generated modules import", async () => {
+  const out = `${OUT}-imports`;
+  buildLenses({ compiled: answer, Lens: answer, Hex: IVault }, out);
+
+  // Loaded by Node itself: vitest's module transform would hide a clashing import.
+  const keys = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `console.log(Object.keys(await import(${JSON.stringify(pathToFileURL(path.resolve(out, "index.js")).href)})).sort().join())`,
+    ],
+    { encoding: "utf8", stdio: "pipe" },
+  );
+  expect(keys.trim()).toBe("Hex,Lens,compiled");
+  // Type-checks the generated declarations themselves, against the built package.
+  execFileSync(TSC, [
+    "--ignoreConfig",
+    "--noEmit",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--types",
+    "node",
+    path.resolve(out, "index.d.ts"),
+  ]);
 });
 
 it("compiles for the EVM version asked, keyed in the cache", () => {

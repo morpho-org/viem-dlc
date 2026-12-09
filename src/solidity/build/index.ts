@@ -362,13 +362,13 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
       artifacts[root] = { abi, bytecode, slots };
       const slot = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
       declarations.push(
-        `export declare const ${root}: Lens<${literal(abi.find((item) => item.type === "function"))}, ${slot}>;`,
+        `export declare const ${root}: $Lens<${literal(abi.find((item) => item.type === "function"))}, ${slot}>;`,
       );
-      exports.push(`export const ${root} = compiled(${JSON.stringify(artifacts[root])});`);
+      exports.push(`export const ${root} = $compiled(${JSON.stringify(artifacts[root])});`);
     } else {
       artifacts[root] = { abi, bytecode, deployedBytecode };
       declarations.push(
-        `export declare const ${root}: { readonly abi: ${literal(abi)}; readonly bytecode: Hex; readonly deployedBytecode: Hex };`,
+        `export declare const ${root}: { readonly abi: ${literal(abi)}; readonly bytecode: $Hex; readonly deployedBytecode: $Hex };`,
       );
       exports.push(`export const ${root} = ${JSON.stringify(artifacts[root])};`);
     }
@@ -382,7 +382,7 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     [
       header,
       `${FILES}${JSON.stringify([...files.keys()])}`,
-      `import { compiled } from "${RUNTIME}";`,
+      `import { compiled as $compiled } from "${RUNTIME}";`,
       "",
       ...exports,
       "",
@@ -392,8 +392,8 @@ export function buildLenses<const lenses extends Readonly<Record<string, LensSou
     "index.d.ts",
     [
       header,
-      'import type { Hex } from "viem";',
-      `import type { Lens } from "${RUNTIME}";`,
+      'import type { Hex as $Hex } from "viem";',
+      `import type { Lens as $Lens } from "${RUNTIME}";`,
       "",
       ...declarations,
       "",
