@@ -635,6 +635,57 @@ describe("cache", () => {
 
   const solc: { compile(input: string, callbacks: object): string } = createRequire(import.meta.url)("solc");
 
+  it("resolves bare imports from node_modules, packages' exports or not, and caches by those files", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-packages-"));
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text);
+    };
+    const header = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n";
+    const three = (value: string) =>
+      `${header}library Three { function three() internal pure returns (uint256) { return ${value}; } }\n`;
+    write("node_modules/plain-pkg/package.json", '{ "name": "plain-pkg" }');
+    write(
+      "node_modules/plain-pkg/src/One.sol",
+      `${header}library One { function one() internal pure returns (uint256) { return 1; } }\n`,
+    );
+    // Its exports hide the .sol files, so only the walk up node_modules finds them.
+    write("node_modules/@scope/hidden/package.json", '{ "name": "@scope/hidden", "exports": { ".": "./index.js" } }');
+    write("node_modules/@scope/hidden/src/Three.sol", three("3"));
+    write(
+      "node_modules/@scope/hidden/src/Two.sol",
+      `${header}import {Three} from "./Three.sol";\nlibrary Two { function two() internal pure returns (uint256) { return Three.three() - 1; } }\n`,
+    );
+    write(
+      "contracts/Uses.sol",
+      `${header}import {One} from "plain-pkg/src/One.sol";\nimport {Two} from "@scope/hidden/src/Two.sol";\nlibrary Uses { function sum() internal pure returns (uint256) { return One.one() + Two.two(); } }\ncontract Exported { function sum() external pure returns (uint256) { return Uses.sum(); } }\n`,
+    );
+    const Uses = contract(path.join(dir, "contracts/Uses.sol"));
+    const sumOf = view("sumOf(uint256 x) returns (uint256)").using({})`return ${Uses}.sum() + x;`;
+    const build = () =>
+      buildLenses(
+        { sumOf, Exported: contract(path.join(dir, "contracts/Uses.sol"), "Exported") },
+        path.join(dir, "out"),
+        {
+          cacheDir: path.join(dir, "cache"),
+        },
+      );
+
+    const before = build();
+    expect(before.sumOf.slots).toEqual([]);
+    expect(before.Exported.abi).toMatchObject([{ name: "sum" }]);
+    write("node_modules/@scope/hidden/src/Three.sol", three("4"));
+    const after = build();
+    expect(after.sumOf.bytecode).not.toBe(before.sumOf.bytecode);
+    expect(after.Exported.bytecode).not.toBe(before.Exported.bytecode);
+    write("node_modules/@scope/hidden/src/Three.sol", three("nope"));
+    expect(build).toThrow(
+      new RegExp(
+        `${path.relative(process.cwd(), path.join(dir, "node_modules/@scope/hidden/src/Three.sol")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:3:\\d+: DeclarationError: Undeclared identifier`,
+      ),
+    );
+  });
+
   it("compiles every miss in one pass, and only the units an edit reaches", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-units-"));
     const shared = (one: number) =>

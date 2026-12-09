@@ -821,7 +821,9 @@ export const nameOf = view('nameOf(address token) returns (string)').using({})`
   `
 ```
 
-A `.sol` file may import others by relative path, and `${IVault}.submitCap.selector` works like any
+A `.sol` file may import others by relative path or from a package (`@openzeppelin/contracts/...`),
+resolved like Node from `node_modules`, even when the package's `exports` hide its `.sol` files; there
+are no remappings. Also, `${IVault}.submitCap.selector` works like any
 Solidity selector. The interface generated for an ABI slot declares every function, so
 `vault.submitCap.selector` compiles too.
 
