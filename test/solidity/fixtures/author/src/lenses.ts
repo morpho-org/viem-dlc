@@ -69,7 +69,7 @@ export const balancesOf = view("balancesOf(Key key) returns (Balances)").using({
   `;
 
 /** A vault found per item, typed by its Solidity interface: one call reads many vaults. */
-export const adaptersOf = view("adaptersOf(address vault) returns (address[])").using({})`
+export const adaptersOf = view("adaptersOf(address vault) returns (address[] adapters)").using({})`
     return ${IVault}(vault).adapters();
   `;
 

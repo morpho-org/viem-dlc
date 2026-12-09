@@ -765,7 +765,8 @@ export const positionOf = view('positionOf(address owner) returns (Position)')
 ```
 
 - `view(signature)` declares the lens's one public function in Solidity, without the `function`,
-  `external` and `view` keywords: exactly one named input, and one output, which may be unnamed.
+  `external` and `view` keywords: exactly one named input, and one output. A named output keeps its
+  name in the ABI and the declarations (`returns (address[] adapters)`); an unnamed one stays unnamed.
   Types are elementary, structs, or arrays of either, fixed-size ones included
   (`'sumOf(uint256[3] xs) returns (uint256)'`). abitype parses the signature with the lens's structs,
   so inputs and results are typed with no build.

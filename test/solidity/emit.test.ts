@@ -175,6 +175,20 @@ describe("emitted source", () => {
     ]);
   });
 
+  it.each([
+    ["adaptersOf", "adapters", "address[]"],
+    ["positionOf", "", "tuple"],
+  ] as const)("names %s's output in its ABI and declarations as its signature does", (name, output, type) => {
+    expect(artifacts[name].abi.find((item) => item.type === "function")).toMatchObject({ outputs: [{ name: output }] });
+    const declaration = fs
+      .readFileSync(`${OUT}/index.d.ts`, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith(`export declare const ${name}:`));
+    expect(declaration).toContain(
+      `readonly "name": "${output}"; readonly "type": "${type}" }]; readonly "stateMutability"`,
+    );
+  });
+
   it("returns a struct as one tuple with its fields in declaration order", () => {
     expect(artifacts.ordered.abi.find((item) => item.type === "function")).toMatchObject({
       outputs: [

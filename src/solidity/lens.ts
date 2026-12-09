@@ -133,6 +133,8 @@ export type Definition = {
   /** The input's and the output's Solidity types, as the signature writes them. */
   input: string;
   output: string;
+  /** The output's name, when the signature gives one: the entry point returns it by that name. */
+  returned: string | undefined;
   using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>;
   /** The template's raw strings, around its substitutions. */
   strings: readonly string[];
@@ -271,8 +273,8 @@ function source(found: Definition, renames: readonly Rename[] = []): LensSource 
 export function view<const written extends string>(written: written & CheckSignature<Collapse<written>>) {
   type signature = Collapse<written>;
   const signature = collapse(written);
-  const [, name, input, param, output] =
-    /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: [A-Za-z_]\w*)?\)$/.exec(signature) ?? [];
+  const [, name, input, param, output, returned] =
+    /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: ([A-Za-z_]\w*))?\)$/.exec(signature) ?? [];
   if (!name || !input || !param || !output)
     throw new Error(
       `view('${signature}'): a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'`,
@@ -325,6 +327,7 @@ export function view<const written extends string>(written: written & CheckSigna
           param,
           input,
           output,
+          returned,
           using,
           strings: strings.raw,
           substitutions,

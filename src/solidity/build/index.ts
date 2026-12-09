@@ -224,7 +224,7 @@ function emit(
     return helper;
   };
   const top = helperOf(root.definition, rootNames);
-  const { name: entry, param, input, output } = root.definition;
+  const { name: entry, param, input, output, returned } = root.definition;
 
   const importsByFile = new Map<string, string[]>();
   for (const [contract, file] of imports) importsByFile.set(file, [...(importsByFile.get(file) ?? []), contract]);
@@ -249,7 +249,7 @@ function emit(
     ...slots.map((slot) => `    slot$${slot} = ${slot};`),
     "  }",
     "",
-    `  function ${entry}(${located(input)} ${param}) external view returns (${located(output)}) {`,
+    `  function ${entry}(${located(input)} ${param}) external view returns (${located(output)}${returned ? ` ${returned}` : ""}) {`,
     `    return ${top}(${param});`,
     "  }",
   ].join("\n");
