@@ -1,0 +1,135 @@
+/**
+ * Distribution: a clean copy of the author package type-checks with nothing built, then builds its
+ * lenses and an npm tarball, and an isolated consumer without solc type-checks and runs them.
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { pad, toHex } from "viem";
+import { expect, it } from "vitest";
+
+import { requireAnvil, startAnvil } from "./helpers/anvil.js";
+import { copyAuthorFixture, REPOSITORY, TSC } from "./helpers/author.js";
+
+const run = (command: string, args: readonly string[], cwd: string) =>
+  execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, NODE_OPTIONS: "" } });
+
+/** Packs `directory` and returns the tarball's path. */
+const pack = (directory: string, into: string) =>
+  path.join(
+    into,
+    JSON.parse(run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", into], directory))[0].filename,
+  );
+
+const install = (project: string, name: string, tarball: string) => {
+  const target = path.join(project, "node_modules", name);
+  fs.mkdirSync(target, { recursive: true });
+  run("tar", ["-xzf", tarball, "--strip-components=1", "-C", target], project);
+};
+
+const link = (project: string, ...names: string[]) => {
+  for (const name of names) {
+    const target = path.join(project, "node_modules", name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(fs.realpathSync(path.join(REPOSITORY, "node_modules", name)), target);
+  }
+};
+
+const CONSUMER = `import { createPublicClient, defineChain, http, type Address, type Hex } from "viem";
+import { foundry } from "viem/chains";
+import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
+import { deployless } from "@morpho-org/viem-dlc/transports";
+import { balancesOf, marketOf, MockVault, positionOf, splitOf } from "lens-author";
+
+type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
+type Expect<_ extends true> = true;
+
+const [url, vault, owner] = process.argv.slice(2) as [string, Address, Address];
+const chain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
+const client = createPublicClient({ chain, transport: deployless(http(url)) });
+
+const one = await positionOf(client, { args: [owner], contracts: { vault } });
+const { results, skipped } = await positionOf(client, { args: [owner, owner], contracts: { vault } });
+
+type _args = Expect<Equal<Parameters<typeof positionOf>[1]["args"], readonly Address[]>>;
+type _contracts = Expect<Equal<Parameters<typeof positionOf>[1]["contracts"], { vault: Address }>>;
+type _merged = Expect<Equal<Parameters<typeof splitOf>[1]["contracts"], { source: Address; vault: Address }>>;
+type _results = Expect<Equal<typeof results, { shares: bigint; assets: bigint }[]>>;
+type _abi = Expect<Equal<Extract<(typeof MockVault)["abi"][number], { name: "adapters" }>["outputs"], readonly [{ readonly name: ""; readonly type: "address[]"; readonly internalType: "address[]" }]>>;
+type _declared = Expect<Equal<Awaited<ReturnType<typeof marketOf>>["results"], { id: Hex; params: readonly { loan: Address; lltv: bigint }[]; last: { from: Address; amount: bigint } }[]>>;
+type _key = Expect<Equal<Parameters<typeof balancesOf>[1]["args"], readonly { id: Hex; user: Address }[]>>;
+type _nested = Expect<
+  Equal<Awaited<ReturnType<typeof balancesOf>>["results"], { total: bigint; legs: readonly { token: Address; amount: bigint }[] }[]>
+>;
+// @ts-expect-error the packaged lens is typed: Position has no such field
+void one.results[0]?.balance;
+export function mistakes() {
+// @ts-expect-error positionOf has no slot named source
+positionOf(client, { args: [owner], contracts: { vault, source: vault } });
+// @ts-expect-error splitOf needs its source slot
+splitOf(client, { args: [owner], contracts: { vault } });
+// @ts-expect-error the items are addresses
+positionOf(client, { args: [1n], contracts: { vault } });
+}
+const [position] = one.results;
+console.log(JSON.stringify({ shares: String(position?.shares), assets: String(position?.assets), batch: results.length, skipped }));
+`;
+
+it("type-checks a clean author checkout before any build, and packs readers that run without its sources or solc", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lens-distribution-"));
+  const libraryTarball = pack(REPOSITORY, root);
+
+  const author = copyAuthorFixture(path.join(root, "author"));
+  install(author, "@morpho-org/viem-dlc", libraryTarball);
+  link(author, "viem", "valibot", "solc");
+  // Stock TS7 checks src/checks.ts against the source lenses through #lenses, with nothing generated.
+  run(TSC, ["--project", author], author);
+  // Before the build, generated/ holds only the committed source.d.cts, which the build writes the same.
+  const source = fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8");
+  expect(fs.readdirSync(path.join(author, "generated"))).toEqual(["source.d.cts"]);
+  run(process.execPath, ["build.ts"], author);
+  expect(fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8")).toBe(source);
+  // The line where positionOf's template opens.
+  const lines = fs.readFileSync(path.join(author, "src/vaults.ts"), "utf8").split("\n");
+  const start = lines.findIndex((text) => text.includes('view("positionOf'));
+  const line = lines.findIndex((text, i) => i >= start && text.endsWith("`")) + 1;
+  expect(fs.readFileSync(path.join(author, "generated/positionOf.sol"), "utf8")).toMatch(
+    new RegExp(`// positionOf\\(address owner\\) returns \\(Position\\) at \\.\\./src/vaults\\.ts:${line}:\\d+\\n`),
+  );
+  const authorTarball = pack(author, root);
+
+  const consumer = path.join(root, "consumer");
+  fs.mkdirSync(consumer);
+  fs.writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ type: "module" }));
+  fs.writeFileSync(
+    path.join(consumer, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { module: "NodeNext", target: "ES2022", strict: true, noEmit: true, types: ["node"] },
+    }),
+  );
+  fs.writeFileSync(path.join(consumer, "index.ts"), CONSUMER);
+  install(consumer, "lens-author", authorTarball);
+  install(consumer, "@morpho-org/viem-dlc", libraryTarball);
+  link(consumer, "viem", "valibot", "@types/node");
+  expect(fs.readdirSync(path.join(consumer, "node_modules/lens-author")).sort()).toEqual([
+    "dist",
+    "generated",
+    "package.json",
+  ]);
+  expect(() => run(process.execPath, ["--input-type=module", "-e", "await import('solc')"], consumer)).toThrow();
+  run(TSC, ["--project", consumer], consumer);
+
+  if (!requireAnvil()) return;
+  const anvil = await startAnvil(JSON.parse(fs.readFileSync(path.join(author, "generated/MockVault.json"), "utf8")));
+  try {
+    const vault = await anvil.deployVault(4n);
+    const owner = pad(toHex(7), { size: 20 });
+    await anvil.writeVault(vault, "setBalances", [[owner], [3n]]);
+    const output = run(process.execPath, ["index.ts", anvil.url, vault, owner], consumer);
+    expect(JSON.parse(output)).toEqual({ shares: "3", assets: "12", batch: 2, skipped: [] });
+  } finally {
+    anvil.stop();
+  }
+}, 120_000);

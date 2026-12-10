@@ -8,7 +8,8 @@
     "cache",
     "eth_getLogs",
     "deployless",
-    "lens"
+    "lens",
+    "solidity"
   ],
   "author": "Morpho Association <contact@morpho.org>",
   "contributors": [
@@ -36,6 +37,16 @@
       "types": "./dist/chains/index.d.ts",
       "import": "./dist/chains/index.js",
       "default": "./dist/chains/index.js"
+    },
+    "./solidity": {
+      "types": "./dist/solidity/index.d.ts",
+      "import": "./dist/solidity/index.js",
+      "default": "./dist/solidity/index.js"
+    },
+    "./solidity/build": {
+      "types": "./dist/solidity/build/index.d.ts",
+      "import": "./dist/solidity/build/index.js",
+      "default": "./dist/solidity/build/index.js"
     },
     "./stores": {
       "types": "./dist/stores/index.d.ts",
@@ -78,7 +89,7 @@
     "lint": "pnpm exec biome lint --write",
     "build": "tsc",
     "build:Envelope": "solc --optimize --optimize-runs=1 --strict-assembly --bin src/utils/deployless/Envelope.yul | awk '/Binary representation:/{getline;n=length($0)/2;sub(/62bbbbbb/,sprintf(\"62%06x\",n));print \"0x\"$0}'",
-    "typecheck": "tsc --project tsconfig.json --noEmit --incremental",
+    "typecheck": "tsc --project tsconfig.json --noEmit --incremental && tsc --project test/solidity/tsconfig.json",
     "pretest": "pnpm build",
     "test": "vitest run",
     "test:forge": "forge test --root test/forge",
@@ -93,6 +104,7 @@
   "peerDependencies": {
     "@upstash/redis": "^1.0.0",
     "@vercel/blob": "^2.3.0",
+    "solc": "^0.8.24",
     "viem": "^2.43.0"
   },
   "peerDependenciesMeta": {
@@ -101,19 +113,23 @@
     },
     "@vercel/blob": {
       "optional": true
+    },
+    "solc": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.6",
     "@types/node": "25.2.0",
-    "@upstash/redis": "1.38.1",
+    "@upstash/redis": "1.39.0",
     "@vercel/blob": "^2.6.1",
+    "solc": "0.8.36",
     "tsx": "4.23.1",
     "typescript": "7.0.2",
-    "viem": "2.55.10",
-    "vite": "^7.3.6",
+    "viem": "2.57.5",
+    "vite": "^7.3.7",
     "vite-node": "^6.0.0",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
-  "packageManager": "pnpm@11.20.0"
+  "packageManager": "pnpm@11.29.0"
 }

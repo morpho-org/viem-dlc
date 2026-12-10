@@ -319,6 +319,24 @@ describe("deployless (paginated)", () => {
     expect(requestedIndices(requestFn)).toEqual([[1, 2, 3, 4, 5], [3, 4], [5]]);
   });
 
+  it.each<[string, LensBehavior, Record<string, unknown>?]>([
+    ["one page", {}],
+    ["short pages", { pageSize: 2 }],
+    ["declines across pages", { pageSize: 3, decline: [2, 7] }],
+    ["a decline and a death", { decline: [2], starve: [4] }],
+    ["a death that recovers alone", { starve: [5], recoversAlone: true }],
+    ["one element per page", { pageSize: 1, budget: 10_000 }],
+    ["eager continuations", { pageSize: 2, decline: [3] }, { continuations: "eager" }],
+  ])("answers every element exactly once, as a result or a skipped index: %s", async (_, behavior, batch) => {
+    const inputs = [1, 2, 3, 4, 5, 6, 7, 8];
+    const transport = createTransport(mockPagedLens(behavior));
+
+    const page = decodePage(await transport.request(createRequest(inputs.map(addr), batch)));
+
+    expect(page.skipped).toEqual([...new Set(page.skipped)].sort((x, y) => x - y));
+    expect(page.results).toEqual(inputs.filter((_, i) => !page.skipped.includes(i)).map(BigInt));
+  });
+
   it("does not retry a declined element, but does retry the tail after it", async () => {
     const requestFn = mockPagedLens({ pageSize: 3, decline: [2] });
     const transport = createTransport(requestFn);
