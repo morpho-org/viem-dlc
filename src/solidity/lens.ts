@@ -22,7 +22,7 @@ type SoleParameterType<
 
 export type LensParameters<abiFunction extends AbiFunction, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
-  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "cache"
+  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "cache" | "label"
 > & {
   /** One item per call of the lens's entry point. */
   args: readonly SoleParameterType<abiFunction, "inputs">[];

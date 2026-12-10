@@ -1000,7 +1000,7 @@ const { results, skipped } = await positionOf(client, {
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
-options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch` and `cache`.
+options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
 [`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
