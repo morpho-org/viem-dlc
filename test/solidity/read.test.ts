@@ -136,8 +136,8 @@ it("passes a built lens's label to readLens", async () => {
   expect(sentPolicy(request).label).toBe("vault-shares");
 });
 
-it("sends a built lens's code hash, the same whatever contracts it is bound to", async () => {
-  const codeHashes: unknown[] = [];
+it("labels a built lens with its function and code hash, the same whatever contracts it is bound to", async () => {
+  const labels: unknown[] = [];
   for (const vault of [bob, alice]) {
     const request = vi
       .fn()
@@ -146,11 +146,11 @@ it("sends a built lens's code hash, the same whatever contracts it is bound to",
 
     await built.sharesOf(client, { args: [bob], contracts: { vault } });
 
-    codeHashes.push(sentPolicy(request).codeHash);
+    labels.push(sentPolicy(request).label);
   }
 
-  const codeHash = keccak256(artifacts.sharesOf.bytecode);
-  expect(codeHashes).toEqual([codeHash, codeHash]);
+  const label = `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}`;
+  expect(labels).toEqual([label, label]);
 });
 
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {

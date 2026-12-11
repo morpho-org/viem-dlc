@@ -1,4 +1,4 @@
-import type { AbiFunction, Address, Hex, RpcStateOverride } from "viem";
+import type { AbiFunction, Address, RpcStateOverride } from "viem";
 import { fromHex, getAddress, keccak256, toHex } from "viem";
 
 import type { BatchOptions } from "../utils/deployless/call.js";
@@ -14,12 +14,6 @@ export type EthCallPolicy = {
   batch?: BatchOptions;
   /** Names the lens on the wide event as `eth_call.lens_label`. Not part of cache identity. */
   label?: string;
-  /**
-   * Fingerprints the lens's code on the wide event as `eth_call.lens_code_hash`: the keccak256 of its
-   * creation bytecode before constructor arguments, so it is the same whatever the lens is bound to.
-   * Built template lenses set it. Not part of cache identity.
-   */
-  codeHash?: Hex;
   cache?: {
     blobKey: string;
     ttl: number;

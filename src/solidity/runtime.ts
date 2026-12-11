@@ -17,7 +17,7 @@ export type LensArtifact = {
 
 /**
  * A built lens: binding the `contracts` appends their addresses to the compiled creation bytecode,
- * and the items go through `readLens`. Emitted by `buildLenses`; call it yourself only with an
+ * and the items go through `readLens`, labelled `<function>@<code hash>` unless the caller labels them. Emitted by `buildLenses`; call it yourself only with an
  * artifact it produced.
  */
 export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
@@ -25,17 +25,17 @@ export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
   if (!abiFunction)
     throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = abiFunction.name;
-  let codeHash: Hex | undefined;
+  let defaultLabel: string | undefined;
   return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
-    codeHash ??= keccak256(bytecode);
+    defaultLabel ??= `${functionName}@${keccak256(bytecode).slice(2, 10)}`;
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });
     return readLens(client, {
       ...parameters,
+      label: parameters.label ?? defaultLabel,
       abi,
       functionName,
-      codeHash,
       address: getContractAddress({
         opcode: "CREATE2",
         from: DETERMINISTIC_DEPLOYMENT_PROXY,

@@ -49,7 +49,6 @@ type EthCallRequest = EIP1193Parameters<import("viem").PublicRpcSchema, "eth_cal
 const TARGET_TO = "0x1111111111111111111111111111111111111111" as const;
 const FACTORY = "0x2222222222222222222222222222222222222222" as const;
 const FACTORY_DATA = "0xcafebabe" as const;
-const CODE_HASH = `0x${"ab".repeat(32)}` as const;
 
 const pageAbi = parseAbiItem(
   "function balancesOf(address[] accounts) view returns (uint256[] results, uint256[] skipped)",
@@ -111,7 +110,6 @@ type PolicyOpts = {
   batch?: { compress?: boolean; gas?: LensGas };
   withCache?: boolean;
   label?: string;
-  codeHash?: Hex;
 };
 
 function policySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
@@ -119,7 +117,6 @@ function policySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
   if (opts.batch) policy.batch = opts.batch;
   if (opts.withCache) policy.cache = { blobKey: "test-blob", ttl: 60_000 };
   if (opts.label) policy.label = opts.label;
-  if (opts.codeHash) policy.codeHash = opts.codeHash;
   return {
     [ETH_CALL_POLICY_ADDRESS]: { code: toHex(JSON.stringify(policy)) },
   };
@@ -131,7 +128,11 @@ function createRequest(accounts: readonly Address[], opts: RequestOpts = {}): Et
   const abi = opts.abi ?? pageAbi;
   return {
     method: "eth_call",
-    params: [{ data: buildDeploylessCall(buildTargetCalldata(abi, accounts)) }, "latest", policySentinel(abi, opts)],
+    params: [
+      { data: buildDeploylessCall(buildTargetCalldata(abi, accounts)) },
+      "latest",
+      policySentinel(abi, { batch: opts.batch, withCache: opts.withCache, label: opts.label }),
+    ],
   };
 }
 
@@ -295,18 +296,16 @@ describe("deployless", () => {
       expect(field("batch_bytes.max")).toBeLessThanOrEqual(batchSize);
     });
 
-    it("stamps the lens's address, per-item signature, label, and code hash onto the wide event", async () => {
+    it("stamps the lens's address, per-item signature, and label onto the wide event", async () => {
       const transport = createTransport(mockPagedFn(), { batchSize: wireBytesFor(3) });
 
       const { logger, events } = createStubLogger();
-      const request = createRequest(addrs(2), { label: "BalancesLens", codeHash: CODE_HASH });
-      await withLogging(() => transport.request(request), { logger });
+      await withLogging(() => transport.request(createRequest(addrs(2), { label: "BalancesLens" })), { logger });
 
       const field = (name: string) => findDotted(events[0]!.context, "viem-dlc-deployless", `eth_call.${name}`);
       expect(field("lens_address")).toBe(TARGET_TO);
       expect(field("lens_signature")).toBe("balancesOf(address)");
       expect(field("lens_label")).toBe("BalancesLens");
-      expect(field("lens_code_hash")).toBe(CODE_HASH);
     });
 
     it("lets the smaller of the gas prediction and batchSize bind the opening wave", async () => {

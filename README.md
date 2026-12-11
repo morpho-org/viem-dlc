@@ -617,7 +617,6 @@ policy(opts: {
     envelope?: 'initcode' | 'override'
   }
   label?: string
-  codeHash?: Hex
   cache?: {
     blobKey: string
     ttl: number
@@ -659,11 +658,6 @@ policy(opts: {
 - **`opts.label`** — optional name for the lens, reported on the wide event as `lens_label`
   next to `lens_address` (the lens's counterfactual address) and `lens_signature` (the per-item
   function), which are always reported. Not part of cache identity.
-- **`opts.codeHash`** — optional fingerprint of the lens's code, reported on the wide event as
-  `lens_code_hash`: the keccak256 of its creation bytecode before constructor arguments. Unlike
-  `lens_address`, it is the same whatever constructor arguments the lens is deployed with. Built
-  [template lenses](#reading) set it; pass it yourself for a lens that takes constructor arguments.
-  Not part of cache identity.
 - **`opts.cache`** — optional cache config, honored by `cache(...)` only. If omitted,
   or when used with `deployless(...)`, `batch` is still honored without caching.
 - **`opts.cache.blobKey`** — identifies the backing store blob. Requests with the same
@@ -1011,9 +1005,10 @@ options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
 so declare each lens's function under the name you export it as: that keeps signatures unique and
-makes them the name to group by. `lens_code_hash` is the keccak256 of the lens's compiled creation
-bytecode, the same for every `contracts` and new with each build; `lens_address` differs per
-`contracts`.
+makes them the name to group by. Unless you pass `label`, `lens_label` is that function's name and a
+code hash, such as `positionOf@1a2b3c4d`: the first four bytes of the keccak256 of the lens's compiled
+creation bytecode, the same for every `contracts` and new with each build. `lens_address` differs
+per `contracts`.
 
 [`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
 and the page:
