@@ -4,6 +4,7 @@ import type {
   AbiParameter,
   Address,
   BlockTag,
+  CallParameters,
   Client,
   ContractFunctionArgs,
   ContractFunctionName,
@@ -14,12 +15,28 @@ import type {
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { call } from "viem/actions";
 
+import type { cacheTransportKey } from "../transports/cache/schema.js";
+import type { deploylessTransportKey } from "../transports/deployless/index.js";
 import type { EthCallPolicy } from "../transports/state-overrides.js";
+import type { BatchOptions } from "../utils/deployless/call.js";
 import { arrayifiedAbi } from "../utils/deployless/codec.inner.js";
+import type { LensGas } from "../utils/deployless/sizing.js";
 
 import { policy } from "./call.js";
 
 type ViewMutability = "pure" | "view";
+
+/**
+ * How `readLens` delivers chunks unless told otherwise: by state override, so a chunk is bounded by the
+ * request size rather than EIP-3860's initcode cap, falling back to initcode where a provider ignores
+ * overrides; uncompressed.
+ */
+const DEFAULT_BATCH = { envelope: "override", compress: false } as const;
+
+/** A client whose transport is viem-dlc's `deployless` or `cache`: only those serve a lens read. */
+export type LensClient = Client & {
+  transport: { type: typeof deploylessTransportKey | typeof cacheTransportKey };
+};
 
 /** Names of the `view`/`pure` functions in `abi` taking one parameter and returning one value. */
 export type LensFunctionName<abi extends Abi> = ContractFunctionName<abi, ViewMutability> &
@@ -40,10 +57,31 @@ type ItemInput<abi extends Abi, functionName extends LensFunctionName<abi>> =
     ? input
     : unknown;
 
-export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Pick<
+/** `readLens`'s `batch`: its `gas` is one model, or one per chain id, chosen by `client.chain.id`. */
+export type LensBatchOptions = Omit<BatchOptions, "gas"> & {
+  gas?: LensGas | { byChain: Readonly<Record<number, LensGas>>; default?: LensGas };
+};
+
+/** A lens's answer: what `readLens` and every `#lenses` action return. */
+export type LensPage<result> = { results: readonly result[]; skipped: readonly number[] };
+
+export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
+  key: (item: item) => mapKey;
+  /** The map's value for an item and its result; the result itself when omitted. */
+  value?: (item: item, result: result) => mapValue;
+  /**
+   * `throw` (default): any skipped item fails, naming how many. `omit`: skipped items are left out of
+   * the map, so a missing key means the lens declined it, or gas or size did: it doesn't prove the
+   * item's read reverts.
+   */
+  onSkipped?: "throw" | "omit";
+};
+
+export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Omit<
   EthCallPolicy,
-  "batch" | "cache"
+  "abi" | "batch"
 > & {
+  batch?: LensBatchOptions;
   abi: abi;
   /** The per-item function: one parameter in, one value out. */
   functionName: functionName;
@@ -57,6 +95,8 @@ export type ReadLensParameters<abi extends Abi, functionName extends LensFunctio
   blockTag?: BlockTag;
   /** Appended to the `policy` entry the action adds. */
   stateOverride?: StateOverride;
+  /** Block fields to override for the call, such as `time` or `number`. */
+  blockOverrides?: CallParameters["blockOverrides"];
 };
 
 export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctionName<abi>> = {
@@ -69,6 +109,12 @@ export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctio
   skipped: number[];
 };
 
+/** The gas model `batch.gas` gives on `chainId`. */
+function gasFor(gas: LensBatchOptions["gas"], chainId: number | undefined): LensGas | undefined {
+  if (gas === undefined || !("byChain" in gas)) return gas;
+  return (chainId === undefined ? undefined : gas.byChain[chainId]) ?? gas.default;
+}
+
 /**
  * Reads a paginated lens: calls `functionName` once per element of `args` through the `deployless`
  * or `cache` transport, which packs the elements into chunks, pages, retries what gas could not
@@ -78,11 +124,11 @@ export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctio
  * A partial result is a successful response — check `skipped` if you need every element.
  */
 export function readLens<const abi extends Abi, functionName extends LensFunctionName<abi>>(
-  client: Client,
+  client: LensClient,
   parameters: ReadLensParameters<abi, functionName>,
 ): Promise<ReadLensReturnType<abi, functionName>>;
 export async function readLens(
-  client: Client,
+  client: LensClient,
   {
     abi,
     functionName,
@@ -93,7 +139,9 @@ export async function readLens(
     blockNumber,
     blockTag,
     stateOverride,
-    ...policyOpts
+    blockOverrides,
+    batch,
+    ...policyOptions
   }: ReadLensParameters<Abi, string>,
 ): Promise<ReadLensReturnType<Abi, string>> {
   const candidates = abi.filter((f): f is AbiFunction => f.type === "function" && f.name === functionName);
@@ -102,6 +150,8 @@ export async function readLens(
       `readLens: ${candidates.length === 0 ? "no" : "more than one"} function named ${functionName} in the lens abi`,
     );
   }
+  if (args.length === 0) return { results: [], skipped: [] };
+  const gas = gasFor(batch?.gas, client.chain?.id);
   const fragment = arrayifiedAbi(candidates[0]!);
   const paginated: readonly [typeof fragment] = [fragment];
   const block: { blockNumber: bigint } | { blockTag?: BlockTag } =
@@ -112,7 +162,11 @@ export async function readLens(
     factory,
     factoryData,
     data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
-    stateOverride: [...(stateOverride ?? []), policy({ abi: fragment, ...policyOpts })],
+    stateOverride: [
+      ...(stateOverride ?? []),
+      policy({ abi: fragment, ...policyOptions, batch: { ...DEFAULT_BATCH, ...batch, gas } }),
+    ],
+    blockOverrides,
     ...block,
   });
   if (data === undefined) throw new Error("readLens: empty response");
@@ -122,4 +176,43 @@ export async function readLens(
     throw new Error("readLens: response is not a (results, skipped) page");
   }
   return { results: [...page[0]], skipped: page[1].map(Number) };
+}
+
+/**
+ * Rejoins a lens page (`{ results, skipped }` from `readLens` or a `#lenses` action) to the `args` it
+ * read, as a `Map` from `key(item)` to `value(item, result)`, or to the result itself.
+ */
+export function mapLensResults<item, result, mapKey>(
+  args: readonly item[],
+  page: LensPage<result>,
+  options: MapLensResultsOptions<item, result, mapKey, never> & { value?: undefined },
+): Map<mapKey, result>;
+export function mapLensResults<item, result, mapKey, mapValue>(
+  args: readonly item[],
+  page: LensPage<result>,
+  options: MapLensResultsOptions<item, result, mapKey, mapValue> & { value: (item: item, result: result) => mapValue },
+): Map<mapKey, mapValue>;
+export function mapLensResults<item, result, mapKey, mapValue>(
+  args: readonly item[],
+  { results, skipped }: LensPage<result>,
+  { key, value, onSkipped = "throw" }: MapLensResultsOptions<item, result, mapKey, mapValue>,
+): Map<mapKey, mapValue | result> {
+  const mismatch = new Error(
+    `mapLensResults: the page has ${results.length} results and ${skipped.length} skipped for ${args.length} items; pass the args it read`,
+  );
+  if (results.length + skipped.length !== args.length) throw mismatch;
+  if (onSkipped === "throw" && skipped.length > 0)
+    throw new Error(
+      `mapLensResults: the lens skipped ${skipped.length} of ${args.length} items (indices ${skipped.join(", ")})`,
+    );
+  const skippedIndices = new Set(skipped);
+  const remaining = results.values();
+  const byKey = new Map<mapKey, mapValue | result>();
+  for (const [i, item] of args.entries()) {
+    if (skippedIndices.has(i)) continue;
+    const next = remaining.next();
+    if (next.done) throw mismatch;
+    byKey.set(key(item), value ? value(item, next.value) : next.value);
+  }
+  return byKey;
 }

@@ -11,7 +11,7 @@ import {
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
-import { readLens } from "../../src/actions/read-lens.js";
+import { type LensClient, mapLensResults, readLens } from "../../src/actions/read-lens.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import {
@@ -95,6 +95,13 @@ function mockEnvelope(decline: number) {
   });
 }
 
+/**
+ * A client that answers the page itself, standing in for what the transports do with it: the types
+ * accept only clients over `deployless` or `cache`.
+ */
+const pageClient = (requestFn: ReturnType<typeof vi.fn>) =>
+  createPublicClient({ transport: custom({ request: requestFn as never }) }) as unknown as LensClient;
+
 function deploylessClient(requestFn: ReturnType<typeof vi.fn>) {
   return createPublicClient({ chain: ethereumChain(), transport: deployless(custom({ request: requestFn as never })) });
 }
@@ -107,6 +114,8 @@ describe("readLens", () => {
     const { results, skipped } = await readLens(client, {
       ...readLensArgs,
       args: [addr(1), addr(2), addr(3)],
+      // The mock answers an initcode delivery.
+      batch: { envelope: "initcode" },
     });
 
     expect(results).toEqual([1n, 3n]);
@@ -118,7 +127,7 @@ describe("readLens", () => {
 
   it("appends the policy entry after the caller's own state overrides", async () => {
     const requestFn = vi.fn().mockResolvedValue(pageHex([7n], []));
-    const client = createPublicClient({ transport: custom({ request: requestFn as never }) });
+    const client = pageClient(requestFn);
 
     const { results, skipped } = await readLens(client, {
       ...readLensArgs,
@@ -137,6 +146,33 @@ describe("readLens", () => {
     expect(overrides[keys[0]!]!.balance).toBe("0x1");
     // The policy carries the fragment the action derived, not the per-item one the caller named.
     expect(JSON.parse(fromHex(overrides[keys[1]!]!.code!, "string")).abi).toEqual(arrayAbi);
+  });
+
+  it.each([
+    [undefined, { envelope: "override", compress: false }],
+    [{ envelope: "initcode" } as const, { envelope: "initcode", compress: false }],
+    [{ compress: true }, { envelope: "override", compress: true }],
+  ])("delivers by override, uncompressed, unless the caller says otherwise: %j", async (batch, expected) => {
+    const requestFn = vi.fn().mockResolvedValue(pageHex([7n], []));
+
+    await readLens(pageClient(requestFn), { ...readLensArgs, args: [addr(1)], batch });
+
+    const overrides = (requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+      string,
+      { code?: Hex }
+    >;
+    const code = Object.entries(overrides).find(
+      ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+    )![1].code!;
+    expect(JSON.parse(fromHex(code, "string")).batch).toEqual(expected);
+  });
+
+  it("returns an empty page for no items without sending anything", async () => {
+    const client = deploylessClient(vi.fn());
+    const request = vi.spyOn(client, "request");
+
+    expect(await readLens(client, { ...readLensArgs, args: [] })).toEqual({ results: [], skipped: [] });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("throws when the abi has no function of that name", async () => {
@@ -179,6 +215,81 @@ describe("readLens", () => {
 
     await expect(readLens(client, { ...readLensArgs, abi: mutable, args: [addr(1)] } as never)).rejects.toThrow(
       /healthOf must be view or pure/,
+    );
+  });
+});
+
+describe("readLens policy", () => {
+  const byChain = { default: { fixed: 1, item: { avg: 2 } }, byChain: { 8453: { fixed: 9, item: { avg: 9 } } } };
+  const policyOn = async (chainId: number | undefined, options: Partial<Parameters<typeof readLens>[1]>) => {
+    const requestFn = vi.fn().mockResolvedValue(pageHex([10n], []));
+    const client = createPublicClient({
+      chain: chainId === undefined ? undefined : ethereumChain(chainId),
+      transport: custom({ request: requestFn as never }),
+    }) as unknown as LensClient;
+    await readLens(client, { ...readLensArgs, args: [addr(1)], ...options });
+    const overrides = (requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+      string,
+      { code?: Hex }
+    >;
+    const [, entry] = Object.entries(overrides).find(
+      ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+    )!;
+    return JSON.parse(fromHex(entry.code!, "string"));
+  };
+
+  it("passes the policy options it doesn't read itself through", async () => {
+    const cache = { blobKey: "health", ttl: 60_000 };
+    expect(await policyOn(1, { cache, label: "health" })).toMatchObject({ cache, label: "health" });
+  });
+
+  it.each([
+    ["the chain's override", 8453, byChain, { fixed: 9, item: { avg: 9 } }],
+    ["the default on another chain", 1, byChain, { fixed: 1, item: { avg: 2 } }],
+    ["the default with no chain", undefined, byChain, { fixed: 1, item: { avg: 2 } }],
+    ["nothing with no default", 1, { byChain: byChain.byChain }, undefined],
+    ["a plain model on any chain", 8453, { fixed: 3, item: { avg: 4 } }, { fixed: 3, item: { avg: 4 } }],
+  ])("sends %s as batch.gas", async (_, chainId, gas, expected) => {
+    expect((await policyOn(chainId, { batch: { gas } })).batch.gas).toEqual(expected);
+  });
+});
+
+describe("mapLensResults", () => {
+  const args = [addr(1), addr(2), addr(3)];
+  const page = { results: [10n, 30n], skipped: [1] };
+
+  it("joins the dense results back to their items around the skipped ones, under omit", () => {
+    const map = mapLensResults(args, page, {
+      key: (input) => input.toLowerCase(),
+      value: (input, output) => `${input.slice(-1)}:${output}`,
+      onSkipped: "omit",
+    });
+
+    expect([...map]).toEqual([
+      [addr(1), "1:10"],
+      [addr(3), "3:30"],
+    ]);
+    expect(mapLensResults(args, page, { key: (input) => input, onSkipped: "omit" })).toEqual(
+      new Map([
+        [addr(1), 10n],
+        [addr(3), 30n],
+      ]),
+    );
+  });
+
+  it("throws on any skipped item by default, naming how many", () => {
+    expect(() => mapLensResults(args, page, { key: (input) => input })).toThrow(
+      "mapLensResults: the lens skipped 1 of 3 items (indices 1)",
+    );
+  });
+
+  it.each([
+    ["fewer args than the page answers", args.slice(0, 2), page],
+    ["more args than the page answers", [...args, addr(4)], page],
+    ["a skipped index outside args", args, { results: [10n, 30n], skipped: [5] }],
+  ])("throws on %s", (_, items, answered) => {
+    expect(() => mapLensResults(items, answered, { key: (input) => input, onSkipped: "omit" })).toThrow(
+      /^mapLensResults: the page has 2 results and 1 skipped for \d items; pass the args it read$/,
     );
   });
 });

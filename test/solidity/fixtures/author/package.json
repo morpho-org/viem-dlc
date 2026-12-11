@@ -1,0 +1,29 @@
+{
+  "name": "lens-author",
+  "version": "1.0.0",
+  "type": "module",
+  "imports": {
+    "#lenses": {
+      "lens-source": "./generated/source.d.cts",
+      "types": "./generated/index.d.ts",
+      "default": "./generated/index.js"
+    }
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "generated"
+  ],
+  "dependencies": {
+    "@morpho-org/viem-dlc": "*",
+    "viem": "^2.43.0"
+  },
+  "devDependencies": {
+    "solc": "0.8.36"
+  }
+}

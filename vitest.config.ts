@@ -1,6 +1,12 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  resolve: {
+    // Built lenses import the runtime by its package name; in this repository that is the source.
+    alias: { "@morpho-org/viem-dlc/solidity": fileURLToPath(new URL("./src/solidity/index.ts", import.meta.url)) },
+  },
   test: {
     globals: true,
     environment: "node",
