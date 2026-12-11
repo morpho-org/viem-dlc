@@ -1010,6 +1010,11 @@ makes them the name to group by. `lens_label` is that function's name and a code
 bytecode, the same for every `contracts` and new with each build. A `label` you pass is appended:
 `positionOf@1a2b3c4d:portfolio`. `lens_address` differs per `contracts`.
 
+A lens's `cache` takes `ttl` and `delta` as [`readLens`](#readlens) does, and its `blobKey` is
+optional: it defaults to the label and address, `positionOf@1a2b3c4d/0x…`, so each build and each
+`contracts` gets its own blob, and a `label` you pass doesn't split the cache. Pass a `blobKey` to
+share a blob across builds.
+
 [`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
 and the page:
 
