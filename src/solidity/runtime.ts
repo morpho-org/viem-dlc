@@ -1,5 +1,5 @@
 import type { Abi, AbiFunction, Address, Hex } from "viem";
-import { concat, encodeDeployData, getContractAddress, zeroHash } from "viem";
+import { concat, encodeDeployData, getContractAddress, keccak256, zeroHash } from "viem";
 
 import { type LensClient, readLens } from "../actions/read-lens.js";
 
@@ -17,20 +17,23 @@ export type LensArtifact = {
 
 /**
  * A built lens: binding the `contracts` appends their addresses to the compiled creation bytecode,
- * and the items go through `readLens`. Emitted by `buildLenses`; call it yourself only with an
- * artifact it produced.
+ * and the items go through `readLens`, labelled `<function>@<code hash>` with the caller's `label`
+ * appended after a colon. Emitted by `buildLenses`; call it yourself only with an artifact it produced.
  */
 export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
   const abiFunction = abi.find((item) => item.type === "function");
   if (!abiFunction)
     throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = abiFunction.name;
-  return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
+  let ownLabel: string | undefined;
+  return async (client: LensClient, { contracts, label, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
+    ownLabel ??= `${functionName}@${keccak256(bytecode).slice(2, 10)}`;
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });
     return readLens(client, {
       ...parameters,
+      label: label === undefined ? ownLabel : `${ownLabel}:${label}`,
       abi,
       functionName,
       address: getContractAddress({

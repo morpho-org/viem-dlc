@@ -12,6 +12,7 @@ import {
   getContractAddress,
   type Hex,
   http,
+  keccak256,
   numberToHex,
   pad,
   parseAbiParameters,
@@ -20,7 +21,7 @@ import {
   zeroHash,
 } from "viem";
 import { foundry } from "viem/chains";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 
 import { type LensClient, mapLensResults } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
@@ -57,6 +58,18 @@ const lensAddress = (name: keyof typeof artifacts, contracts: readonly Address[]
     salt: zeroHash,
     bytecode: encodeDeployData({ ...artifacts[name], args: contracts }),
   });
+
+/** The policy the first request to `request` carried in its state overrides. */
+const sentPolicy = (request: Mock) => {
+  const overrides = (request.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
+    string,
+    { code?: Hex }
+  >;
+  const [, policy] = Object.entries(overrides).find(
+    ([address]) => address.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
+  )!;
+  return JSON.parse(fromHex(policy.code!, "string"));
+};
 
 it("exports from #lenses at runtime exactly what the source module exports", () => {
   expect(Object.keys(built)).toEqual(Object.keys(lenses));
@@ -109,14 +122,37 @@ it("passes a built lens's per-chain batch.gas to readLens, which picks the clien
     },
   });
 
-  const overrides = (request.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
-    string,
-    { code?: Hex }
-  >;
-  const [, policy] = Object.entries(overrides).find(
-    ([address]) => address.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
-  )!;
-  expect(JSON.parse(fromHex(policy.code!, "string")).batch.gas).toEqual({ fixed: 7, item: { avg: 8 } });
+  expect(sentPolicy(request).batch.gas).toEqual({ fixed: 7, item: { avg: 8 } });
+});
+
+it("appends a built lens's label to its own", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+  const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+
+  await built.sharesOf(client, { args: [bob], contracts: { vault: bob }, label: "vault-shares" });
+
+  expect(sentPolicy(request).label).toBe(
+    `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}:vault-shares`,
+  );
+});
+
+it("labels a built lens with its function and code hash, the same whatever contracts it is bound to", async () => {
+  const labels: unknown[] = [];
+  for (const vault of [bob, alice]) {
+    const request = vi
+      .fn()
+      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+    const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+
+    await built.sharesOf(client, { args: [bob], contracts: { vault } });
+
+    labels.push(sentPolicy(request).label);
+  }
+
+  const label = `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}`;
+  expect(labels).toEqual([label, label]);
 });
 
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {

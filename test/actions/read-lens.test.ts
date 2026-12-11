@@ -240,7 +240,7 @@ describe("readLens policy", () => {
 
   it("passes the policy options it doesn't read itself through", async () => {
     const cache = { blobKey: "health", ttl: 60_000 };
-    expect((await policyOn(1, { cache })).cache).toEqual(cache);
+    expect(await policyOn(1, { cache, label: "health" })).toMatchObject({ cache, label: "health" });
   });
 
   it.each([

@@ -584,6 +584,7 @@ const { results, skipped } = await readLens(client, {
   args: inputs,                        // T[]
   batch: { compress: true },
   cache: { blobKey: 'blue-health', ttl: 60_000 },
+  label: 'HealthLens',
 })
 ```
 
@@ -615,6 +616,7 @@ policy(opts: {
     continuations?: 'fill' | 'eager'
     envelope?: 'initcode' | 'override'
   }
+  label?: string
   cache?: {
     blobKey: string
     ttl: number
@@ -653,6 +655,9 @@ policy(opts: {
   range re-fetched as initcode, at the cost of one wasted wave per request, which
   `override_fallbacks_unsupported` reports. It pays only when bytes bind, which the wide event says: `(gas_limit_observed − fixed_gas) /
   item_gas_avg` well above `elements_requested / nominal_batches`.
+- **`opts.label`** — optional name for the lens, reported on the wide event as `lens_label`
+  next to `lens_address` (the lens's counterfactual address) and `lens_signature` (the per-item
+  function), which are always reported. Not part of cache identity.
 - **`opts.cache`** — optional cache config, honored by `cache(...)` only. If omitted,
   or when used with `deployless(...)`, `batch` is still honored without caching.
 - **`opts.cache.blobKey`** — identifies the backing store blob. Requests with the same
@@ -995,8 +1000,15 @@ const { results, skipped } = await positionOf(client, {
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
-options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch` and `cache`.
+options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
+
+On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
+so declare each lens's function under the name you export it as: that keeps signatures unique and
+makes them the name to group by. `lens_label` is that function's name and a code hash, such as
+`positionOf@1a2b3c4d`: the first four bytes of the keccak256 of the lens's compiled creation
+bytecode, the same for every `contracts` and new with each build. A `label` you pass is appended:
+`positionOf@1a2b3c4d:portfolio`. `lens_address` differs per `contracts`.
 
 [`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
 and the page:
