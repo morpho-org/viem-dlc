@@ -174,6 +174,26 @@ describe("createCoalescer", () => {
       expect(batches).toHaveLength(2);
     });
 
+    it("runs a call that a run makes for its own key while an overflow is closing its batch", async () => {
+      const { coalesce } = createCoalescer({ max: 3 });
+      const ran: number[][] = [];
+      let reentrant: Promise<number[]> | undefined;
+      const run = async (inputs: number[]): Promise<number[]> => {
+        const first = ran.length === 0;
+        ran.push(inputs);
+        if (first) reentrant = coalesce("key", [9], run);
+        return inputs.map((input) => input * 2);
+      };
+
+      const reads = [coalesce("key", [1, 2], run), coalesce("key", [3, 4], run)];
+
+      expect(await Promise.all([...reads, reentrant])).toEqual([[2, 4], [6, 8], [18]]);
+      expect(ran).toEqual([
+        [1, 2],
+        [3, 4, 9],
+      ]);
+    });
+
     it("never splits one call's inputs: a call that would overflow opens a batch, and one above max runs alone", async () => {
       const { batches, read } = coalescing({ max: 3 });
 

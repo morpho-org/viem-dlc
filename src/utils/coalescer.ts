@@ -49,11 +49,15 @@ type Batch = {
 export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: CoalescerOptions = {}) {
   const open = new Map<string, Batch>();
 
-  const close = (key: string, batch: Batch) => {
-    if (open.get(key) !== batch) return;
+  /** Takes `batch` out of the map so no later call can join it. False if it was already taken out. */
+  const detach = (key: string, batch: Batch) => {
+    if (open.get(key) !== batch) return false;
     open.delete(key);
     clearTimeout(batch.timer);
+    return true;
+  };
 
+  const start = (batch: Batch) => {
     // Inside the executor so a `run` that throws synchronously rejects its batch too.
     new Promise<readonly unknown[]>((resolve) => resolve(batch.run(batch.inputs)))
       .then((outputs) => {
@@ -70,6 +74,10 @@ export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: Coal
       .catch((error) => {
         for (const call of batch.calls) call.reject(error);
       });
+  };
+
+  const close = (key: string, batch: Batch) => {
+    if (detach(key, batch)) start(batch);
   };
 
   return {
@@ -92,9 +100,12 @@ export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: Coal
       if (inputs.length === 0) return Promise.resolve([]);
 
       return new Promise<TOutput[]>((resolve, reject) => {
+        // A `run` may call `coalesce` for this key itself, so none starts until the map is settled.
+        const closed: Batch[] = [];
         let batch = open.get(key);
         if (batch !== undefined && batch.inputs.length + inputs.length > max) {
-          close(key, batch);
+          detach(key, batch);
+          closed.push(batch);
           batch = undefined;
         }
 
@@ -108,7 +119,9 @@ export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: Coal
 
         for (const input of inputs) batch.inputs.push(input);
         batch.calls.push({ count: inputs.length, resolve, reject });
-        if (batch.inputs.length >= max) close(key, batch);
+        if (batch.inputs.length >= max && detach(key, batch)) closed.push(batch);
+
+        for (const detached of closed) start(detached);
       });
     },
   };
