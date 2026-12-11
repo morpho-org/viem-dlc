@@ -9,6 +9,7 @@ import type {
   ContractFunctionArgs,
   ContractFunctionName,
   ContractFunctionReturnType,
+  Hash,
   Hex,
   StateOverride,
 } from "viem";
@@ -77,27 +78,36 @@ export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
   onSkipped?: "throw" | "omit";
 };
 
+/**
+ * The block a lens read runs at: a number, a tag, or one block by its hash (EIP-1898). A number or a
+ * tag names whichever block holds that height when the node answers; a hash names one block, and
+ * with `requireCanonical` the node refuses it once a reorg has replaced it.
+ */
+export type LensBlock =
+  | { blockNumber?: bigint; blockTag?: undefined; blockHash?: undefined; requireCanonical?: undefined }
+  | { blockNumber?: undefined; blockTag?: BlockTag; blockHash?: undefined; requireCanonical?: undefined }
+  | { blockNumber?: undefined; blockTag?: undefined; blockHash: Hash; requireCanonical?: boolean };
+
 export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Omit<
   EthCallPolicy,
   "abi" | "batch"
-> & {
-  batch?: LensBatchOptions;
-  abi: abi;
-  /** The per-item function: one parameter in, one value out. */
-  functionName: functionName;
-  /** One entry per element; each becomes its own per-item call. */
-  args: readonly ItemInput<abi, functionName>[];
-  /** The lens's counterfactual address: what `factory` deploys when called with `factoryData`. */
-  address: Address;
-  factory: Address;
-  factoryData: Hex;
-  blockNumber?: bigint;
-  blockTag?: BlockTag;
-  /** Appended to the `policy` entry the action adds. */
-  stateOverride?: StateOverride;
-  /** Block fields to override for the call, such as `time` or `number`. */
-  blockOverrides?: CallParameters["blockOverrides"];
-};
+> &
+  LensBlock & {
+    batch?: LensBatchOptions;
+    abi: abi;
+    /** The per-item function: one parameter in, one value out. */
+    functionName: functionName;
+    /** One entry per element; each becomes its own per-item call. */
+    args: readonly ItemInput<abi, functionName>[];
+    /** The lens's counterfactual address: what `factory` deploys when called with `factoryData`. */
+    address: Address;
+    factory: Address;
+    factoryData: Hex;
+    /** Appended to the `policy` entry the action adds. */
+    stateOverride?: StateOverride;
+    /** Block fields to override for the call, such as `time` or `number`. */
+    blockOverrides?: CallParameters["blockOverrides"];
+  };
 
 export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctionName<abi>> = {
   /** In input order, dense: one per element not in `skipped`. */
@@ -138,6 +148,8 @@ export async function readLens(
     factoryData,
     blockNumber,
     blockTag,
+    blockHash,
+    requireCanonical,
     stateOverride,
     blockOverrides,
     batch,
@@ -154,8 +166,12 @@ export async function readLens(
   const gas = gasFor(batch?.gas, client.chain?.id);
   const fragment = arrayifiedAbi(candidates[0]!);
   const paginated: readonly [typeof fragment] = [fragment];
-  const block: { blockNumber: bigint } | { blockTag?: BlockTag } =
-    blockNumber !== undefined ? { blockNumber } : { blockTag };
+  const block =
+    blockHash !== undefined
+      ? { blockHash, requireCanonical }
+      : blockNumber !== undefined
+        ? { blockNumber }
+        : { blockTag };
 
   const { data } = await call(client, {
     to: address,

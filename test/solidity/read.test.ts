@@ -278,6 +278,19 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       expect(await anvil.getCode(lensAddress("positionOf", [vault]))).toBeUndefined();
   });
 
+  it("reads the block a hash names, and fails for a hash no block has when it must be canonical", async () => {
+    const vault = await anvil.deployVault(2n);
+    const older = await anvil.writeVault(vault, "setBalances", [[bob], [10n]]);
+    await anvil.writeVault(vault, "setBalances", [[bob], [11n]]);
+    const { client } = deploylessClient();
+    const { hash } = await client.getBlock({ blockNumber: older });
+    const read = (blockHash: Hex) =>
+      built.positionOf(client, { args: [bob], contracts: { vault }, blockHash, requireCanonical: true });
+
+    expect(await read(hash)).toEqual({ results: [position(10n, 20n)], skipped: [] });
+    await expect(read(keccak256(hash))).rejects.toThrow();
+  });
+
   it("reads overloads, tuples and nested tuples of a production-style ABI, and applies state overrides", async () => {
     const { client } = deploylessClient();
     // MockVault keeps `rate` in slot 3.
