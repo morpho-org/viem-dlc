@@ -12,6 +12,7 @@ import {
   getContractAddress,
   type Hex,
   http,
+  keccak256,
   numberToHex,
   pad,
   parseAbiParameters,
@@ -133,6 +134,23 @@ it("passes a built lens's label to readLens", async () => {
   await built.sharesOf(client, { args: [bob], contracts: { vault: bob }, label: "vault-shares" });
 
   expect(sentPolicy(request).label).toBe("vault-shares");
+});
+
+it("sends a built lens's code hash, the same whatever contracts it is bound to", async () => {
+  const codeHashes: unknown[] = [];
+  for (const vault of [bob, alice]) {
+    const request = vi
+      .fn()
+      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+    const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+
+    await built.sharesOf(client, { args: [bob], contracts: { vault } });
+
+    codeHashes.push(sentPolicy(request).codeHash);
+  }
+
+  const codeHash = keccak256(artifacts.sharesOf.bytecode);
+  expect(codeHashes).toEqual([codeHash, codeHash]);
 });
 
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {

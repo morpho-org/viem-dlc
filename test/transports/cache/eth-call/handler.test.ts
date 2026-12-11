@@ -58,6 +58,7 @@ const ttl = 60_000;
 const TARGET_TO = "0x1111111111111111111111111111111111111111" as const;
 const FACTORY = "0x2222222222222222222222222222222222222222" as const;
 const FACTORY_DATA = "0xcafebabe" as const;
+const CODE_HASH = `0x${"ab".repeat(32)}` as const;
 
 const pageAbi = parseAbiItem(
   "function balancesOf(address[] accounts) view returns (uint256[] results, uint256[] skipped)",
@@ -111,6 +112,7 @@ function wireBytesFor(count: number): number {
 type PolicyOpts = {
   batch?: { compress?: boolean; gas?: LensGas };
   label?: string;
+  codeHash?: Hex;
 };
 
 function cachePolicySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
@@ -121,6 +123,7 @@ function cachePolicySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
           abi,
           ...(opts.batch ? { batch: opts.batch } : {}),
           ...(opts.label ? { label: opts.label } : {}),
+          ...(opts.codeHash ? { codeHash: opts.codeHash } : {}),
           cache: { blobKey: "test-blob", ttl },
         }),
       ),
@@ -295,12 +298,14 @@ describe("handleEthCall", () => {
     expect(requestFn).toHaveBeenCalledWith({ method: "eth_call", params: [{ data: "0xabcdef" }, "latest"] });
   });
 
-  it("stamps the lens's address, per-item signature, and label onto the wide event", async () => {
-    const { field } = await withFacet(ctx(mockPagedFn()), createRequest(addrs(2), { label: "BalancesLens" }));
+  it("stamps the lens's address, per-item signature, label, and code hash onto the wide event", async () => {
+    const request = createRequest(addrs(2), { label: "BalancesLens", codeHash: CODE_HASH });
+    const { field } = await withFacet(ctx(mockPagedFn()), request);
 
     expect(field("lens_address")).toBe(TARGET_TO);
     expect(field("lens_signature")).toBe("balancesOf(address)");
     expect(field("lens_label")).toBe("BalancesLens");
+    expect(field("lens_code_hash")).toBe(CODE_HASH);
   });
 
   it("serves a labelled request from entries an unlabelled one cached", async () => {

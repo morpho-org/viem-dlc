@@ -56,6 +56,7 @@ export async function handleEthCall(
     lens_address: target.address,
     lens_signature: toFunctionSignature(itemFragmentOf(policy.abi)),
     lens_label: policy.label,
+    lens_code_hash: policy.codeHash,
   });
 
   if (inputElements.length === 0) {

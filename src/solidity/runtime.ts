@@ -1,5 +1,5 @@
 import type { Abi, AbiFunction, Address, Hex } from "viem";
-import { concat, encodeDeployData, getContractAddress, zeroHash } from "viem";
+import { concat, encodeDeployData, getContractAddress, keccak256, zeroHash } from "viem";
 
 import { type LensClient, readLens } from "../actions/read-lens.js";
 
@@ -25,14 +25,17 @@ export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
   if (!abiFunction)
     throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = abiFunction.name;
+  let codeHash: Hex | undefined;
   return async (client: LensClient, { contracts, ...parameters }: LensParameters<AbiFunction, string>) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
+    codeHash ??= keccak256(bytecode);
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });
     return readLens(client, {
       ...parameters,
       abi,
       functionName,
+      codeHash,
       address: getContractAddress({
         opcode: "CREATE2",
         from: DETERMINISTIC_DEPLOYMENT_PROXY,

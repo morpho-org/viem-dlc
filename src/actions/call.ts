@@ -26,6 +26,8 @@ import type { BatchOptions } from "../utils/deployless/call.js";
  *   isn't here: the chain states its initcode limit and the transport states the provider's
  *   `batchSize`.
  * @param opts.label Optional name for the lens, stamped on the wide event; see {@link EthCallPolicy}.
+ * @param opts.codeHash Optional fingerprint of the lens's code, stamped on the wide event; see
+ *   {@link EthCallPolicy}.
  * @param opts.cache Optional cache config. Honored by the `cache` transport only; if omitted,
  *   or when used with `deployless`, `batch` is still honored without caching.
  * @param opts.cache.blobKey Identifies the backing cache blob. Requests with the same
