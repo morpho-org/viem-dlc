@@ -1005,10 +1005,10 @@ options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
 so declare each lens's function under the name you export it as: that keeps signatures unique and
-makes them the name to group by. Unless you pass `label`, `lens_label` is that function's name and a
-code hash, such as `positionOf@1a2b3c4d`: the first four bytes of the keccak256 of the lens's compiled
-creation bytecode, the same for every `contracts` and new with each build. `lens_address` differs
-per `contracts`.
+makes them the name to group by. `lens_label` is that function's name and a code hash, such as
+`positionOf@1a2b3c4d`: the first four bytes of the keccak256 of the lens's compiled creation
+bytecode, the same for every `contracts` and new with each build. A `label` you pass is appended:
+`positionOf@1a2b3c4d:portfolio`. `lens_address` differs per `contracts`.
 
 [`mapLensResults`](#readlens) joins a lens's page back to its items, its types inferred from `args`
 and the page:

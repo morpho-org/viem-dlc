@@ -125,7 +125,7 @@ it("passes a built lens's per-chain batch.gas to readLens, which picks the clien
   expect(sentPolicy(request).batch.gas).toEqual({ fixed: 7, item: { avg: 8 } });
 });
 
-it("passes a built lens's label to readLens", async () => {
+it("appends a built lens's label to its own", async () => {
   const request = vi
     .fn()
     .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
@@ -133,7 +133,9 @@ it("passes a built lens's label to readLens", async () => {
 
   await built.sharesOf(client, { args: [bob], contracts: { vault: bob }, label: "vault-shares" });
 
-  expect(sentPolicy(request).label).toBe("vault-shares");
+  expect(sentPolicy(request).label).toBe(
+    `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}:vault-shares`,
+  );
 });
 
 it("labels a built lens with its function and code hash, the same whatever contracts it is bound to", async () => {
