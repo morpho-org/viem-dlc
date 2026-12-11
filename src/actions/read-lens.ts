@@ -18,9 +18,12 @@ import { call } from "viem/actions";
 import type { cacheTransportKey } from "../transports/cache/schema.js";
 import type { deploylessTransportKey } from "../transports/deployless/index.js";
 import type { EthCallPolicy } from "../transports/state-overrides.js";
+import type { Coalescer } from "../utils/coalescer.js";
 import type { BatchOptions } from "../utils/deployless/call.js";
 import { arrayifiedAbi } from "../utils/deployless/codec.inner.js";
 import type { LensGas } from "../utils/deployless/sizing.js";
+import { stringify } from "../utils/json.js";
+import { deepTransform, deepTransformOptions } from "../utils/objects.js";
 
 import { policy } from "./call.js";
 
@@ -79,7 +82,7 @@ export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
 
 export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Omit<
   EthCallPolicy,
-  "abi" | "batch"
+  "abi" | "batch" | "coalescedCalls"
 > &
   UnionPick<CallParameters, "blockNumber" | "blockTag" | "blockHash" | "requireCanonical"> & {
     batch?: LensBatchOptions;
@@ -96,6 +99,13 @@ export type ReadLensParameters<abi extends Abi, functionName extends LensFunctio
     stateOverride?: StateOverride;
     /** Block fields to override for the call, such as `time` or `number`. */
     blockOverrides?: CallParameters["blockOverrides"];
+    /**
+     * Shares one lens read among the calls given this coalescer while its window is open, when they
+     * would send the same request but for their `args`: the same client, lens, block, overrides and
+     * policy options. Each call still gets its own `results` and `skipped`. A read that fails
+     * rejects every call that shared it.
+     */
+    coalesce?: Coalescer;
   };
 
 export type ReadLensReturnType<abi extends Abi, functionName extends LensFunctionName<abi>> = {
@@ -142,6 +152,7 @@ export async function readLens(
     stateOverride,
     blockOverrides,
     batch,
+    coalesce: coalescer,
     ...policyOptions
   }: ReadLensParameters<Abi, string>,
 ): Promise<ReadLensReturnType<Abi, string>> {
@@ -152,9 +163,13 @@ export async function readLens(
     );
   }
   if (args.length === 0) return { results: [], skipped: [] };
-  const gas = gasFor(batch?.gas, client.chain?.id);
   const fragment = arrayifiedAbi(candidates[0]!);
   const paginated: readonly [typeof fragment] = [fragment];
+  const lensPolicy = {
+    abi: fragment,
+    ...policyOptions,
+    batch: { ...DEFAULT_BATCH, ...batch, gas: gasFor(batch?.gas, client.chain?.id) },
+  };
   const block =
     blockHash !== undefined
       ? { blockHash, requireCanonical }
@@ -162,25 +177,59 @@ export async function readLens(
         ? { blockNumber }
         : { blockTag };
 
-  const { data } = await call(client, {
-    to: address,
-    factory,
-    factoryData,
-    data: encodeFunctionData({ abi: paginated, functionName, args: [args] }),
-    stateOverride: [
-      ...(stateOverride ?? []),
-      policy({ abi: fragment, ...policyOptions, batch: { ...DEFAULT_BATCH, ...batch, gas } }),
-    ],
-    blockOverrides,
-    ...block,
-  });
-  if (data === undefined) throw new Error("readLens: empty response");
+  const read = async (items: readonly unknown[], coalescedCalls?: number) => {
+    const { data } = await call(client, {
+      to: address,
+      factory,
+      factoryData,
+      data: encodeFunctionData({ abi: paginated, functionName, args: [items] }),
+      stateOverride: [...(stateOverride ?? []), policy({ ...lensPolicy, coalescedCalls })],
+      blockOverrides,
+      ...block,
+    });
+    if (data === undefined) throw new Error("readLens: empty response");
 
-  const page = decodeFunctionResult({ abi: paginated, functionName, data });
-  if (!Array.isArray(page) || page.length !== 2 || !Array.isArray(page[0]) || !Array.isArray(page[1])) {
-    throw new Error("readLens: response is not a (results, skipped) page");
-  }
-  return { results: [...page[0]], skipped: page[1].map(Number) };
+    const page = decodeFunctionResult({ abi: paginated, functionName, data });
+    if (!Array.isArray(page) || page.length !== 2 || !Array.isArray(page[0]) || !Array.isArray(page[1])) {
+      throw new Error("readLens: response is not a (results, skipped) page");
+    }
+    return { results: [...page[0]], skipped: page[1].map(Number) };
+  };
+
+  if (coalescer === undefined) return read(args);
+
+  // Everything the request carries but its items, so only reads that would send the same call share one.
+  const wave = stringify(
+    deepTransform(
+      [client.uid, address, factory, factoryData, block, stateOverride, blockOverrides, lensPolicy],
+      deepTransformOptions.sortKeys,
+    ),
+  );
+  const answers = await coalescer.coalesce(wave, args, async (items, calls) =>
+    answerPerItem(await read(items, calls), items.length),
+  );
+  return {
+    results: answers.filter((answer) => answer !== SKIPPED),
+    skipped: answers.flatMap((answer, i) => (answer === SKIPPED ? [i] : [])),
+  };
+}
+
+/** Stands in a coalesced read's per-item answers for an item its page skipped. */
+const SKIPPED = Symbol("skipped");
+
+/** A page as one answer per item it read, so a coalesced read can be dealt back to its callers. */
+function answerPerItem({ results, skipped }: LensPage<unknown>, count: number): unknown[] {
+  const mismatch = new Error(
+    `readLens: the page has ${results.length} results and ${skipped.length} skipped for ${count} items`,
+  );
+  if (results.length + skipped.length !== count) throw mismatch;
+
+  const skippedIndices = new Set(skipped);
+  const answers = new Array<unknown>(count);
+  let served = 0;
+  for (let i = 0; i < count; i++) answers[i] = skippedIndices.has(i) ? SKIPPED : results[served++];
+  if (served !== results.length) throw mismatch;
+  return answers;
 }
 
 /**

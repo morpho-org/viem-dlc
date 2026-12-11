@@ -32,6 +32,7 @@ export type LensParameters<abiFunction extends AbiFunction, slot extends string>
   | "batch"
   | "cache"
   | "label"
+  | "coalesce"
 > & {
   /** One item per call of the lens's entry point. */
   args: readonly SoleParameterType<abiFunction, "inputs">[];

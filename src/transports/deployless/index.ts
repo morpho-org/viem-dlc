@@ -126,6 +126,7 @@ async function handleEthCall(
     lens_address: target.address,
     lens_signature: toFunctionSignature(itemFragmentOf(policy.abi)),
     lens_label: policy.label,
+    coalesced_calls: policy.coalescedCalls,
   });
 
   if (elements.length === 0) {

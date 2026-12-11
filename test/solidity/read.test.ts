@@ -30,6 +30,7 @@ import { type Built, view } from "../../src/solidity/index.js";
 import { DETERMINISTIC_DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
+import { createCoalescer } from "../../src/utils/coalescer.js";
 import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
 import * as lenses from "./fixtures/author/src/lenses.ts";
@@ -295,6 +296,23 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(typeof (() => built.positionOf(client, { ...named, blockHash: hash, blockNumber: older }))).toBe("function");
     // @ts-expect-error requireCanonical needs a block hash
     expect(typeof (() => built.positionOf(client, { ...named, requireCanonical: true }))).toBe("function");
+  });
+
+  it("shares one eth_call among reads of a lens given one coalescer, each dealt its own page", async () => {
+    const vault = await anvil.deployVault(2n);
+    await anvil.writeVault(vault, "setBalances", [
+      [bob, alice],
+      [10n, 3n],
+    ]);
+    const { client, calls } = deploylessClient();
+    const coalesce = createCoalescer();
+    const read = (...args: Address[]) => built.positionOf(client, { args, contracts: { vault }, coalesce });
+
+    expect(await Promise.all([read(bob), read(alice, bob)])).toEqual([
+      { results: [position(10n, 20n)], skipped: [] },
+      { results: [position(3n, 6n), position(10n, 20n)], skipped: [] },
+    ]);
+    expect(calls).toHaveLength(1);
   });
 
   it("reads overloads, tuples and nested tuples of a production-style ABI, and applies state overrides", async () => {

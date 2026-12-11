@@ -604,6 +604,60 @@ A partial result is a **successful response**: `skipped` merges elements the len
 (its per-item call reverted), elements declined client-side for size, and elements
 that ran out of gas even when retried alone. Check it if you need every element.
 
+#### Coalescing concurrent reads
+
+Code that asks for one item at a time, such as a poller that starts a read per subject at each
+block, can pass `coalesce` and let those reads share one lens read instead of building its own queue:
+
+```ts
+import { readLens } from '@morpho-org/viem-dlc/actions'
+import { createCoalescer } from '@morpho-org/viem-dlc/utils'
+
+const coalescer = createCoalescer() // one beside the client, passed on every read
+
+async function consumedAt(group: Hex, block: { hash: Hash }) {
+  const { results, skipped } = await readLens(client, {
+    ...commitmentLens,               // abi, address, factory, factoryData
+    functionName: 'consumed',
+    args: [group],                   // one item; the wave carries everyone's
+    blockHash: block.hash,
+    requireCanonical: true,
+    coalesce: coalescer,
+  })
+  if (skipped.length > 0) throw new Error(`the lens declined ${group}`)
+  return results[0]
+}
+
+// Started together, these are one eth_call, or as many chunks as the wire budget needs.
+await Promise.all(groups.map((group) => consumedAt(group, tip)))
+```
+
+Reads share a wave when they are given the same coalescer and would send the same request but for
+their `args`: the same client, lens (`address`, `factory`, `factoryData`, function), block, state and
+block overrides, and policy options (`batch`, `cache`, `label`). Everything else is another wave,
+including another hash at the same height, and a block number where another read gave a hash.
+Parameters are compared as given, so an address in another letter case is another request.
+
+- **Each read keeps its own page.** `results` and `skipped` are the caller's own, in its order, with
+  its duplicates: reads of `[A, B]` and `[C, A]` where the lens declines `B` return
+  `{ results: [a], skipped: [1] }` and `{ results: [c, a], skipped: [] }`. Items are not deduplicated
+  across reads; the `cache` transport deduplicates what it stores.
+- **A wave never waits on one in flight.** It is detached before its request starts, so a read that
+  arrives while an earlier wave is still out opens a new one and can finish first, even for the same
+  items. A stalled or abandoned RPC delays nothing after it. The exception is a read the `cache`
+  transport stores (`cache: { blobKey, ttl }`): that transport serializes requests per `blobKey`, so
+  a later wave waits there for the earlier one.
+- **A failed wave rejects every read in it** with the same error, is not retried by the coalescer,
+  and affects no other wave. An item the lens declines stays in `skipped`, as without `coalesce`.
+- **`createCoalescer({ window, max })`** sets how long a wave stays open. With `window` omitted it
+  closes on the next microtask: it holds the reads started in the same tick and adds no delay. A
+  number is that many milliseconds on a timer, so `0` is the next macrotask, as in viem's
+  `batch.multicall.wait`, which also holds reads started after an `await` or from separate I/O
+  callbacks. `max` closes a wave early once it carries that many items; one read's items are never
+  split. A longer window puts more reads behind a single failure.
+- **One wide event per wave**, emitted in the `withLogging` scope of the read that opened it, with
+  `coalesced_calls` counting the reads it answered. The other reads of the wave emit nothing.
+
 ### `eth_call` `policy`
 
 The lower-level marker `readLens` attaches for you: a `stateOverride` entry that tells the
@@ -664,6 +718,9 @@ policy(opts: {
 - **`opts.label`** — optional name for the lens, reported on the wide event as `lens_label`
   next to `lens_address` (the lens's counterfactual address) and `lens_signature` (the per-item
   function), which are always reported. Not part of cache identity.
+- **`opts.coalescedCalls`** — how many `readLens` calls the request answers, reported on the wide
+  event as `coalesced_calls`. `readLens` sets it for a [coalesced](#coalescing-concurrent-reads) read.
+  Not part of cache identity.
 - **`opts.cache`** — optional cache config, honored by `cache(...)` only. If omitted,
   or when used with `deployless(...)`, `batch` is still honored without caching.
 - **`opts.cache.blobKey`** — identifies the backing store blob. Requests with the same
@@ -1007,7 +1064,7 @@ A lens calls [`readLens`](#readlens) against its counterfactual address, created
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
 options are the block (`blockNumber`, `blockTag`, or `blockHash` with `requireCanonical`), `stateOverride`,
-`blockOverrides`, `batch`, `cache` and `label`.
+`blockOverrides`, `batch`, `cache`, `label` and [`coalesce`](#coalescing-concurrent-reads).
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
@@ -1049,6 +1106,7 @@ Exported from `@morpho-org/viem-dlc/utils`:
 - `divideBlockRange` / `mergeBlockRanges` / `halveBlockRange` — block range manipulation
 - `resolveBlockNumber` / `extractRangeFromFilter` / `isInBlockRange` — block number helpers
 - `classifyBlockRangeError` — classify RPC errors as range-related, timeout-like, or neither
+- `createCoalescer` — batches the calls that arrive within a window, never waiting on a batch in flight
 - `createCoalescingMutex` — per-resource leader/follower batching
 - `createTokenBucket` / `createRateLimit` — rate limiting primitives
 - `cyrb64Hash` — fast string hashing
