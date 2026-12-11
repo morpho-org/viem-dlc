@@ -13,7 +13,6 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { type LensClient, mapLensResults, readLens } from "../../src/actions/read-lens.js";
-import { withLogging } from "../../src/observability.js";
 import { MemoryStore } from "../../src/stores/memory.js";
 import { cache, createSimpleInvalidation } from "../../src/transports/cache/index.js";
 import { deployless } from "../../src/transports/deployless/index.js";
@@ -27,14 +26,11 @@ import {
 } from "../../src/utils/deployless/codec.envelope.js";
 import {
   arrayifiedAbi,
-  arrayToWire,
   pageToStream,
   resolveArrayFunction,
   wireToArray,
 } from "../../src/utils/deployless/codec.inner.js";
 import { ethereumChain } from "../helpers/chains.js";
-import { wrapDeploylessFactoryCall } from "../helpers/envelope.js";
-import { createStubLogger, findDotted } from "../helpers/logger.js";
 import { flatGas } from "../helpers/page.js";
 
 const ADDRESS = "0x1111111111111111111111111111111111111111" as const;
@@ -299,80 +295,63 @@ const clients = {
     }),
 };
 
-/** Bytes on the wire for an initcode-delivered chunk of `count` items. */
-const wireBytesFor = (count: number) =>
-  (wrapDeploylessFactoryCall(
-    {
-      target: { address: ADDRESS, factory: FACTORY, factoryData: FACTORY_DATA },
-      targetData: arrayToWire(
-        { mode: "static", size: 32 },
-        Array.from({ length: count }, (_, i) => pad(addr(i + 1), { size: 32 })),
-      ),
-    },
-    { config: CONFIG },
-  ).length -
-    2) /
-  2;
-
 /** Lets work that is already runnable, timers included, run before the test looks again. */
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-// The stand-in envelope answers an initcode delivery.
-const pinnedLens = { ...readLensArgs, ...PINNED, batch: { envelope: "initcode" } } as const;
-const served = (...results: bigint[]) => ({ results, skipped: [] });
+/**
+ * The README's recipe: one-item reads pinned to a block, with a coalescer in front of `readLens`.
+ * An item the lens declines resolves to `undefined`.
+ */
+function coalescedReads(client: LensClient, cachePolicy?: { blobKey: string; ttl: number }) {
+  const { coalesce } = createCoalescer();
+  return async (item: number) => {
+    const [result] = await coalesce(BLOCK_HASH, [addr(item)], async (items) => {
+      const page = await readLens(client, {
+        ...readLensArgs,
+        ...PINNED,
+        args: items,
+        // The stand-in envelope answers an initcode delivery.
+        batch: { envelope: "initcode" },
+        cache: cachePolicy,
+      });
+      const served = mapLensResults(items, page, { key: (input) => input, onSkipped: "omit" });
+      return items.map((input) => served.get(input));
+    });
+    return result;
+  };
+}
 
-describe("readLens coalesce", () => {
+describe("readLens behind a coalescer", () => {
   it("answers 32 one-item reads issued together with one eth_call at the block they pinned", async () => {
     const { sent, request } = envelope();
-    const client = clients.deployless(request);
-    const coalesce = createCoalescer();
-    const items = Array.from({ length: 32 }, (_, i) => addr(i + 1));
+    const read = coalescedReads(clients.deployless(request));
+    const items = Array.from({ length: 32 }, (_, i) => i + 1);
 
-    const pages = await Promise.all(items.map((item) => readLens(client, { ...pinnedLens, args: [item], coalesce })));
+    const results = await Promise.all(items.map(read));
 
     expect(sent).toHaveLength(1);
     expect(sent[0]!.params[1]).toEqual(PINNED);
-    expect(pages[31]).toEqual(served(32n));
-    expect(pages).toEqual(await Promise.all(items.map((item) => readLens(client, { ...pinnedLens, args: [item] }))));
+    expect(results).toEqual(items.map(BigInt));
   });
 
-  it("lets the transport split a wave over its byte budget, every chunk at the pinned block", async () => {
-    const { sent, request } = envelope();
-    const client = clients.deployless(request, wireBytesFor(8));
-    const coalesce = createCoalescer();
-    const items = Array.from({ length: 32 }, (_, i) => addr(i + 1));
-
-    const pages = await Promise.all(items.map((item) => readLens(client, { ...pinnedLens, args: [item], coalesce })));
-
-    expect(sent.map(({ items }) => items.length)).toEqual([8, 8, 8, 8]);
-    expect(sent.map(({ params }) => params[1])).toEqual([PINNED, PINNED, PINNED, PINNED]);
-    expect(pages).toEqual(items.map((item) => served(BigInt(item))));
-  });
-
-  it("deals each read its own results and skipped indices, whatever the others asked for", async () => {
+  it("gives each read its own answer when the lens declines an item, twice if it was asked twice", async () => {
     const { sent, request } = envelope({ declined: [2n] });
-    const client = clients.deployless(request);
-    const coalesce = createCoalescer();
-    const read = (...items: number[]) => readLens(client, { ...pinnedLens, args: items.map(addr), coalesce });
+    const read = coalescedReads(clients.deployless(request));
 
-    const pages = await Promise.all([read(1, 2), read(), read(3, 1), read(2), read(2, 2, 4)]);
-
-    expect(pages).toEqual([
-      { results: [1n], skipped: [1] },
-      { results: [], skipped: [] },
-      { results: [3n, 1n], skipped: [] },
-      { results: [], skipped: [0] },
-      { results: [4n], skipped: [0, 1] },
+    expect(await Promise.all([read(1), read(2), read(3), read(2), read(1)])).toEqual([
+      1n,
+      undefined,
+      3n,
+      undefined,
+      1n,
     ]);
-    expect(sent.map(({ items }) => items)).toEqual([[1n, 2n, 3n, 1n, 2n, 2n, 2n, 4n]]);
+    expect(sent.map(({ items }) => items)).toEqual([[1n, 2n, 3n, 2n, 1n]]);
   });
 
   describe.each(["deployless", "cache"] as const)("over %s, storing nothing", (transport) => {
     it("sends and settles a later wave at the same hash while an earlier wave's eth_call is held", async () => {
       const { sent, request } = envelope({ hold: true });
-      const client = clients[transport](request);
-      const coalesce = createCoalescer();
-      const read = (item: number) => readLens(client, { ...pinnedLens, args: [addr(item)], coalesce });
+      const read = coalescedReads(clients[transport](request));
 
       const earlier = Promise.all([read(1), read(2)]);
       await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -380,20 +359,18 @@ describe("readLens coalesce", () => {
       await vi.waitFor(() => expect(sent).toHaveLength(2));
       sent[1]!.answer();
 
-      expect(await later).toEqual([served(1n), served(3n)]);
+      expect(await later).toEqual([1n, 3n]);
       expect(sent.map(({ items }) => items)).toEqual([
         [1n, 2n],
         [1n, 3n],
       ]);
       sent[0]!.answer();
-      expect(await earlier).toEqual([served(1n), served(2n)]);
+      expect(await earlier).toEqual([1n, 2n]);
     });
 
     it("rejects every read of a wave whose eth_call fails, resends nothing, and leaves a later wave alone", async () => {
       const { sent, request } = envelope({ hold: true });
-      const client = clients[transport](request);
-      const coalesce = createCoalescer();
-      const read = (item: number) => readLens(client, { ...pinnedLens, args: [addr(item)], coalesce });
+      const read = coalescedReads(clients[transport](request));
 
       const earlier = Promise.allSettled([read(1), read(2)]);
       await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -407,21 +384,13 @@ describe("readLens coalesce", () => {
       await nextTask();
       expect(sent).toHaveLength(2);
       sent[1]!.answer();
-      expect(await later).toEqual([served(1n), served(3n)]);
+      expect(await later).toEqual([1n, 3n]);
     });
   });
 
   it("still serializes reads the cache transport stores: a later wave waits for the earlier one", async () => {
     const { sent, request } = envelope({ hold: true });
-    const client = clients.cache(request);
-    const coalesce = createCoalescer();
-    const read = (item: number) =>
-      readLens(client, {
-        ...pinnedLens,
-        args: [addr(item)],
-        cache: { blobKey: "health", ttl: 60_000 },
-        coalesce,
-      });
+    const read = coalescedReads(clients.cache(request), { blobKey: "health", ttl: 60_000 });
 
     const earlier = Promise.all([read(1), read(2)]);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -430,115 +399,12 @@ describe("readLens coalesce", () => {
     await nextTask();
     expect(sent).toHaveLength(1);
     sent[0]!.answer();
-    expect(await earlier).toEqual([served(1n), served(2n)]);
+    expect(await earlier).toEqual([1n, 2n]);
 
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]!.items).toEqual([3n, 4n]);
     sent[1]!.answer();
-    expect(await later).toEqual([served(3n), served(4n)]);
-  });
-
-  it.each([
-    ["another block hash", { blockHash: keccak256("0x02") }],
-    ["the same hash, not required canonical", { requireCanonical: undefined }],
-    ["the hash's block by number", { blockHash: undefined, requireCanonical: undefined, blockNumber: 1n }],
-    ["a tag", { blockHash: undefined, requireCanonical: undefined, blockTag: "latest" }],
-    ["another lens address", { address: OTHER }],
-    ["other factory data", { factoryData: "0xdeadbeef" }],
-    ["another function of the lens", { functionName: "priceOf" }],
-    ["another label", { label: "other" }],
-    ["another batch policy", { batch: { envelope: "initcode", gas: { fixed: 21_000, item: { avg: 1_000 } } } }],
-    ["a cache policy", { cache: { blobKey: "health", ttl: 60_000 } }],
-    ["a state override", { stateOverride: [{ address: OTHER, balance: 1n }] }],
-    ["a block override", { blockOverrides: { time: 1n } }],
-  ])("keeps a read with %s out of the wave", async (_name, difference) => {
-    const { sent, request } = envelope();
-    const client = clients.deployless(request);
-    const coalesce = createCoalescer();
-    const wave = { ...pinnedLens, coalesce };
-
-    await Promise.all([
-      readLens(client, { ...wave, args: [addr(1)] }),
-      readLens(client, { ...wave, args: [addr(2)] }),
-      // The table varies one parameter at a time, across every member of the block union.
-      readLens(client, { ...wave, ...difference, args: [addr(3)] } as unknown as typeof wave & { args: [Hex] }),
-    ]);
-
-    expect(sent.map(({ items }) => items)).toEqual([[1n, 2n], [3n]]);
-  });
-
-  it("keeps apart reads on another client, and reads given another coalescer", async () => {
-    const { sent, request } = envelope();
-    const [client, otherClient] = [clients.deployless(request), clients.deployless(request)];
-    const [coalesce, otherCoalescer] = [createCoalescer(), createCoalescer()];
-
-    await Promise.all([
-      readLens(client, { ...pinnedLens, args: [addr(1)], coalesce }),
-      readLens(otherClient, { ...pinnedLens, args: [addr(2)], coalesce }),
-      readLens(client, { ...pinnedLens, args: [addr(3)], coalesce: otherCoalescer }),
-      readLens(client, { ...pinnedLens, args: [addr(4)], coalesce }),
-    ]);
-
-    expect(sent.map(({ items }) => items)).toEqual([[1n, 4n], [2n], [3n]]);
-  });
-
-  it("marks the request with how many reads it answers, and leaves an uncoalesced request unmarked", async () => {
-    const sentPolicy = (requestFn: ReturnType<typeof vi.fn>, nth: number) => {
-      const overrides = (requestFn.mock.calls[nth]![0] as { params: readonly unknown[] }).params[2] as Record<
-        string,
-        { code: Hex }
-      >;
-      return JSON.parse(fromHex(Object.values(overrides)[0]!.code, "string"));
-    };
-    const requestFn = vi.fn().mockResolvedValue(pageHex([7n, 8n], []));
-    const client = pageClient(requestFn);
-    const coalesce = createCoalescer();
-
-    const pages = await Promise.all([
-      readLens(client, { ...readLensArgs, args: [addr(1)], coalesce }),
-      readLens(client, { ...readLensArgs, args: [addr(2)], coalesce }),
-    ]);
-    await readLens(client, { ...readLensArgs, args: [addr(1), addr(2)] });
-
-    expect(pages).toEqual([served(7n), served(8n)]);
-    expect(requestFn).toHaveBeenCalledTimes(2);
-    expect(sentPolicy(requestFn, 0).coalescedCalls).toBe(2);
-    expect(sentPolicy(requestFn, 1)).not.toHaveProperty("coalescedCalls");
-  });
-
-  it("reports a wave as one wide event, in the logging scope of the read that opened it", async () => {
-    const { request } = envelope();
-    const client = clients.deployless(request);
-    const coalesce = createCoalescer();
-    const [opener, joiner] = [createStubLogger(), createStubLogger()];
-    const read = (item: number) => readLens(client, { ...pinnedLens, args: [addr(item)], coalesce });
-
-    await Promise.all([
-      withLogging(() => read(1), { logger: opener.logger }),
-      withLogging(() => read(2), { logger: joiner.logger }),
-    ]);
-
-    expect(joiner.events).toEqual([]);
-    expect(opener.events).toHaveLength(1);
-    expect(findDotted(opener.events[0]!.context, "viem-dlc-deployless", "eth_call.coalesced_calls")).toBe(2);
-    expect(findDotted(opener.events[0]!.context, "viem-dlc-deployless", "eth_call.input_elements")).toBe(2);
-  });
-
-  it("rejects the wave when the page does not answer every item", async () => {
-    const client = pageClient(vi.fn().mockResolvedValue(pageHex([7n], [])));
-    const coalesce = createCoalescer();
-
-    const reads = await Promise.allSettled([
-      readLens(client, { ...readLensArgs, args: [addr(1)], coalesce }),
-      readLens(client, { ...readLensArgs, args: [addr(2)], coalesce }),
-    ]);
-
-    for (const read of reads) {
-      expect(read).toMatchObject({
-        status: "rejected",
-        reason: new Error("readLens: the page has 1 results and 0 skipped for 2 items"),
-      });
-    }
+    expect(await later).toEqual([3n, 4n]);
   });
 });
 

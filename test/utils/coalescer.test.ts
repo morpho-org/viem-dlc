@@ -2,14 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type CoalescerOptions, createCoalescer } from "../../src/utils/coalescer.js";
 
-type Held = { inputs: number[]; calls: number; release: () => void; fail: (error: Error) => void };
+type Held = { inputs: number[]; release: () => void; fail: (error: Error) => void };
 
 /** A `run` that doubles its inputs, holding each batch until the test releases or fails it. */
 function heldDoubling() {
   const batches: Held[] = [];
-  const run = (inputs: number[], calls: number) =>
+  const run = (inputs: number[]) =>
     new Promise<number[]>((resolve, reject) => {
-      batches.push({ inputs, calls, release: () => resolve(inputs.map((input) => input * 2)), fail: reject });
+      batches.push({ inputs, release: () => resolve(inputs.map((input) => input * 2)), fail: reject });
     });
   return { batches, run };
 }
@@ -35,7 +35,7 @@ describe("createCoalescer", () => {
     expect(batches).toEqual([]);
     await microtasks();
 
-    expect(batches.map(({ inputs, calls }) => ({ inputs, calls }))).toEqual([{ inputs: [1, 2, 3, 2, 1, 2], calls: 3 }]);
+    expect(batches.map(({ inputs }) => inputs)).toEqual([[1, 2, 3, 2, 1, 2]]);
     batches[0]!.release();
     expect(await Promise.all(reads)).toEqual([[2, 4], [6], [4, 2, 4]]);
   });

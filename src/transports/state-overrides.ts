@@ -14,11 +14,6 @@ export type EthCallPolicy = {
   batch?: BatchOptions;
   /** Names the lens on the wide event as `eth_call.lens_label`. Not part of cache identity. */
   label?: string;
-  /**
-   * How many `readLens` calls this request answers, on the wide event as `eth_call.coalesced_calls`.
-   * `readLens` sets it when it coalesces. Not part of cache identity.
-   */
-  coalescedCalls?: number;
   cache?: {
     blobKey: string;
     ttl: number;

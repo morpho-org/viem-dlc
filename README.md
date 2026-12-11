@@ -606,57 +606,53 @@ that ran out of gas even when retried alone. Check it if you need every element.
 
 #### Coalescing concurrent reads
 
-Code that asks for one item at a time, such as a poller that starts a read per subject at each
-block, can pass `coalesce` and let those reads share one lens read instead of building its own queue:
+`readLens` sends one request per call. Code that asks for one item at a time, such as a poller that
+starts a read per subject at each block, can put `createCoalescer` in front of it so the reads started
+together share one lens read:
 
 ```ts
-import { readLens } from '@morpho-org/viem-dlc/actions'
+import { mapLensResults, readLens } from '@morpho-org/viem-dlc/actions'
 import { createCoalescer } from '@morpho-org/viem-dlc/utils'
 
-const coalescer = createCoalescer() // one beside the client, passed on every read
+const { coalesce } = createCoalescer() // one beside the client
 
 async function consumedAt(group: Hex, block: { hash: Hash }) {
-  const { results, skipped } = await readLens(client, {
-    ...commitmentLens,               // abi, address, factory, factoryData
-    functionName: 'consumed',
-    args: [group],                   // one item; the wave carries everyone's
-    blockHash: block.hash,
-    requireCanonical: true,
-    coalesce: coalescer,
+  // The key names everything the read depends on but its items.
+  const [consumed] = await coalesce(`consumed:${block.hash}`, [group], async (groups) => {
+    const page = await readLens(client, {
+      ...commitmentLens,               // abi, address, factory, factoryData
+      functionName: 'consumed',
+      args: groups,                    // every caller's items, in call order
+      blockHash: block.hash,
+      requireCanonical: true,
+    })
+    const served = mapLensResults(groups, page, { key: (item) => item, onSkipped: 'omit' })
+    return groups.map((item) => served.get(item)) // one output per input; undefined if declined
   })
-  if (skipped.length > 0) throw new Error(`the lens declined ${group}`)
-  return results[0]
+  if (consumed === undefined) throw new Error(`the lens declined ${group}`)
+  return consumed
 }
 
 // Started together, these are one eth_call, or as many chunks as the wire budget needs.
 await Promise.all(groups.map((group) => consumedAt(group, tip)))
 ```
 
-Reads share a wave when they are given the same coalescer and would send the same request but for
-their `args`: the same client, lens (`address`, `factory`, `factoryData`, function), block, state and
-block overrides, and policy options (`batch`, `cache`, `label`). Everything else is another wave,
-including another hash at the same height, and a block number where another read gave a hash.
-Parameters are compared as given, so an address in another letter case is another request.
-
-- **Each read keeps its own page.** `results` and `skipped` are the caller's own, in its order, with
-  its duplicates: reads of `[A, B]` and `[C, A]` where the lens declines `B` return
-  `{ results: [a], skipped: [1] }` and `{ results: [c, a], skipped: [] }`. Items are not deduplicated
-  across reads; the `cache` transport deduplicates what it stores.
-- **A wave never waits on one in flight.** It is detached before its request starts, so a read that
-  arrives while an earlier wave is still out opens a new one and can finish first, even for the same
+- **The key decides what shares a read.** A batch runs once, through the `run` of the call that
+  opened it, so calls under one key must be interchangeable: put the block, and anything else that
+  differs between reads (the client, the lens, its overrides), in the key.
+- **A batch never waits on one in flight.** It is detached before its `run` starts, so a call that
+  arrives while an earlier batch is still out opens a new one and can finish first, even for the same
   items. A stalled or abandoned RPC delays nothing after it. The exception is a read the `cache`
   transport stores (`cache: { blobKey, ttl }`): that transport serializes requests per `blobKey`, so
-  a later wave waits there for the earlier one.
-- **A failed wave rejects every read in it** with the same error, is not retried by the coalescer,
-  and affects no other wave. An item the lens declines stays in `skipped`, as without `coalesce`.
-- **`createCoalescer({ window, max })`** sets how long a wave stays open. With `window` omitted it
-  closes on the next microtask: it holds the reads started in the same tick and adds no delay. A
-  number is that many milliseconds on a timer, so `0` is the next macrotask, as in viem's
-  `batch.multicall.wait`, which also holds reads started after an `await` or from separate I/O
-  callbacks. `max` closes a wave early once it carries that many items; one read's items are never
-  split. A longer window puts more reads behind a single failure.
-- **One wide event per wave**, emitted in the `withLogging` scope of the read that opened it, with
-  `coalesced_calls` counting the reads it answered. The other reads of the wave emit nothing.
+  a later read waits there for the earlier one.
+- **A failed `run` rejects every call in its batch** with the same error, is not retried, and affects
+  no other batch.
+- **`createCoalescer({ window, max })`** sets how long a batch stays open. With `window` omitted it
+  closes on the next microtask: it holds the calls made in the same tick and adds no delay. A number
+  is that many milliseconds on a timer, so `0` is the next macrotask, as in viem's
+  `batch.multicall.wait`, which also holds calls made after an `await` or from separate I/O
+  callbacks. `max` closes a batch early once it carries that many inputs; one call's inputs are never
+  split. A longer window puts more callers behind a single failure.
 
 ### `eth_call` `policy`
 
@@ -718,9 +714,6 @@ policy(opts: {
 - **`opts.label`** — optional name for the lens, reported on the wide event as `lens_label`
   next to `lens_address` (the lens's counterfactual address) and `lens_signature` (the per-item
   function), which are always reported. Not part of cache identity.
-- **`opts.coalescedCalls`** — how many `readLens` calls the request answers, reported on the wide
-  event as `coalesced_calls`. `readLens` sets it for a [coalesced](#coalescing-concurrent-reads) read.
-  Not part of cache identity.
 - **`opts.cache`** — optional cache config, honored by `cache(...)` only. If omitted,
   or when used with `deployless(...)`, `batch` is still honored without caching.
 - **`opts.cache.blobKey`** — identifies the backing store blob. Requests with the same

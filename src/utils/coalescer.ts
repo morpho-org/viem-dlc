@@ -25,7 +25,7 @@ type Batch = {
     reject: (error: unknown) => void;
   }[];
   // biome-ignore lint/suspicious/noExplicitAny: one coalescer holds batches of heterogeneous types
-  run: (inputs: any[], calls: number) => Promise<readonly any[]>;
+  run: (inputs: any[]) => Promise<readonly any[]>;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -55,7 +55,7 @@ export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: Coal
     clearTimeout(batch.timer);
 
     // Inside the executor so a `run` that throws synchronously rejects its batch too.
-    new Promise<readonly unknown[]>((resolve) => resolve(batch.run(batch.inputs, batch.calls.length)))
+    new Promise<readonly unknown[]>((resolve) => resolve(batch.run(batch.inputs)))
       .then((outputs) => {
         if (outputs.length !== batch.inputs.length) {
           throw new Error(`[coalescer] run returned ${outputs.length} outputs for ${batch.inputs.length} inputs`);
@@ -79,15 +79,15 @@ export function createCoalescer({ window, max = Number.POSITIVE_INFINITY }: Coal
      *
      * A batch runs once, through the `run` of the call that opened it, so calls sharing a `key` must
      * pass interchangeable `run`s: put everything that distinguishes one from another in the key.
-     * `run` receives every call's inputs concatenated in call order, and how many calls they came
-     * from, and must return one output per input in that order. If it rejects, or returns another
+     * `run` receives every call's inputs concatenated in call order and must return one output per
+     * input in that order. If it rejects, or returns another
      * number of outputs, every call of that batch rejects with the same error and no other batch is
      * affected. No inputs resolve to no outputs without joining a batch.
      */
     coalesce<TInput, TOutput>(
       key: string,
       inputs: readonly TInput[],
-      run: (inputs: TInput[], calls: number) => Promise<readonly TOutput[]>,
+      run: (inputs: TInput[]) => Promise<readonly TOutput[]>,
     ): Promise<TOutput[]> {
       if (inputs.length === 0) return Promise.resolve([]);
 
