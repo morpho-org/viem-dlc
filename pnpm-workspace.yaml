@@ -24,7 +24,9 @@ overrides:
   vite: ^7.3.8
   # GHSA-37g9-w4hg-h9qr, AIKIDO-2026-844803; viem pins 8.21.0 exactly
   ws: 8.23.0
-  # AIKIDO-2026-919131; time-based resolution keeps Vitest's ^1.0.2 range on 1.0.2
-  tinyexec: 1.1.2
+  # AIKIDO-2026-687044, AIKIDO-2026-919131; time-based resolution keeps Vitest's ^1.0.2 range on 1.0.2
+  tinyexec: 1.4.0
+  # GHSA-ph9p-34f9-6g65, GHSA-7c78-jf6q-g5cm; solc@0.8.36 pins 0.0.33
+  tmp: ^0.2.7
   # GHSA-ghv9-86vm-4v8m
   cross-spawn@7: 7.1.0
