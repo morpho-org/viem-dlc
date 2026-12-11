@@ -18,7 +18,7 @@ export type LensArtifact = {
 /**
  * A built lens: binding the `contracts` appends their addresses to the compiled creation bytecode,
  * and the items go through `readLens`, labelled `<function>@<code hash>` with the caller's `label`
- * appended after a colon. Emitted by `buildLenses`; call it yourself only with an artifact it produced.
+ * appended after a colon; a `cache` without a `blobKey` gets `<function>@<code hash>/<lens address>`. Emitted by `buildLenses`; call it yourself only with an artifact it produced.
  */
 export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
   const abiFunction = abi.find((item) => item.type === "function");
@@ -26,22 +26,27 @@ export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
     throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
   const functionName = abiFunction.name;
   let ownLabel: string | undefined;
-  return async (client: LensClient, { contracts, label, ...parameters }: LensParameters<AbiFunction, string>) => {
+  return async (
+    client: LensClient,
+    { contracts, label, cache, ...parameters }: LensParameters<AbiFunction, string>,
+  ) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
     ownLabel ??= `${functionName}@${keccak256(bytecode).slice(2, 10)}`;
     const initcode = encodeDeployData({ abi, bytecode, args: slots.map((slot) => contracts[slot]) });
+    const address = getContractAddress({
+      opcode: "CREATE2",
+      from: DETERMINISTIC_DEPLOYMENT_PROXY,
+      salt: zeroHash,
+      bytecode: initcode,
+    });
     return readLens(client, {
       ...parameters,
       label: label === undefined ? ownLabel : `${ownLabel}:${label}`,
+      cache: cache && { ...cache, blobKey: cache.blobKey ?? `${ownLabel}/${address}` },
       abi,
       functionName,
-      address: getContractAddress({
-        opcode: "CREATE2",
-        from: DETERMINISTIC_DEPLOYMENT_PROXY,
-        salt: zeroHash,
-        bytecode: initcode,
-      }),
+      address,
       factory: DETERMINISTIC_DEPLOYMENT_PROXY,
       factoryData: concat([zeroHash, initcode]),
     });

@@ -20,12 +20,16 @@ type SoleParameterType<
   ? AbiParameterToPrimitiveType<parameter, kind>
   : unknown;
 
+type LensCache = NonNullable<ReadLensParameters<Abi, string>["cache"]>;
+
 export type LensParameters<abiFunction extends AbiFunction, slot extends string> = Pick<
   ReadLensParameters<Abi, string>,
-  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "cache" | "label"
+  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "label"
 > & {
   /** One item per call of the lens's entry point. */
   args: readonly SoleParameterType<abiFunction, "inputs">[];
+  /** `blobKey` defaults to the lens's own label and address: `<function>@<code hash>/<lens address>`. */
+  cache?: Omit<LensCache, "blobKey"> & { blobKey?: string };
 } & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
 /** A lens: a viem-style action over its items, through `readLens`. `abiFunction` is its entry point's ABI. */
