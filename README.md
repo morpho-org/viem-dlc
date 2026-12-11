@@ -1064,7 +1064,7 @@ A lens calls [`readLens`](#readlens) against its counterfactual address, created
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
 options are the block (`blockNumber`, `blockTag`, or `blockHash` with `requireCanonical`), `stateOverride`,
-`blockOverrides`, `batch`, `cache`, `label` and [`coalesce`](#coalescing-concurrent-reads).
+`blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,

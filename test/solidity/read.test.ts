@@ -1,6 +1,7 @@
 /** Built lenses executed on Anvil: composition, pagination, rebinding and history. */
 import {
   type Address,
+  concat,
   createPublicClient,
   custom,
   decodeAbiParameters,
@@ -23,7 +24,7 @@ import {
 import { foundry } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 
-import { type LensClient, mapLensResults } from "../../src/actions/read-lens.js";
+import { type LensClient, mapLensResults, readLens } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
 import { type Built, view } from "../../src/solidity/index.js";
@@ -298,7 +299,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(typeof (() => built.positionOf(client, { ...named, requireCanonical: true }))).toBe("function");
   });
 
-  it("shares one eth_call among reads of a lens given one coalescer, each dealt its own page", async () => {
+  it("shares one eth_call among readLens calls given one coalescer, each dealt its own page", async () => {
     const vault = await anvil.deployVault(2n);
     await anvil.writeVault(vault, "setBalances", [
       [bob, alice],
@@ -306,7 +307,16 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     ]);
     const { client, calls } = deploylessClient();
     const coalesce = createCoalescer();
-    const read = (...args: Address[]) => built.positionOf(client, { args, contracts: { vault }, coalesce });
+    const read = (...args: Address[]) =>
+      readLens(client, {
+        abi: artifacts.positionOf.abi,
+        functionName: "positionOf",
+        address: lensAddress("positionOf", [vault]),
+        factory: DETERMINISTIC_DEPLOYMENT_PROXY,
+        factoryData: concat([zeroHash, encodeDeployData({ ...artifacts.positionOf, args: [vault] })]),
+        args,
+        coalesce,
+      });
 
     expect(await Promise.all([read(bob), read(alice, bob)])).toEqual([
       { results: [position(10n, 20n)], skipped: [] },
