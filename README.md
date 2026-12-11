@@ -604,6 +604,56 @@ A partial result is a **successful response**: `skipped` merges elements the len
 (its per-item call reverted), elements declined client-side for size, and elements
 that ran out of gas even when retried alone. Check it if you need every element.
 
+#### Coalescing concurrent reads
+
+`readLens` sends one request per call. Code that asks for one item at a time, such as a poller that
+starts a read per subject at each block, can put `createCoalescer` in front of it so the reads started
+together share one lens read:
+
+```ts
+import { mapLensResults, readLens } from '@morpho-org/viem-dlc/actions'
+import { createCoalescer } from '@morpho-org/viem-dlc/utils'
+
+const { coalesce } = createCoalescer() // one beside the client
+
+async function consumedAt(group: Hex, block: { hash: Hash }) {
+  // The key names everything the read depends on but its items.
+  const [consumed] = await coalesce(`consumed:${block.hash}`, [group], async (groups) => {
+    const page = await readLens(client, {
+      ...commitmentLens,               // abi, address, factory, factoryData
+      functionName: 'consumed',
+      args: groups,                    // every caller's items, in call order
+      blockHash: block.hash,
+      requireCanonical: true,
+    })
+    const served = mapLensResults(groups, page, { key: (item) => item, onSkipped: 'omit' })
+    return groups.map((item) => served.get(item)) // one output per input; undefined if declined
+  })
+  if (consumed === undefined) throw new Error(`the lens declined ${group}`)
+  return consumed
+}
+
+// Started together, these are one eth_call, or as many chunks as the wire budget needs.
+await Promise.all(groups.map((group) => consumedAt(group, tip)))
+```
+
+- **The key decides what shares a read.** A batch runs once, through the `run` of the call that
+  opened it, so calls under one key must be interchangeable: put the block, and anything else that
+  differs between reads (the client, the lens, its overrides), in the key.
+- **A batch never waits on one in flight.** It is detached before its `run` starts, so a call that
+  arrives while an earlier batch is still out opens a new one and can finish first, even for the same
+  items. A stalled or abandoned RPC delays nothing after it. The exception is a read the `cache`
+  transport stores (`cache: { blobKey, ttl }`): that transport serializes requests per `blobKey`, so
+  a later read waits there for the earlier one.
+- **A failed `run` rejects every call in its batch** with the same error, is not retried, and affects
+  no other batch.
+- **`createCoalescer({ window, max })`** sets how long a batch stays open. With `window` omitted it
+  closes on the next microtask: it holds the calls made in the same tick and adds no delay. A number
+  is that many milliseconds on a timer, so `0` is the next macrotask, as in viem's
+  `batch.multicall.wait`, which also holds calls made after an `await` or from separate I/O
+  callbacks. `max` closes a batch early once it carries that many inputs; one call's inputs are never
+  split. A longer window puts more callers behind a single failure.
+
 ### `eth_call` `policy`
 
 The lower-level marker `readLens` attaches for you: a `stateOverride` entry that tells the
@@ -1049,6 +1099,7 @@ Exported from `@morpho-org/viem-dlc/utils`:
 - `divideBlockRange` / `mergeBlockRanges` / `halveBlockRange` — block range manipulation
 - `resolveBlockNumber` / `extractRangeFromFilter` / `isInBlockRange` — block number helpers
 - `classifyBlockRangeError` — classify RPC errors as range-related, timeout-like, or neither
+- `createCoalescer` — batches the calls that arrive within a window, never waiting on a batch in flight
 - `createCoalescingMutex` — per-resource leader/follower batching
 - `createTokenBucket` / `createRateLimit` — rate limiting primitives
 - `cyrb64Hash` — fast string hashing
