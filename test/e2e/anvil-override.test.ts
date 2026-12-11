@@ -279,10 +279,10 @@ describe.skipIf(!hasAnvil)("override-delivered envelope, against anvil", () => {
     expect(requests.filter((r) => r.method !== "eth_call")).toEqual([]);
   });
 
-  it("needs more than one chunk for the same request without the option", async () => {
+  it("needs more than one chunk for the same request delivered as initcode", async () => {
     const { transport, ethCalls } = recordingHttp(url);
 
-    const page = await readAll(transport);
+    const page = await readAll(transport, { envelope: "initcode" });
 
     expect(page.results).toEqual(inputs(ELEMENTS).map((x) => x.a * 2n));
     // The chain's initcode limit binds without a stated request size, so the packer splits before sending.

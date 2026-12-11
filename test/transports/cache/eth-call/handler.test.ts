@@ -110,6 +110,7 @@ function wireBytesFor(count: number): number {
 
 type PolicyOpts = {
   batch?: { compress?: boolean; gas?: LensGas };
+  label?: string;
 };
 
 function cachePolicySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
@@ -119,6 +120,7 @@ function cachePolicySentinel(abi: AbiFunction, opts: PolicyOpts = {}) {
         JSON.stringify({
           abi,
           ...(opts.batch ? { batch: opts.batch } : {}),
+          ...(opts.label ? { label: opts.label } : {}),
           cache: { blobKey: "test-blob", ttl },
         }),
       ),
@@ -291,6 +293,25 @@ describe("handleEthCall", () => {
 
     expect(result).toBe("0x1234");
     expect(requestFn).toHaveBeenCalledWith({ method: "eth_call", params: [{ data: "0xabcdef" }, "latest"] });
+  });
+
+  it("stamps the lens's address, per-item signature, and label onto the wide event", async () => {
+    const { field } = await withFacet(ctx(mockPagedFn()), createRequest(addrs(2), { label: "BalancesLens" }));
+
+    expect(field("lens_address")).toBe(TARGET_TO);
+    expect(field("lens_signature")).toBe("balancesOf(address)");
+    expect(field("lens_label")).toBe("BalancesLens");
+  });
+
+  it("serves a labelled request from entries an unlabelled one cached", async () => {
+    const store = new MemoryStore();
+    await handleEthCall(ctx(mockPagedFn(), store), createRequest(addrs(2)));
+
+    const requestFn = mockPagedFn();
+    const result = await handleEthCall(ctx(requestFn, store), createRequest(addrs(2), { label: "BalancesLens" }));
+
+    expect(requestFn).not.toHaveBeenCalled();
+    expect(decodePage(result)).toEqual({ results: [1n, 2n], skipped: [] });
   });
 
   it("throws when policy is present but `to` is set", async () => {
@@ -601,6 +622,19 @@ describe("handleEthCall", () => {
       expect(decodePage(result)).toEqual({ results: [1n, 3n], skipped: [1] });
       const blobKey = keychain.blobKey(chainId, req)!;
       expect(await cachedKeys(store, blobKey)).toEqual(expectedKeys([1, 3]));
+    });
+
+    it("answers every caller index exactly once, duplicates and cache hits included", async () => {
+      const store = new MemoryStore();
+      await handleEthCall(ctx(mockPagedFn({}), store), createRequest([addr(1), addr(4)]));
+      const inputs = [addr(2), addr(1), addr(3), addr(2), addr(4), addr(5), addr(3)];
+
+      const page = decodePage(
+        await handleEthCall(ctx(mockPagedFn({ decline: [3], starve: [5] }), store), createRequest(inputs)),
+      );
+
+      expect(page.skipped).toEqual([2, 5, 6]);
+      expect(page.results).toEqual(inputs.filter((_, i) => !page.skipped.includes(i)).map((a) => BigInt(a)));
     });
 
     it("reports elements_missing against caller inputs, not deduped entries", async () => {

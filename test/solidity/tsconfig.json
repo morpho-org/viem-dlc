@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "incremental": false,
+    "declaration": false,
+    "declarationMap": false,
+    "types": ["node"],
+    "paths": { "@morpho-org/viem-dlc/solidity": ["../../src/solidity/index.ts"] }
+  },
+  "include": ["*.ts", "helpers/*.ts"]
+}
