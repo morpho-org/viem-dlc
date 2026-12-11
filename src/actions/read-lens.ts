@@ -3,15 +3,14 @@ import type {
   AbiFunction,
   AbiParameter,
   Address,
-  BlockTag,
   CallParameters,
   Client,
   ContractFunctionArgs,
   ContractFunctionName,
   ContractFunctionReturnType,
-  Hash,
   Hex,
   StateOverride,
+  UnionPick,
 } from "viem";
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { call } from "viem/actions";
@@ -78,21 +77,11 @@ export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
   onSkipped?: "throw" | "omit";
 };
 
-/**
- * The block a lens read runs at: a number, a tag, or one block by its hash (EIP-1898). A number or a
- * tag names whichever block holds that height when the node answers; a hash names one block, and
- * with `requireCanonical` the node refuses it once a reorg has replaced it.
- */
-export type LensBlock =
-  | { blockNumber?: bigint; blockTag?: undefined; blockHash?: undefined; requireCanonical?: undefined }
-  | { blockNumber?: undefined; blockTag?: BlockTag; blockHash?: undefined; requireCanonical?: undefined }
-  | { blockNumber?: undefined; blockTag?: undefined; blockHash: Hash; requireCanonical?: boolean };
-
 export type ReadLensParameters<abi extends Abi, functionName extends LensFunctionName<abi>> = Omit<
   EthCallPolicy,
   "abi" | "batch"
 > &
-  LensBlock & {
+  UnionPick<CallParameters, "blockNumber" | "blockTag" | "blockHash" | "requireCanonical"> & {
     batch?: LensBatchOptions;
     abi: abi;
     /** The per-item function: one parameter in, one value out. */

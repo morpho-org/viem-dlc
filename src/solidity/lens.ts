@@ -7,10 +7,11 @@ import type {
   Address,
   Hex,
   ParseAbiItem,
+  UnionPick,
 } from "viem";
 import { parseAbiItem } from "viem";
 
-import type { LensBlock, LensClient, ReadLensParameters } from "../actions/read-lens.js";
+import type { LensClient, ReadLensParameters } from "../actions/read-lens.js";
 
 /** The function a lens's entry point is, for the types. */
 type SoleParameterType<
@@ -20,14 +21,21 @@ type SoleParameterType<
   ? AbiParameterToPrimitiveType<parameter, kind>
   : unknown;
 
-export type LensParameters<abiFunction extends AbiFunction, slot extends string> = Pick<
+export type LensParameters<abiFunction extends AbiFunction, slot extends string> = UnionPick<
   ReadLensParameters<Abi, string>,
-  "stateOverride" | "blockOverrides" | "batch" | "cache" | "label"
-> &
-  LensBlock & {
-    /** One item per call of the lens's entry point. */
-    args: readonly SoleParameterType<abiFunction, "inputs">[];
-  } & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
+  | "blockNumber"
+  | "blockTag"
+  | "blockHash"
+  | "requireCanonical"
+  | "stateOverride"
+  | "blockOverrides"
+  | "batch"
+  | "cache"
+  | "label"
+> & {
+  /** One item per call of the lens's entry point. */
+  args: readonly SoleParameterType<abiFunction, "inputs">[];
+} & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
 /** A lens: a viem-style action over its items, through `readLens`. `abiFunction` is its entry point's ABI. */
 export type Lens<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> = (
