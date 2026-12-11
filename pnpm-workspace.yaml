@@ -4,6 +4,8 @@ packages:
 # Minimum age (in minutes) a package version must reach before pnpm will install it.
 # 7 days = 10080 minutes, preferred for supply-chain hardening.
 minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.0
 resolutionMode: time-based
 
 # esbuild is a transitive dependency (via Vitest/Vite/tsx), but pnpm 11 blocks its
@@ -26,3 +28,5 @@ overrides:
   ws: 8.23.0
   # AIKIDO-2026-919131; time-based resolution keeps Vitest's ^1.0.2 range on 1.0.2
   tinyexec: 1.1.2
+  # GHSA-ghv9-86vm-4v8m
+  cross-spawn@7: 7.1.0
