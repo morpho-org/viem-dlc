@@ -35,7 +35,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "solc": "^0.8.36",
-    "soltag": "^0.0.17",
+    "soltag": "^0.0.18",
     "typescript": "7.0.2",
     "vite": "^7.3.6"
   },
