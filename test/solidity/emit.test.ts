@@ -662,26 +662,67 @@ describe("namespaces", () => {
   const registryOf = async (outDir: string): Promise<LensRegistry> =>
     (await import(`${pathToFileURL(path.resolve(outDir, "lenses.js")).href}?${Date.now()}`)).lenses;
 
-  it("refuses a lens of another namespace, or none, in a build that names one, at the lens's line", () => {
-    const line = (marker: string) =>
-      fs
-        .readFileSync(fileURLToPath(import.meta.url), "utf8")
-        .split("\n")
-        .findIndex((text) => text.includes(marker)) + 1;
-    const unscoped = view("unscopedOf(uint256 x) returns (uint256)").using({})`return x;`; // unscoped lens
-    const other = scoped("@other/pkg")("otherOf(uint256 x) returns (uint256)").using({})`return x;`; // other lens
+  const line = (marker: string) =>
+    fs
+      .readFileSync(fileURLToPath(import.meta.url), "utf8")
+      .split("\n")
+      .findIndex((text) => text.includes(marker)) + 1;
+  const at = (marker: string) => `test/solidity/emit.test.ts:${line(marker)}:`;
+  const buildIn = (lenses: Parameters<typeof buildNamespace>[0]) =>
+    buildNamespace(lenses, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" });
 
-    expect(() => buildNamespace({ unscoped }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
+  it("lets a namespaced build take an unscoped lens its key fully describes", () => {
+    const keyed = view("keyedOf(address owner) returns (Position)").using({ Position, vault: vaultAbi })`
+      return Position(vault.balanceOf(owner), 0);
+    `;
+    expect(buildIn({ keyed }).keyed).not.toHaveProperty("namespace");
+  });
+
+  it("refuses an unscoped lens that reaches a relative contract(), itself or through a child, at its line", () => {
+    const slot = view("slotOf(address owner) returns (uint256)").using({ vault: Vault })`return 0;`; // slot lens
+    const child = view("childOf(address v) returns (address[])").using({})`return ${Vault}(v).adapters();`;
+    const parent = view("parentOf(address v) returns (uint256)").using({ child })`return child(v).length;`; // parent lens
+    const scopedChild = scoped("@acme/pkg")("scopedOf(address v) returns (address[])").using({})`
+      return ${Vault}(v).adapters();
+    `;
+    const viaScoped = view("viaOf(address v) returns (uint256)").using({ scopedChild })`return scopedChild(v).length;`;
+
+    expect(() => buildIn({ slot })).toThrow(`${at("// slot lens")}`);
+    expect(() => buildIn({ slot })).toThrow(
+      "slot reaches contract('./fixtures/author/src/contracts/IVault.sol'), whose source isn't part of its key: declare it with scoped('@acme/pkg')",
+    );
+    expect(() => buildIn({ parent })).toThrow(
       new RegExp(
-        `^test/solidity/emit\\.test\\.ts:${line("// unscoped lens")}:\\d+: unscoped is unscoped, and this build's namespace is @acme/pkg: declare it with a view from scoped\\("@acme/pkg"\\)$`,
+        `^${at("// parent lens").replace(/\./g, "\\.")}\\d+: parent reaches contract\\('\\./fixtures/author/src/contracts/IVault\\.sol'\\)`,
       ),
     );
-    expect(() => buildNamespace({ other }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
-      `test/solidity/emit.test.ts:${line("// other lens")}:`,
+    // A scoped child keys its own contract().
+    expect(buildIn({ viaScoped }).viaScoped).toMatchObject({ slots: [] });
+  });
+
+  it("refuses a lens of another namespace in a namespaced build", () => {
+    const other = scoped("@other/pkg")("otherOf(uint256 x) returns (uint256)").using({})`return x;`; // other lens
+
+    expect(() => buildIn({ other })).toThrow(`${at("// other lens")}`);
+    expect(() => buildIn({ other })).toThrow(
+      "other is scoped to @other/pkg, and this build's namespace is @acme/pkg: declare it with scoped('@acme/pkg')",
     );
-    expect(() => buildNamespace({ other }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
-      "other is scoped to @other/pkg, and this build's namespace is @acme/pkg",
+  });
+
+  it("finds a package-specifier contract() in node_modules, and lets a namespaced build take it unscoped", () => {
+    const dir = path.resolve("test/solidity/node_modules/@acme/sol");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "IThing.sol"),
+      "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ninterface IThing { function size() external view returns (uint256); }\n",
     );
+    try {
+      const IThing = contract("@acme/sol/IThing.sol");
+      const sizeOf = view("sizeOf(address thing) returns (uint256)").using({})`return ${IThing}(thing).size();`;
+      expect(buildIn({ sizeOf }).sizeOf).toMatchObject({ slots: [] });
+    } finally {
+      fs.rmSync(path.resolve("test/solidity/node_modules"), { recursive: true, force: true });
+    }
   });
 
   it("answers a scoped lens only from its own package's registry, however alike the sources", async () => {

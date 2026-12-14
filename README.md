@@ -901,7 +901,7 @@ export const splitOf = view('splitOf(address owner) returns (Position)')
 Per-item targets and libraries need no slots:
 
 ```ts
-const IVault = contract('./contracts/IVault.sol')        // relative to this module
+const IVault = contract('./contracts/IVault.sol')        // relative to this module, or a package specifier
 const MetadataLib = contract('./contracts/MetadataLib.sol')
 
 const Key = struct('Key { bytes32 id; address user; }')
@@ -1028,9 +1028,9 @@ Options:
 - `evmVersion`: the EVM version solc targets. Defaults to `"cancun"`, which most chains run; set an
   older one, such as `"paris"`, for a chain without `PUSH0` or `MCOPY`.
 - `cacheDir`: where compiles are cached.
-- `namespace`: the namespace every lens must be [`scoped()`](#namespaces) to. A package's build sets
-  it, so a lens declared with the plain `view` is refused, naming its file and line. Without it, lenses
-  of any namespace build.
+- `namespace`: a package's [namespace](#namespaces). A lens that reaches a relative or filesystem
+  `contract()` must be `scoped()` to it, and a lens of another namespace is refused, naming its file and
+  line. Lenses whose keys describe them fully build unscoped. Without it, lenses of any namespace build.
 
 ### The registry
 
@@ -1088,30 +1088,38 @@ files nor solc.
 
 #### Namespaces
 
-A key can't see `.sol` files, so two packages whose lenses have the same source but `contract()` files
-that differ would share keys, and one package's registry would answer for the other's lens. **A
-published package must scope its lenses**: declare them with a `view` from `scoped`, once per module,
-and build with the same `namespace`:
+A key can't see `.sol` files, so a lens that reaches a `contract()` with a relative or filesystem path
+(as a slot, a `${}` substitution, a `.from()` struct, or through a child) is keyed by that path, not by
+what the file holds. Two packages with such a lens of the same source, but different files, would
+share a key, and one package's registry would answer for the other's lens. **A published package must
+scope those lenses**: declare them with a `view` from `scoped`, and build with the same `namespace`,
+which refuses one that reaches a relative `contract()` unscoped:
 
 ```ts
 import { scoped } from '@morpho-org/viem-dlc/solidity'
 
 const view = scoped('@acme/pkg')
+const IOracle = contract('./contracts/IOracle.sol')
 
-export const priceOf = view('priceOf(address token) returns (uint256)').using({ oracle: IOracle })`
-  return oracle.price(token);
+export const priceOf = view('priceOf(address oracle) returns (uint256)').using({})`
+  return ${IOracle}(oracle).price();
 `
 
 // scripts/lenses.ts
 await buildLenses(new URL('../src/lenses.ts', import.meta.url), 'generated', { namespace: '@acme/pkg' })
 ```
 
+The build says why: `priceOf reaches contract('./contracts/IOracle.sol'), whose source isn't part of
+its key: declare it with scoped('@acme/pkg')`. Lenses built from ABIs, structs and signatures alone are
+fully keyed and need no scope, and neither does a `contract()` named by package specifier
+(`contract('@acme/pkg/contracts/IOracle.sol')`, found in `node_modules` as a Solidity import is), which
+names its package: use one where the package exports its `.sol` files. Apps' own lenses need nothing.
+
 The namespace is part of the key, and a child keeps its own. A scoped lens is answered only by its
 own package's registry: with another package's alone, it throws `@acme/pkg lens priceOf(…)@0x… isn't in
 this client's lenses: add @acme/pkg's lens registry with withLenses(...)`. Each registry entry records
-its namespace, and `lenses.js` lists them. An app's own lenses can stay unscoped. The label and the
-default `blobKey` don't show the namespace: they name the compiled code, which two packages' alike
-lenses share, so they share its cache too.
+its namespace, and `lenses.js` lists them. The label and the default `blobKey` don't show the
+namespace: they name the compiled code, so two lenses that compile alike share them, and their cache.
 
 ### Reading
 
