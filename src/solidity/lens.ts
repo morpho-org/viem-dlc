@@ -185,11 +185,11 @@ export const isStruct = (value: Definition["using"][string]): value is Struct =>
 /** A contract, interface or library in a `.sol` file, as `contract()` recorded it. */
 export interface ContractSource<name extends string = string> {
   readonly kind: "contract";
-  /** As written: relative to the module that called `contract()`, an absolute path, or a `file:` URL. */
+  /** As written: a package specifier, a path relative to the module that called `contract()`, a `#` import, an absolute path or a `file:` URL. */
   readonly path: string;
   /** The contract's name; the file's basename when not given. */
   readonly name: name | undefined;
-  /** The stack where `contract()` was called, to resolve a relative path against its module. Formatted when first read. */
+  /** The stack where `contract()` was called, to resolve its path from that module. Formatted when first read. */
   readonly stack: string;
 }
 
@@ -203,13 +203,11 @@ export const isContract = (value: unknown): value is ContractSource =>
   typeof value === "object" && value !== null && "kind" in value && value.kind === "contract";
 
 /**
- * A contract, interface or library from a `.sol` file. `path` is a package specifier (`@scope/pkg/I.sol`,
- * resolved as Node resolves it, `exports` and self-reference included), a path relative to the calling
- * module, a `#` subpath import, or an absolute path or `file:` URL string; `name` defaults to the file's
- * basename. A build that publishes its registry takes package specifiers only. The file may import others
- * by relative path. Nothing is read or resolved here: the build resolves `path` against the module the
- * call is in, which it learns from the call's stack. Export it from a lenses module to get its ABI and
- * bytecode from the build.
+ * A contract, interface or library from a `.sol` file. `path` is a package specifier (`@scope/pkg/I.sol`),
+ * a path relative to the calling module, a `#` subpath import, or an absolute path or `file:` URL string;
+ * `name` defaults to the file's basename. A build that publishes its registry takes package specifiers
+ * only. Nothing is read or resolved here: the build resolves `path` from the module the call is in, which
+ * it learns from the call's stack. Export it to get its ABI and bytecode from the build.
  */
 export function contract<const name extends string = string>(path: string, name?: name): ContractSource<name> {
   if (typeof path !== "string")
@@ -235,8 +233,11 @@ export type Substitution = ContractSource;
 /** A slot rename, as `.rename` records it: `undefined` keeps the slot's name. */
 export type Rename = Readonly<Record<string, string | undefined>>;
 
-/** The definition behind a source lens, and the renames applied to it, in order. */
-export const sourceOf = (value: unknown): { definition: Definition; renames: readonly Rename[] } | undefined => {
+/** A lens's definition, and the renames applied to it, in order. */
+export type Source = { definition: Definition; renames: readonly Rename[] };
+
+/** The source behind a lens. */
+export const sourceOf = (value: unknown): Source | undefined => {
   const definition = (value as { [DEFINITION]?: Definition } | null | undefined)?.[DEFINITION];
   return definition && { definition, renames: (value as { [RENAMES]?: readonly Rename[] })[RENAMES] ?? [] };
 };
@@ -331,7 +332,7 @@ function definitionHash(definition: Definition): Hex {
  * signature and the contract it is `.from()`, or a child's tree hash and renames. The lens's own renames
  * are hashed with its tree. `.sol` files aren't part of it: the runtime doesn't have them.
  */
-export const lensKey = ({ definition, renames }: { definition: Definition; renames: readonly Rename[] }): string =>
+export const lensKey = ({ definition, renames }: Source): string =>
   keccak256(stringToBytes(JSON.stringify([definitionHash(definition), renames]))).slice(0, 34);
 
 /** A lens: called, it reads its artifact from `client.lenses`; `.rename` renames its slots. */

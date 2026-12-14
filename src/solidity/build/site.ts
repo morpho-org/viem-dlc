@@ -33,27 +33,26 @@ export function packageNameOf(file: string): string | undefined {
 }
 
 /**
- * The file and name a `contract()` points at, from the module that called it: a relative path resolved
- * against that module, and a package specifier or `#` import as Node resolves it there, `exports` and
- * self-reference included. A package specifier Node can't resolve, such as a file `exports` doesn't map,
- * is looked for in the `node_modules` folders above the module, as a Solidity import is.
+ * The file a `contract()` path names from `importer`, the module that called it: a relative or absolute
+ * path or a `file:` URL as written, and a package specifier or `#` import as Node resolves it there,
+ * `exports` and self-reference included. A package specifier Node can't resolve, such as a file `exports`
+ * doesn't map, is looked for in the `node_modules` folders above the module, as a Solidity import is.
  */
+function contractFile(given: string, importer: string): string {
+  if (given.startsWith("file:")) return fileURLToPath(given);
+  const isImport = given.startsWith("#");
+  if (!isImport && !isPackagePath(given)) return path.resolve(path.dirname(importer), given);
+  try {
+    return createRequire(importer).resolve(given);
+  } catch {
+    const found = isImport ? undefined : resolveImport(importer, given);
+    return found ?? path.join(path.dirname(importer), "node_modules", given);
+  }
+}
+
+/** The file and name a `contract()` points at, resolved from the module that called it. */
 export function resolveContract({ path: given, name, stack }: ContractSource): { file: string; name: string } {
-  const importer = caller(stack)?.file ?? path.join(process.cwd(), "-");
-  const nodeResolve = () => {
-    try {
-      return createRequire(importer).resolve(given);
-    } catch {
-      return undefined;
-    }
-  };
-  const file = given.startsWith("file:")
-    ? fileURLToPath(given)
-    : given.startsWith("#") || isPackagePath(given)
-      ? (nodeResolve() ??
-        (given.startsWith("#") ? undefined : resolveImport(importer, given)) ??
-        path.join(path.dirname(importer), "node_modules", given))
-      : path.resolve(path.dirname(importer), given);
+  const file = contractFile(given, caller(stack)?.file ?? path.join(process.cwd(), "-"));
   return { file, name: name ?? path.basename(file, ".sol") };
 }
 
