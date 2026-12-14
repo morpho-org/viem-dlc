@@ -13,8 +13,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { type LensClient, mapLensResults, readLens } from "../../src/actions/read-lens.js";
+import { MemoryStore } from "../../src/stores/memory.js";
+import { cache, createSimpleInvalidation } from "../../src/transports/cache/index.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
+import { createCoalescer } from "../../src/utils/coalescer.js";
 import {
   envelopeConfig,
   FACTORY_BYTECODE_REVERT,
@@ -238,6 +241,170 @@ describe("readLens", () => {
     await expect(readLens(client, { ...readLensArgs, abi: mutable, args: [addr(1)] } as never)).rejects.toThrow(
       /healthOf must be view or pure/,
     );
+  });
+});
+
+/** One `eth_call` the stand-in envelope received. */
+type Sent = { params: readonly unknown[]; items: bigint[]; answer: () => void; fail: (error: Error) => void };
+
+/**
+ * Upstream stand-in for the envelope: answers each `eth_call` with a page of its items, an item's
+ * result being the item itself, skipping those in `declined`. With `hold`, each waits for the test to
+ * `answer` or `fail` it.
+ */
+function envelope({ hold = false, declined = [] }: { hold?: boolean; declined?: readonly bigint[] } = {}) {
+  const sent: Sent[] = [];
+  const request = (args: { method: string; params: readonly unknown[] }) =>
+    new Promise<never>((_, reject) => {
+      if (args.method !== "eth_call") throw new Error(`unexpected ${args.method}`);
+
+      const { targetData } = unwrapDeploylessFactoryCall((args.params[0] as { data: Hex }).data);
+      const words = wireToArray({ mode: "static", size: 32 }, targetData);
+      const items = words.map(BigInt);
+      const page = new Error("execution reverted") as Error & { data: Hex };
+      page.data = `${OK_SENTINEL}${pageToStream({
+        results: words.filter((word) => !declined.includes(BigInt(word))),
+        skipped: items.flatMap((item, i) => (declined.includes(item) ? [i] : [])),
+        gas: flatGas(items.length),
+      }).slice(2)}` as Hex;
+      const call = { params: args.params, items, answer: () => reject(page), fail: reject };
+      sent.push(call);
+      if (!hold) call.answer();
+    });
+  return { sent, request };
+}
+
+type Request = ReturnType<typeof envelope>["request"];
+
+const clients = {
+  deployless: (request: Request, batchSize?: number) =>
+    createPublicClient({
+      chain: ethereumChain(),
+      transport: deployless(custom({ request: request as never }), { batchSize }),
+    }),
+  cache: (request: Request) =>
+    createPublicClient({
+      chain: ethereumChain(),
+      transport: cache(custom({ request: request as never }), [
+        { binSize: 10_000, store: new MemoryStore(), invalidationStrategy: createSimpleInvalidation() },
+        { maxBlockRange: 100_000 },
+        { retryCount: 0, retryDelay: 0, blockTimestamp: false },
+        { maxBytes: 8_192 },
+        { maxRequestsPerSecond: 1_000, maxBurstRequests: 1_000, maxConcurrentRequests: 1_000 },
+      ]),
+    }),
+};
+
+/** Lets work that is already runnable, timers included, run before the test looks again. */
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * The README's recipe: one-item reads pinned to a block, with a coalescer in front of `readLens`.
+ * An item the lens declines resolves to `undefined`.
+ */
+function coalescedReads(client: LensClient, cachePolicy?: { blobKey: string; ttl: number }) {
+  const { coalesce } = createCoalescer();
+  return async (item: number) => {
+    const [result] = await coalesce(BLOCK_HASH, [addr(item)], async (items) => {
+      const page = await readLens(client, {
+        ...readLensArgs,
+        ...PINNED,
+        args: items,
+        // The stand-in envelope answers an initcode delivery.
+        batch: { envelope: "initcode" },
+        cache: cachePolicy,
+      });
+      const served = mapLensResults(items, page, { key: (input) => input, onSkipped: "omit" });
+      return items.map((input) => served.get(input));
+    });
+    return result;
+  };
+}
+
+describe("readLens behind a coalescer", () => {
+  it("answers 32 one-item reads issued together with one eth_call at the block they pinned", async () => {
+    const { sent, request } = envelope();
+    const read = coalescedReads(clients.deployless(request));
+    const items = Array.from({ length: 32 }, (_, i) => i + 1);
+
+    const results = await Promise.all(items.map(read));
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.params[1]).toEqual(PINNED);
+    expect(results).toEqual(items.map(BigInt));
+  });
+
+  it("gives each read its own answer when the lens declines an item, twice if it was asked twice", async () => {
+    const { sent, request } = envelope({ declined: [2n] });
+    const read = coalescedReads(clients.deployless(request));
+
+    expect(await Promise.all([read(1), read(2), read(3), read(2), read(1)])).toEqual([
+      1n,
+      undefined,
+      3n,
+      undefined,
+      1n,
+    ]);
+    expect(sent.map(({ items }) => items)).toEqual([[1n, 2n, 3n, 2n, 1n]]);
+  });
+
+  describe.each(["deployless", "cache"] as const)("over %s, storing nothing", (transport) => {
+    it("sends and settles a later wave at the same hash while an earlier wave's eth_call is held", async () => {
+      const { sent, request } = envelope({ hold: true });
+      const read = coalescedReads(clients[transport](request));
+
+      const earlier = Promise.all([read(1), read(2)]);
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const later = Promise.all([read(1), read(3)]);
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      sent[1]!.answer();
+
+      expect(await later).toEqual([1n, 3n]);
+      expect(sent.map(({ items }) => items)).toEqual([
+        [1n, 2n],
+        [1n, 3n],
+      ]);
+      sent[0]!.answer();
+      expect(await earlier).toEqual([1n, 2n]);
+    });
+
+    it("rejects every read of a wave whose eth_call fails, resends nothing, and leaves a later wave alone", async () => {
+      const { sent, request } = envelope({ hold: true });
+      const read = coalescedReads(clients[transport](request));
+
+      const earlier = Promise.allSettled([read(1), read(2)]);
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const later = Promise.all([read(1), read(3)]);
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      sent[0]!.fail(new Error("upstream down"));
+
+      const rejected = await earlier;
+      expect(rejected.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+      for (const read of rejected) expect(String((read as PromiseRejectedResult).reason)).toContain("upstream down");
+      await nextTask();
+      expect(sent).toHaveLength(2);
+      sent[1]!.answer();
+      expect(await later).toEqual([1n, 3n]);
+    });
+  });
+
+  it("still serializes reads the cache transport stores: a later wave waits for the earlier one", async () => {
+    const { sent, request } = envelope({ hold: true });
+    const read = coalescedReads(clients.cache(request), { blobKey: "health", ttl: 60_000 });
+
+    const earlier = Promise.all([read(1), read(2)]);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const later = Promise.all([read(3), read(4)]);
+    await nextTask();
+    await nextTask();
+    expect(sent).toHaveLength(1);
+    sent[0]!.answer();
+    expect(await earlier).toEqual([1n, 2n]);
+
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.items).toEqual([3n, 4n]);
+    sent[1]!.answer();
+    expect(await later).toEqual([3n, 4n]);
   });
 });
 
