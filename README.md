@@ -1203,6 +1203,22 @@ const byOwner = mapLensResults(owners, page, {
 })
 ```
 
+**Call a lens once with every item, never once per item.** Batching is the point of a lens: one call
+pages all its `args` through as few `eth_call`s as fit. Separate calls stay separate: the `deployless`
+transport never merges them, and the `cache` transport only coalesces identical requests, so mapping
+items to calls sends one `eth_call` per item. Pass them all as `args` and join the page back with
+`mapLensResults`:
+
+```ts
+// Before: one eth_call per owner
+const pages = await Promise.all(owners.map((owner) => positionOf(client, { args: [owner], contracts })))
+
+// After: one call, joined back by owner
+const byOwner = mapLensResults(owners, await positionOf(client, { args: owners, contracts }), {
+  key: (owner) => owner,
+})
+```
+
 ### Limits
 
 - One public input and one output per lens. Within one export, one struct name has one layout, and
