@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { type Abi, createPublicClient, custom, encodeAbiParameters } from "viem";
+import type { Abi } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
 import { toolchain } from "../../src/solidity/build/compile.js";
@@ -17,13 +17,9 @@ import {
   type ContractSource,
   contract,
   type Lens,
-  type LensRegistry,
-  type LensRegistryClient,
   type Struct,
-  scoped,
   struct,
   view,
-  withLenses,
 } from "../../src/solidity/index.js";
 import { lensKey, sourceOf } from "../../src/solidity/lens.js";
 
@@ -42,6 +38,7 @@ import {
   splitOf,
   timelockOf,
 } from "./fixtures/author/src/lenses.ts";
+import { publishedAdaptersOf } from "./fixtures/author/src/published.ts";
 import { TSC } from "./helpers/author.js";
 
 const OUT_DIR = "test/solidity/.generated/emit";
@@ -657,59 +654,58 @@ describe("buildLenses", () => {
   });
 });
 
-describe("namespaces", () => {
-  const answerIn = (define: typeof view) => define("answerOf(uint256 x) returns (uint256)").using({})`return x + 42;`;
-  const registryOf = async (outDir: string): Promise<LensRegistry> =>
-    (await import(`${pathToFileURL(path.resolve(outDir, "lenses.js")).href}?${Date.now()}`)).lenses;
-
+describe("publish", () => {
   const line = (marker: string) =>
     fs
       .readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
       .findIndex((text) => text.includes(marker)) + 1;
   const at = (marker: string) => `test/solidity/emit.test.ts:${line(marker)}:`;
-  const buildIn = (lenses: Parameters<typeof buildNamespace>[0]) =>
-    buildNamespace(lenses, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" });
+  const publish = (lenses: Parameters<typeof buildNamespace>[0]) =>
+    buildNamespace(lenses, `${OUT_DIR}-publish`, { publish: true });
+  const advice = (owner: string, file: string) =>
+    `: use a package specifier such as '${owner}/…/${file}' and export the file from package.json, e.g. "exports": { "./solidity/*.sol": "./src/solidity/*.sol" }. A relative path or a # import is the same text in every package, so it can't identify the contract in a lens key`;
 
-  it("lets a namespaced build take an unscoped lens its key fully describes", () => {
+  it("takes lenses its keys fully describe, and package specifiers, self-reference included", () => {
     const keyed = view("keyedOf(address owner) returns (Position)").using({ Position, vault: vaultAbi })`
       return Position(vault.balanceOf(owner), 0);
     `;
-    expect(buildIn({ keyed }).keyed).not.toHaveProperty("namespace");
+    expect(Object.keys(publish({ keyed, publishedAdaptersOf }))).toEqual(["keyed", "publishedAdaptersOf"]);
   });
 
-  it("refuses an unscoped lens that reaches a relative contract(), itself or through a child, at its line", () => {
+  it("refuses a lens that reaches a relative contract(), as a slot, a substitution, a .from() struct or through a child", () => {
     const slot = view("slotOf(address owner) returns (uint256)").using({ vault: Vault })`return 0;`; // slot lens
     const child = view("childOf(address v) returns (address[])").using({})`return ${Vault}(v).adapters();`;
     const parent = view("parentOf(address v) returns (uint256)").using({ child })`return child(v).length;`; // parent lens
-    const scopedChild = scoped("@acme/pkg")("scopedOf(address v) returns (address[])").using({})`
-      return ${Vault}(v).adapters();
-    `;
-    const viaScoped = view("viaOf(address v) returns (uint256)").using({ scopedChild })`return scopedChild(v).length;`;
 
-    expect(() => buildIn({ slot })).toThrow(`${at("// slot lens")}`);
-    expect(() => buildIn({ slot })).toThrow(
-      "slot reaches contract('./fixtures/author/src/contracts/IVault.sol'), whose source isn't part of its key: declare it with scoped('@acme/pkg')",
+    expect(() => publish({ slot })).toThrow(`${at("// slot lens")}`);
+    expect(() => publish({ slot })).toThrow(
+      `slot reaches contract('./fixtures/author/src/contracts/IVault.sol')${advice("@morpho-org/viem-dlc", "IVault.sol")}`,
     );
-    expect(() => buildIn({ parent })).toThrow(
+    expect(() => publish({ parent })).toThrow(
       new RegExp(
         `^${at("// parent lens").replace(/\./g, "\\.")}\\d+: parent reaches contract\\('\\./fixtures/author/src/contracts/IVault\\.sol'\\)`,
       ),
     );
-    // A scoped child keys its own contract().
-    expect(buildIn({ viaScoped }).viaScoped).toMatchObject({ slots: [] });
-  });
-
-  it("refuses a lens of another namespace in a namespaced build", () => {
-    const other = scoped("@other/pkg")("otherOf(uint256 x) returns (uint256)").using({})`return x;`; // other lens
-
-    expect(() => buildIn({ other })).toThrow(`${at("// other lens")}`);
-    expect(() => buildIn({ other })).toThrow(
-      "other is scoped to @other/pkg, and this build's namespace is @acme/pkg: declare it with scoped('@acme/pkg')",
+    // marketOf's structs are .from() the fixture's IMarkets, a relative contract() in the lens-author package.
+    expect(() => publish({ marketOf })).toThrow(
+      `marketOf reaches contract('./contracts/IMarkets.sol')${advice("lens-author", "IMarkets.sol")}`,
     );
   });
 
-  it("finds a package-specifier contract() in node_modules, and lets a namespaced build take it unscoped", () => {
+  it.each([
+    ["an absolute path", path.resolve("test/solidity/fixtures/author/src/contracts/IVault.sol")],
+    ["a file: URL", pathToFileURL(path.resolve("test/solidity/fixtures/author/src/contracts/IVault.sol")).href],
+    ["a # import", "#contracts/IVault.sol"],
+  ])("refuses %s", (_, given) => {
+    const IVaultAt = contract(given, "IVault");
+    const at = view("atOf(address v) returns (address[])").using({})`return ${IVaultAt}(v).adapters();`;
+    expect(() => publish({ at })).toThrow(
+      `at reaches contract('${given}')${advice("@morpho-org/viem-dlc", "IVault.sol")}`,
+    );
+  });
+
+  it("finds a package-specifier contract() in node_modules", () => {
     const dir = path.resolve("test/solidity/node_modules/@acme/sol");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
@@ -719,35 +715,17 @@ describe("namespaces", () => {
     try {
       const IThing = contract("@acme/sol/IThing.sol");
       const sizeOf = view("sizeOf(address thing) returns (uint256)").using({})`return ${IThing}(thing).size();`;
-      expect(buildIn({ sizeOf }).sizeOf).toMatchObject({ slots: [] });
+      expect(publish({ sizeOf }).sizeOf).toMatchObject({ slots: [] });
     } finally {
       fs.rmSync(path.resolve("test/solidity/node_modules"), { recursive: true, force: true });
     }
   });
 
-  it("answers a scoped lens only from its own package's registry, however alike the sources", async () => {
-    const acme = answerIn(scoped("@acme/pkg"));
-    const other = answerIn(scoped("@other/pkg"));
-    const built = buildNamespace({ answerOf: acme }, `${OUT_DIR}-acme`, { namespace: "@acme/pkg" });
-    buildNamespace({ answerOf: other }, `${OUT_DIR}-other`, { namespace: "@other/pkg" });
-    const [acmeLenses, otherLenses] = [await registryOf(`${OUT_DIR}-acme`), await registryOf(`${OUT_DIR}-other`)];
-
-    expect(built.answerOf).toMatchObject({ namespace: "@acme/pkg" });
-    expect(Object.values(acmeLenses)).toEqual([built.answerOf]);
-    expect(fs.readFileSync(`${OUT_DIR}-acme/lenses.js`, "utf8")).toContain("// Namespaces: @acme/pkg.");
-    // The same Solidity, so the same code, address, label and cache blob: only the registry entry differs.
-    expect(Object.values(otherLenses)[0]!.bytecode).toBe(built.answerOf.bytecode);
-
-    const request = vi
-      .fn()
-      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[43n], []]));
-    const client = createPublicClient({ transport: custom({ request }) }).extend(
-      withLenses(acmeLenses),
-    ) as unknown as LensRegistryClient;
-    expect(await acme(client, { args: [1n] })).toEqual({ results: [43n], skipped: [] });
-    await expect(other(client, { args: [1n] })).rejects.toThrow(
-      /^@other\/pkg lens answerOf\(…\)@0x[0-9a-f]{32} isn't in this client's lenses: add @other\/pkg's lens registry with withLenses\(\.\.\.\)$/,
-    );
+  it("keys two packages' alike lenses apart by their specifiers, where relative paths would collide", () => {
+    const using = (specifier: string) =>
+      view("sizeOf(address thing) returns (uint256)").using({})`return ${contract(specifier, "IThing")}(thing).size();`;
+    expect(lensKey(sourceOf(using("@acme/a/IThing.sol"))!)).not.toBe(lensKey(sourceOf(using("@acme/b/IThing.sol"))!));
+    expect(lensKey(sourceOf(using("./IThing.sol"))!)).toBe(lensKey(sourceOf(using("./IThing.sol"))!));
   });
 });
 

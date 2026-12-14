@@ -23,7 +23,7 @@ import type { LensArtifact } from "../runtime.js";
 
 import { compile, SOLC_RANGE, structsIn, toolchain } from "./compile.js";
 import { interfaceOf } from "./interface.js";
-import { advance, caller, format, resolveContract, type Site, sitesOf } from "./site.js";
+import { advance, caller, format, packageNameOf, resolveContract, type Site, sitesOf } from "./site.js";
 
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
@@ -33,11 +33,11 @@ export type BuildOptions = {
   /** The EVM version solc targets. Defaults to "cancun", which most chains run. */
   evmVersion?: string;
   /**
-   * A package's namespace: a lens that reaches a relative or filesystem `contract()`, whose source its key
-   * can't see, must be `scoped()` to it, and a lens of another namespace is refused. Without it, lenses of
-   * any namespace build.
+   * For a build whose registry another package's client loads: every `contract()` a lens reaches must be a
+   * package specifier, since a relative path or a `#` import reads the same in every package and so can't
+   * identify the contract in a lens key.
    */
-  namespace?: string;
+  publish?: boolean;
 };
 
 /** Every generated name contains `$`, which author names cannot. */
@@ -69,25 +69,25 @@ const asConstType = (value: unknown): string =>
       : JSON.stringify(value);
 
 /**
- * A `contract()` with a relative or filesystem path that `definition` reaches, as a slot, a substitution or
- * a `.from()` struct, itself or through an unscoped child: its key can't tell that file's source from
- * another's of the same path. A package specifier names its package, and a scoped child keys its own.
+ * A `contract()` that `definition` reaches, as a slot, a substitution or a `.from()` struct, itself or
+ * through a child, whose path isn't a package specifier: its key can't tell that file from another
+ * package's of the same path.
  */
-function unkeyedContract(definition: Definition, seen = new Set<Definition>()): ContractSource | undefined {
+function unpublishableContract(definition: Definition, seen = new Set<Definition>()): ContractSource | undefined {
   if (seen.has(definition)) return undefined;
   seen.add(definition);
   const values = Object.values(definition.using);
   const contracts = [
     ...definition.substitutions,
     ...values.flatMap((value) =>
-      isContract(value) ? [value] : !isAbi(value) && isStruct(value) && value.declaredIn ? [value.declaredIn] : [],
+      isContract(value) ? [value] : isStruct(value) && value.declaredIn ? [value.declaredIn] : [],
     ),
   ];
   const own = contracts.find((contract) => !isPackagePath(contract.path));
   if (own) return own;
   for (const value of values) {
     const child = sourceOf(value);
-    const found = child?.definition.namespace === "" ? unkeyedContract(child.definition, seen) : undefined;
+    const found = child && unpublishableContract(child.definition, seen);
     if (found) return found;
   }
   return undefined;
@@ -341,7 +341,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
     check = false,
     evmVersion,
-    namespace,
+    publish = false,
   }: BuildOptions = {},
 ): { [name in keyof moduleExports]: moduleExports[name] extends ContractSource ? BuiltContract : LensArtifact } {
   const others = Object.keys(moduleExports).filter(
@@ -378,16 +378,12 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
       continue;
     }
     const source = sourceOf(value)!;
-    const scope = source.definition.namespace;
-    const unkeyed = namespace !== undefined && scope === "" ? unkeyedContract(source.definition) : undefined;
-    if (namespace !== undefined && scope !== namespace && (scope !== "" || unkeyed)) {
+    const unpublishable = publish ? unpublishableContract(source.definition) : undefined;
+    if (unpublishable) {
       const site = caller(source.definition.stack);
+      const owner = packageNameOf(caller(unpublishable.stack)?.file ?? process.cwd()) ?? "<this package>";
       throw new Error(
-        `${site ? `${format(site, process.cwd())}: ` : ""}${
-          unkeyed
-            ? `${root} reaches contract('${unkeyed.path}'), whose source isn't part of its key`
-            : `${root} is scoped to ${scope}, and this build's namespace is ${namespace}`
-        }: declare it with scoped('${namespace}')`,
+        `${site ? `${format(site, process.cwd())}: ` : ""}${root} reaches contract('${unpublishable.path}'): use a package specifier such as '${owner}/…/${path.basename(unpublishable.path)}' and export the file from package.json, e.g. "exports": { "./solidity/*.sol": "./src/solidity/*.sol" }. A relative path or a # import is the same text in every package, so it can't identify the contract in a lens key`,
       );
     }
     const { solidity, slots, bodies } = emit(root, source, outDir, cacheDir);
@@ -428,8 +424,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
     const slots = lensSlots.get(root);
     if (slots) {
-      const scope = sourceOf(moduleExports[root])!.definition.namespace;
-      const artifact: LensArtifact = { abi, bytecode, slots, ...(scope && { namespace: scope }) };
+      const artifact: LensArtifact = { abi, bytecode, slots };
       artifacts[root] = artifact;
       const key = lensKey(sourceOf(moduleExports[root])!);
       const known = registry.get(key);
@@ -458,7 +453,6 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     [
       header,
       "// Each lens's artifact by its key: extend a client with it, client.extend(withLenses(lenses)).",
-      `// Namespaces: ${[...new Set([...registry.values()].map(({ artifact }) => artifact.namespace ?? '""'))].join(", ") || "none"}.`,
       "export const lenses = {",
       ...[...registry].map(
         ([key, { roots, artifact }]) =>
