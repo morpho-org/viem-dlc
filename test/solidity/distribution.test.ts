@@ -43,7 +43,7 @@ import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
 import { withLenses } from "@morpho-org/viem-dlc/solidity";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { balancesOf, marketOf, positionOf, splitOf } from "lens-author";
+import { balancesOf, doubleShares, marketOf, positionOf, splitOf } from "lens-author";
 import { MockVault } from "lens-author/contracts";
 import { lenses } from "lens-author/lenses";
 
@@ -81,7 +81,8 @@ positionOf(client, { args: [1n], contracts: { vault } });
 positionOf(plain, { args: [owner], contracts: { vault } });
 }
 const [position] = one.results;
-console.log(JSON.stringify({ shares: String(position?.shares), assets: String(position?.assets), batch: results.length, skipped }));
+const doubled = await doubleShares(client, vault, [owner]);
+console.log(JSON.stringify({ shares: String(position?.shares), assets: String(position?.assets), batch: results.length, skipped, doubled: String(doubled.get(owner)) }));
 `;
 
 it("type-checks a clean author checkout before any build, and packs readers that run without its sources or solc", async () => {
@@ -90,7 +91,7 @@ it("type-checks a clean author checkout before any build, and packs readers that
 
   const author = copyAuthorFixture(path.join(root, "author"));
   install(author, "@morpho-org/viem-dlc", libraryTarball);
-  link(author, "viem", "valibot", "solc");
+  link(author, "viem", "valibot", "solc", "oxc-parser");
   // Stock TS7 checks src/checks.ts against the lenses' sources, with nothing generated.
   expect(fs.existsSync(path.join(author, "generated"))).toBe(false);
   run(TSC, ["--project", author], author);
@@ -132,7 +133,7 @@ it("type-checks a clean author checkout before any build, and packs readers that
     const owner = pad(toHex(7), { size: 20 });
     await anvil.writeVault(vault, "setBalances", [[owner], [3n]]);
     const output = run(process.execPath, ["index.ts", anvil.url, vault, owner], consumer);
-    expect(JSON.parse(output)).toEqual({ shares: "3", assets: "12", batch: 2, skipped: [] });
+    expect(JSON.parse(output)).toEqual({ shares: "3", assets: "12", batch: 2, skipped: [], doubled: "6" });
   } finally {
     anvil.stop();
   }

@@ -35,8 +35,25 @@ it.each(["src/solidity/index.ts", "dist/solidity/index.js"])("%s imports neither
   expect(modules).toContain(entry.replace("index", "runtime"));
   expect(modules.filter((file) => file.includes("solidity/build"))).toEqual([]);
   expect(packages).not.toContain("solc");
+  expect(packages).not.toContain("oxc-parser");
   expect(packages.filter((name) => /^(node:)?(fs|module|path|url)$/.test(name))).toEqual([]);
   for (const file of modules) expect(fs.readFileSync(path.join(REPOSITORY, file), "utf8")).not.toContain("import.meta");
   // Built JavaScript keeps only runtime imports: viem is all the runtime entry needs.
   if (entry.startsWith("dist")) expect(packages).toEqual(["viem", "viem/actions"]);
+});
+
+it.each([
+  "src/solidity/index.ts",
+  "src/solidity/build/index.ts",
+  "dist/solidity/index.js",
+  "dist/solidity/build/index.js",
+])("%s doesn't reach the lint entry", (entry) => {
+  expect(reach(entry).modules.filter((file) => file.includes("lint/"))).toEqual([]);
+});
+
+it.each(["src/lint/index.ts", "dist/lint/index.js"])("%s imports no package and nothing of the build", (entry) => {
+  const { modules, packages } = reach(entry);
+
+  expect(packages).toEqual([]);
+  expect(modules.filter((file) => file.includes("solidity/"))).toEqual([]);
 });

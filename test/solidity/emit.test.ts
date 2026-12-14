@@ -24,22 +24,20 @@ import {
 import { lensKey, sourceOf } from "../../src/solidity/lens.js";
 
 import { tokenAbi, vaultAbi } from "./fixtures/author/src/abis.ts";
+import { flowOf, IMarkets, marketOf } from "./fixtures/author/src/markets.ts";
+import { publishedAdaptersOf } from "./fixtures/author/src/published.ts";
 import {
   adaptersOf,
   balancesOf,
-  flowOf,
-  IMarkets,
   IVault,
   legsOf,
   MockVault,
-  marketOf,
   positionOf,
   sharesOf,
   splitOf,
   timelockOf,
-} from "./fixtures/author/src/lenses.ts";
-import { publishedAdaptersOf } from "./fixtures/author/src/published.ts";
-import { TSC } from "./helpers/author.js";
+} from "./fixtures/author/src/vaults.ts";
+import { AUTHOR_LENS_MODULES, linkAuthorRuntime, TSC } from "./helpers/author.js";
 
 const OUT_DIR = "test/solidity/.generated/emit";
 /** The fixture's lenses build into `OUT_DIR`, and this file's into `LOCAL_OUT_DIR`: a build takes one module's. */
@@ -632,24 +630,29 @@ describe("what builds and what doesn't", () => {
 
 describe("buildLenses", () => {
   const outDir = `${OUT_DIR}-module`;
-  const module = new URL("./fixtures/author/src/lenses.ts", import.meta.url);
+  linkAuthorRuntime();
 
-  it("builds the module it imports, re-exports from several files included", async () => {
+  it("builds the lenses and contracts the modules it includes define, by file or glob, and checks them", async () => {
     fs.rmSync(outDir, { recursive: true, force: true });
-    const artifacts = await buildLenses(module, outDir);
+    const artifacts = await buildLenses({ include: AUTHOR_LENS_MODULES, outDir });
 
-    // The barrel re-exports lenses from markets.ts and vaults.ts.
     expect(Object.keys(artifacts)).toEqual(
-      expect.arrayContaining(["marketOf", "MockMarkets", "sharesOf", "MockVault"]),
+      expect.arrayContaining(["marketOf", "MockMarkets", "sharesOf", "MockVault", "doubleSharesOf"]),
     );
     expect(fs.readFileSync(`${outDir}/index.js`, "utf8")).toMatch(
       /^\/\/ buildLenses files: \[.*"lenses\.js","lenses\.d\.ts"\]$/m,
     );
-    expect(fs.existsSync(`${outDir}/source.d.cts`)).toBe(false);
-    await expect(buildLenses(fileURLToPath(module), outDir, { check: true })).resolves.toEqual(artifacts);
+    const glob = "test/solidity/fixtures/author/src/{markets,vaults,portfolio}.ts";
+    await expect(buildLenses({ include: [glob], outDir, check: true })).resolves.toEqual(artifacts);
     fs.writeFileSync(`${outDir}/lenses.d.ts`, "export {};\n");
-    await expect(buildLenses(module, outDir, { check: true })).rejects.toThrow(
+    await expect(buildLenses({ include: AUTHOR_LENS_MODULES, outDir, check: true })).rejects.toThrow(
       `the lenses in ${outDir} are out of date; build them again:\n  stale: ${outDir}/lenses.d.ts`,
+    );
+  });
+
+  it("refuses a directory whose modules write view() where the build can't see it", async () => {
+    await expect(buildLenses({ include: ["test/solidity/fixtures/author/src"], outDir, check: true })).rejects.toThrow(
+      /^test\/solidity\/fixtures\/author\/src\/checks\.ts:\d+:\d+: a lens is an exported top-level const whose value is a view\(…\) chain, and this view\(\) isn't one: the build can't see it$/,
     );
   });
 });
@@ -1132,19 +1135,19 @@ it("lets an export be named like what the generated modules import", async () =>
     { encoding: "utf8", stdio: "pipe" },
   );
   expect(keys.trim()).toBe("Hex");
-  // Type-checks the generated declarations themselves, against the built package.
-  for (const declarations of ["index.d.ts", "lenses.d.ts"])
-    execFileSync(TSC, [
-      "--ignoreConfig",
-      "--noEmit",
-      "--strict",
-      "--module",
-      "nodenext",
-      "--types",
-      "node",
-      path.resolve(outDir, declarations),
-    ]);
-});
+  // Type-checks the generated declarations themselves, against the built package, in one compiler run.
+  execFileSync(TSC, [
+    "--ignoreConfig",
+    "--noEmit",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--types",
+    "node",
+    path.resolve(outDir, "index.d.ts"),
+    path.resolve(outDir, "lenses.d.ts"),
+  ]);
+}, 30_000);
 
 it("compiles for the EVM version asked, keyed in the cache", () => {
   const cancun = buildNamespace({ sharesOf: shares }, `${OUT_DIR}-cancun`).sharesOf.bytecode;
