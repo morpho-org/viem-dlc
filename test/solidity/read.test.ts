@@ -155,6 +155,31 @@ it("labels a built lens with its function and code hash, the same whatever contr
   expect(labels).toEqual([label, label]);
 });
 
+it("keys a built lens's cache by its own label and address unless the caller names the blob", async () => {
+  const policies: { cache: { blobKey: string; ttl: number } }[] = [];
+  for (const [vault, cache] of [
+    [bob, { ttl: 60_000 }],
+    [alice, { ttl: 60_000 }],
+    [bob, { ttl: 60_000, blobKey: "shares" }],
+  ] as const) {
+    const request = vi
+      .fn()
+      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+    const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+
+    await built.sharesOf(client, { args: [bob], contracts: { vault }, cache, label: "vault-shares" });
+
+    policies.push(sentPolicy(request));
+  }
+
+  const label = `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}`;
+  const [first, second, named] = policies.map((policy) => policy.cache);
+  expect(first?.blobKey).toMatch(new RegExp(`^${label}/0x[0-9a-fA-F]{40}$`));
+  expect(second?.blobKey).toMatch(new RegExp(`^${label}/0x[0-9a-fA-F]{40}$`));
+  expect(first?.blobKey).not.toBe(second?.blobKey);
+  expect(named).toEqual({ ttl: 60_000, blobKey: "shares" });
+});
+
 describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   let anvil: Awaited<ReturnType<typeof startAnvil>>;
   let vaultA: Address;
