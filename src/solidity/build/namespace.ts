@@ -6,13 +6,16 @@ import type { Abi } from "viem";
 import {
   type BuiltContract,
   baseTypeOf,
+  type ComposableLens,
   type ContractSource,
   type Definition,
   isContract,
   isElementary,
+  isPackagePath,
   isStruct,
-  type LensSource,
+  lensKey,
   type Rename,
+  type Source,
   type Struct,
   type StructField,
   sourceOf,
@@ -21,7 +24,7 @@ import type { LensArtifact } from "../runtime.js";
 
 import { compile, SOLC_RANGE, structsIn, toolchain } from "./compile.js";
 import { interfaceOf } from "./interface.js";
-import { advance, format, resolveContract, type Site, sitesOf } from "./site.js";
+import { advance, caller, format, packageNameOf, resolveContract, type Site, sitesOf } from "./site.js";
 
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
@@ -30,6 +33,12 @@ export type BuildOptions = {
   check?: boolean;
   /** The EVM version solc targets. Defaults to "cancun", which most chains run. */
   evmVersion?: string;
+  /**
+   * For a build whose registry another package's client loads: every `contract()` a lens reaches must be a
+   * package specifier, since a relative path or a `#` import reads the same in every package and so can't
+   * identify the contract in a lens key.
+   */
+  publish?: boolean;
 };
 
 /** Every generated name contains `$`, which author names cannot. */
@@ -60,13 +69,33 @@ const asConstType = (value: unknown): string =>
           .join("; ")} }`
       : JSON.stringify(value);
 
+/**
+ * A `contract()` that `definition` reaches, as a slot, a substitution or a `.from()` struct, itself or
+ * through a child, whose path isn't a package specifier: its key can't tell that file from another
+ * package's of the same path.
+ */
+function unpublishableContract(definition: Definition, seen = new Set<Definition>()): ContractSource | undefined {
+  if (seen.has(definition)) return undefined;
+  seen.add(definition);
+  const values = Object.values(definition.using);
+  const contracts = [
+    ...definition.substitutions,
+    ...values.flatMap((value) =>
+      isContract(value) ? [value] : isStruct(value) && value.declaredIn ? [value.declaredIn] : [],
+    ),
+  ];
+  const own = contracts.find((contract) => !isPackagePath(contract.path));
+  if (own) return own;
+  for (const value of values) {
+    const child = sourceOf(value);
+    const found = child && unpublishableContract(child.definition, seen);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
-function emit(
-  name: string,
-  rootSource: { definition: Definition; renames: readonly Rename[] },
-  outDir: string,
-  cacheDir: string,
-) {
+function emit(name: string, rootSource: Source, outDir: string, cacheDir: string) {
   const lensError = (message: string) => new Error(`${name}: ${message}`);
   /** Each slot's name after `renames`, applied in order; each rename may only name slots it sees. */
   const applyRenames = (
@@ -137,9 +166,7 @@ function emit(
       if (isAbi(value) || isContract(value) || isStruct(value)) continue;
       const child = sourceOf(value);
       if (!child)
-        throw lensError(
-          `.using({ ${alias} }) in ${signature} is neither an ABI, a contract nor a source lens. Compose source lenses, not #lenses.`,
-        );
+        throw lensError(`.using({ ${alias} }) in ${signature} is neither an ABI, a contract, a struct nor a lens`);
       const childSlots = collectSlots(child.definition, [...trail, alias]);
       const names = applyRenames(
         childSlots.keys(),
@@ -295,24 +322,23 @@ function emit(
 
 /**
  * Builds the lenses `moduleExports` exports into `outDir`, `moduleExports` being a module namespace: every export
- * must be a lens or a contract, and each is a root. With `moduleFile`, the module's file, it also writes
- * `source.d.cts`, which maps that module to its built types. `buildLenses` imports the module and calls
- * this; tests call it with ad hoc namespaces. Per root it writes a readable `<name>.sol` and its compiled
- * `<name>.json`, and for all of them an `index.js` and `index.d.ts` to point `#lenses` at. It
- * removes the files the last build wrote for lenses that are gone.
+ * must be a lens or a contract, and each is a root. `buildLenses` imports the module and calls this; tests call
+ * it with ad hoc namespaces. Per root it writes a readable `<name>.sol` and its compiled `<name>.json`; for the
+ * lenses, a registry `lenses.js` and `lenses.d.ts` of each artifact by its key, for `withLenses`; and for the
+ * contracts, an `index.js` and `index.d.ts`. It removes the files the last build wrote for roots that are gone.
  *
  * With `check`, it writes nothing to `outDir`: it compares what it would write with what is
  * there, and throws listing the files that are stale, missing or left from a removed lens.
  */
-export function buildNamespace<const moduleExports extends Readonly<Record<string, LensSource | ContractSource>>>(
+export function buildNamespace<const moduleExports extends Readonly<Record<string, ComposableLens | ContractSource>>>(
   moduleExports: moduleExports,
   outDir: string,
   {
     cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
     check = false,
     evmVersion,
+    publish = false,
   }: BuildOptions = {},
-  moduleFile?: string,
 ): { [name in keyof moduleExports]: moduleExports[name] extends ContractSource ? BuiltContract : LensArtifact } {
   const others = Object.keys(moduleExports).filter(
     (name) => !sourceOf(moduleExports[name]) && !isContract(moduleExports[name]),
@@ -337,7 +363,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
   const sources: Record<string, string> = {};
   const targets: { root: string; file: string; name: string }[] = [];
   const units = new Map<string, { root: string; bodies: ReturnType<typeof emit>["bodies"] }>();
-  const lensSlots = new Map<string, readonly string[]>();
+  const lensRoots = new Map<string, { source: Source; slots: readonly string[] }>();
   for (const [root, value] of Object.entries(moduleExports)) {
     if (root === "default") throw new Error("default: export each lens by name");
     if (isContract(value)) {
@@ -347,7 +373,16 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
       targets.push({ root, file, name });
       continue;
     }
-    const { solidity, slots, bodies } = emit(root, sourceOf(value)!, outDir, cacheDir);
+    const source = sourceOf(value)!;
+    const unpublishable = publish ? unpublishableContract(source.definition) : undefined;
+    if (unpublishable) {
+      const site = caller(source.definition.stack);
+      const owner = packageNameOf(caller(unpublishable.stack)?.file ?? process.cwd()) ?? "<this package>";
+      throw new Error(
+        `${site ? `${format(site, process.cwd())}: ` : ""}${root} reaches contract('${unpublishable.path}'): use a package specifier such as '${owner}/…/${path.basename(unpublishable.path)}' and export the file from package.json, e.g. "exports": { "./solidity/*.sol": "./src/solidity/*.sol" }. A relative path or a # import is the same text in every package, so it can't identify the contract in a lens key`,
+      );
+    }
+    const { solidity, slots, bodies } = emit(root, source, outDir, cacheDir);
     const file = path.resolve(outDir, `${root}.sol`);
     files.set(`${root}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
@@ -355,7 +390,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     sources[file] = solidity;
     targets.push({ root, file, name: LENS_CONTRACT });
     units.set(file, { root, bodies });
-    lensSlots.set(root, slots);
+    lensRoots.set(root, { source, slots });
   }
 
   const result = compile(sources, targets, { cacheDir, evmVersion });
@@ -380,16 +415,21 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
   const artifacts: Record<string, LensArtifact | BuiltContract> = {};
   const dtsDeclarations: string[] = [];
   const jsExports: string[] = [];
+  const registry = new Map<string, { roots: string[]; artifact: LensArtifact }>();
   for (const { root, file, name } of targets) {
     const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
-    const slots = lensSlots.get(root);
-    if (slots) {
-      artifacts[root] = { abi, bytecode, slots };
-      const slotUnion = slots.map((slot) => JSON.stringify(slot)).join(" | ") || "never";
-      dtsDeclarations.push(
-        `export declare const ${root}: $Lens<${asConstType(abi.find((item) => item.type === "function"))}, ${slotUnion}>;`,
-      );
-      jsExports.push(`export const ${root} = $lensFromArtifact(${JSON.stringify(artifacts[root])});`);
+    const lens = lensRoots.get(root);
+    if (lens) {
+      const artifact: LensArtifact = { abi, bytecode, slots: lens.slots };
+      artifacts[root] = artifact;
+      const key = lensKey(lens.source);
+      const known = registry.get(key);
+      if (known && JSON.stringify(known.artifact) !== JSON.stringify(artifact))
+        throw new Error(
+          `${known.roots[0]} and ${root} have one source, so one key, but compile differently: their contract() paths name different files. Change one of them`,
+        );
+      if (known) known.roots.push(root);
+      else registry.set(key, { roots: [root], artifact });
     } else {
       artifacts[root] = { abi, bytecode, deployedBytecode };
       dtsDeclarations.push(
@@ -404,49 +444,35 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
   };
 
   const header = "// Generated by buildLenses. Do not edit.";
-  if (moduleFile !== undefined) {
-    const relative = path
-      .relative(outDir, moduleFile)
-      .split(path.sep)
-      .join("/")
-      .replace(/\.([mc]?)tsx?$/, ".$1js");
-    files.set(
-      "source.d.cts",
-      [
-        header,
-        "// What #lenses is under the lens-source condition: the built types of the lenses module, before any build.",
-        `import type { Built as $Built } from "${RUNTIME_PACKAGE}" with { "resolution-mode": "import" };`,
-        "",
-        `import type * as lenses from "${relative.startsWith(".") ? relative : `./${relative}`}" with { "resolution-mode": "import" };`,
-        "",
-        "declare const built: $Built<typeof lenses>;",
-        "export = built;",
-        "",
-      ].join("\n"),
-    );
-  }
+  files.set(
+    "lenses.js",
+    [
+      header,
+      "// Each lens's artifact by its key: extend a client with it, client.extend(withLenses(lenses)).",
+      "export const lenses = {",
+      ...[...registry].map(
+        ([key, { roots, artifact }]) =>
+          `  // ${roots.join(", ")}\n  ${JSON.stringify(key)}: ${JSON.stringify(artifact)},`,
+      ),
+      "};",
+      "",
+    ].join("\n"),
+  );
+  files.set(
+    "lenses.d.ts",
+    [
+      header,
+      `import type { LensRegistry } from "${RUNTIME_PACKAGE}";`,
+      "",
+      "export declare const lenses: LensRegistry;",
+      "",
+    ].join("\n"),
+  );
   files.set(
     "index.js",
-    [
-      header,
-      `${FILE_LIST_PREFIX}${JSON.stringify([...files.keys()])}`,
-      `import { lensFromArtifact as $lensFromArtifact } from "${RUNTIME_PACKAGE}";`,
-      "",
-      ...jsExports,
-      "",
-    ].join("\n"),
+    [header, `${FILE_LIST_PREFIX}${JSON.stringify([...files.keys()])}`, "", ...jsExports, ""].join("\n"),
   );
-  files.set(
-    "index.d.ts",
-    [
-      header,
-      'import type { Hex as $Hex } from "viem";',
-      `import type { Lens as $Lens } from "${RUNTIME_PACKAGE}";`,
-      "",
-      ...dtsDeclarations,
-      "",
-    ].join("\n"),
-  );
+  files.set("index.d.ts", [header, 'import type { Hex as $Hex } from "viem";', "", ...dtsDeclarations, ""].join("\n"));
 
   const extra = previous
     .filter((name) => !files.has(name))

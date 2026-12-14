@@ -62,7 +62,7 @@ export type LensBatchOptions = Omit<BatchOptions, "gas"> & {
   gas?: LensGas | { byChain: Readonly<Record<number, LensGas>>; default?: LensGas };
 };
 
-/** A lens's answer: what `readLens` and every `#lenses` action return. */
+/** A lens's answer: what `readLens` and every Solidity lens return. */
 export type LensPage<result> = { results: readonly result[]; skipped: readonly number[] };
 
 export type MapLensResultsOptions<item, result, mapKey, mapValue> = {
@@ -184,7 +184,7 @@ export async function readLens(
 }
 
 /**
- * Rejoins a lens page (`{ results, skipped }` from `readLens` or a `#lenses` action) to the `args` it
+ * Rejoins a lens page (`{ results, skipped }` from `readLens` or a Solidity lens) to the `args` it
  * read, as a `Map` from `key(item)` to `value(item, result)`, or to the result itself.
  */
 export function mapLensResults<item, result, mapKey>(

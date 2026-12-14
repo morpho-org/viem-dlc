@@ -2,18 +2,20 @@
   "name": "lens-author",
   "version": "1.0.0",
   "type": "module",
-  "imports": {
-    "#lenses": {
-      "lens-source": "./generated/source.d.cts",
-      "types": "./generated/index.d.ts",
-      "default": "./generated/index.js"
-    }
-  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./contracts": {
+      "types": "./generated/index.d.ts",
+      "default": "./generated/index.js"
+    },
+    "./lenses": {
+      "types": "./generated/lenses.d.ts",
+      "default": "./generated/lenses.js"
+    },
+    "./contracts/*.sol": "./src/contracts/*.sol"
   },
   "files": [
     "dist",

@@ -1,13 +1,14 @@
 import type { Abi, AbiFunction, Address, Hex } from "viem";
 import { concat, encodeDeployData, getContractAddress, keccak256, zeroHash } from "viem";
 
-import { type LensClient, readLens } from "../actions/read-lens.js";
+import { type LensClient, type ReadLensReturnType, readLens } from "../actions/read-lens.js";
 
-import type { Lens, LensParameters } from "./lens.js";
+import type { LensParameters, LensRegistry } from "./lens.js";
 
 /** The deterministic deployment proxy: `salt || initcode` in, CREATE2 out. Most chains carry it. */
 export const DETERMINISTIC_DEPLOYMENT_PROXY: Address = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
 
+/** A compiled lens, as the build writes it into the registry. */
 export type LensArtifact = {
   abi: Abi;
   bytecode: Hex;
@@ -15,21 +16,27 @@ export type LensArtifact = {
   slots: readonly string[];
 };
 
+type ArtifactRead = (
+  client: LensClient,
+  parameters: LensParameters<AbiFunction, string>,
+) => Promise<ReadLensReturnType<Abi, string>>;
+
+const reads = new WeakMap<LensArtifact, ArtifactRead>();
+
 /**
- * A built lens: binding the `contracts` appends their addresses to the compiled creation bytecode,
- * and the items go through `readLens`, labelled `<function>@<code hash>` with the caller's `label`
- * appended after a colon; a `cache` without a `blobKey` gets `<function>@<code hash>/<lens address>`. Emitted by `buildLenses`; call it yourself only with an artifact it produced.
+ * Reads a compiled lens: binding the `contracts` appends their addresses to its creation bytecode, and the
+ * items go through `readLens`, labelled `<function>@<code hash>` with the caller's `label` appended after a
+ * colon; a `cache` without a `blobKey` gets `<function>@<code hash>/<lens address>`. One per artifact.
  */
-export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
+export function lensFromArtifact(artifact: LensArtifact): ArtifactRead {
+  const known = reads.get(artifact);
+  if (known) return known;
+  const { abi, bytecode, slots } = artifact;
   const abiFunction = abi.find((item) => item.type === "function");
-  if (!abiFunction)
-    throw new Error("lensFromArtifact: the artifact declares no function; pass an artifact buildLenses wrote");
+  if (!abiFunction) throw new Error("lensFromArtifact: the artifact declares no function; pass one the build wrote");
   const functionName = abiFunction.name;
   let ownLabel: string | undefined;
-  return async (
-    client: LensClient,
-    { contracts, label, cache, ...parameters }: LensParameters<AbiFunction, string>,
-  ) => {
+  const read: ArtifactRead = async (client, { contracts, label, cache, ...parameters }) => {
     const missing = slots.find((slot) => contracts?.[slot] === undefined);
     if (missing !== undefined) throw new Error(`${functionName}: contracts.${missing} is missing`);
     ownLabel ??= `${functionName}@${keccak256(bytecode).slice(2, 10)}`;
@@ -50,5 +57,31 @@ export function lensFromArtifact({ abi, bytecode, slots }: LensArtifact): Lens {
       factory: DETERMINISTIC_DEPLOYMENT_PROXY,
       factoryData: concat([zeroHash, initcode]),
     });
+  };
+  reads.set(artifact, read);
+  return read;
+}
+
+/**
+ * A client decorator that gives the client lenses to call: `client.extend(withLenses(appLenses, sdkLenses))`.
+ * It merges the registries, and the client's own when it has some, so several packages can each ship
+ * theirs. Two registries holding different lenses under one key throw.
+ */
+export function withLenses(...registries: readonly LensRegistry[]) {
+  return (client: object): { lenses: LensRegistry } => {
+    const lenses: Record<string, LensArtifact> = {};
+    for (const registry of [(client as { lenses?: LensRegistry }).lenses ?? {}, ...registries])
+      for (const [key, artifact] of Object.entries(registry)) {
+        const known = lenses[key];
+        if (
+          known !== undefined &&
+          (known.bytecode !== artifact.bytecode || known.slots.join() !== artifact.slots.join())
+        )
+          throw new Error(
+            `withLenses: two registries hold different artifacts under ${key}: one lens source, built from different .sol files or with different solc settings, such as two installed versions of one package. Build them alike, or change one lens`,
+          );
+        lenses[key] = known ?? artifact;
+      }
+    return { lenses };
   };
 }
