@@ -199,8 +199,7 @@ export const isContract = (value: unknown): value is ContractSource =>
  * A contract, interface or library from a `.sol` file. `path` is relative to the calling module (or an
  * absolute path or `file:` URL string); `name` defaults to the file's basename. The file may import others
  * by relative path. Nothing is read or resolved here: the build resolves `path` against the module the
- * call is in, which it learns from the call's stack. Export it from a lenses module to get its ABI and
- * bytecode from the build.
+ * call is in, which it learns from the call's stack. Export it to get its ABI and bytecode from the build.
  */
 export function contract<const name extends string = string>(path: string, name?: name): ContractSource<name> {
   if (typeof path !== "string")

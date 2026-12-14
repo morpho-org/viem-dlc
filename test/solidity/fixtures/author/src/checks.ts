@@ -12,17 +12,17 @@ import { deployless } from "@morpho-org/viem-dlc/transports";
 import { type Address, createPublicClient, type Hex, http } from "viem";
 
 import { tokenAbi, vaultAbi } from "./abis.ts";
+import type { marketOf } from "./markets.ts";
 import {
   type adaptersOf,
   type balancesOf,
   type legsOf,
-  type marketOf,
   type nameOf,
   positionOf,
   sharesOf,
   splitOf,
   vaultOf,
-} from "./lenses.ts";
+} from "./vaults.ts";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;

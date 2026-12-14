@@ -1,6 +1,6 @@
 {
   "name": "@morpho-org/viem-dlc",
-  "version": "0.0.21",
+  "version": "0.0.22",
   "description": "A collection of flexible viem extensions with a focus on intelligent caching.",
   "license": "MIT",
   "keywords": [
@@ -104,6 +104,7 @@
   "peerDependencies": {
     "@upstash/redis": "^1.0.0",
     "@vercel/blob": "^2.3.0",
+    "oxc-parser": ">=0.162.0",
     "solc": "^0.8.24",
     "viem": "^2.43.0"
   },
@@ -112,6 +113,9 @@
       "optional": true
     },
     "@vercel/blob": {
+      "optional": true
+    },
+    "oxc-parser": {
       "optional": true
     },
     "solc": {
@@ -123,6 +127,7 @@
     "@types/node": "25.2.0",
     "@upstash/redis": "1.39.0",
     "@vercel/blob": "^2.6.1",
+    "oxc-parser": "0.162.0",
     "solc": "0.8.36",
     "tsx": "4.23.1",
     "typescript": "7.0.2",

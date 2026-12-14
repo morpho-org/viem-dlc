@@ -25,24 +25,34 @@ import { afterAll, beforeAll, describe, expect, it, type Mock, vi } from "vitest
 
 import { type LensClient, mapLensResults } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
-import { buildNamespace } from "../../src/solidity/build/namespace.js";
-import { type LensRegistry, type LensRegistryClient, view, withLenses } from "../../src/solidity/index.js";
+import { buildLenses } from "../../src/solidity/build/index.js";
+import type { buildNamespace } from "../../src/solidity/build/namespace.js";
+import { type LensRegistry, type LensRegistryClient, withLenses } from "../../src/solidity/index.js";
 import { lensKey, sourceOf } from "../../src/solidity/lens.js";
 import { DETERMINISTIC_DEPLOYMENT_PROXY, lensFromArtifact } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
 
-import * as lenses from "./fixtures/author/src/lenses.ts";
+import * as markets from "./fixtures/author/src/markets.ts";
+import { doubleSharesOf } from "./fixtures/author/src/portfolio.ts";
+import * as vaults from "./fixtures/author/src/vaults.ts";
+import { timeOf } from "./fixtures/time.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
+import { AUTHOR_LENS_MODULES, linkAuthorRuntime } from "./helpers/author.js";
 
-const artifacts = buildNamespace(lenses, "test/solidity/.generated/read");
+/** The fixture's lenses and contracts as this file imports them; the build extracts its own from the same modules. */
+const lenses = { ...markets, ...vaults, doubleSharesOf };
+linkAuthorRuntime();
+const artifacts = (await buildLenses({
+  include: AUTHOR_LENS_MODULES,
+  outDir: "test/solidity/.generated/read",
+})) as ReturnType<typeof buildNamespace<typeof lenses>>;
 /** The registry a build writes, imported by URL as an app imports its own. */
 const registryAt = async (dir: string): Promise<LensRegistry> =>
   (await import(new URL(`./.generated/${dir}/lenses.js`, import.meta.url).href)).lenses;
 const registry = await registryAt("read");
-const timeOf = view("timeOf(uint256 x) returns (uint256)").using({})`return block.timestamp + x;`;
-buildNamespace({ timeOf }, "test/solidity/.generated/time");
+await buildLenses({ include: ["test/solidity/fixtures/time.ts"], outDir: "test/solidity/.generated/time" });
 const timeLenses = await registryAt("time");
 
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });

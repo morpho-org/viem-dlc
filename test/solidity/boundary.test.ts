@@ -35,6 +35,7 @@ it.each(["src/solidity/index.ts", "dist/solidity/index.js"])("%s imports neither
   expect(modules).toContain(entry.replace("index", "runtime"));
   expect(modules.filter((file) => file.includes("solidity/build"))).toEqual([]);
   expect(packages).not.toContain("solc");
+  expect(packages).not.toContain("oxc-parser");
   expect(packages.filter((name) => /^(node:)?(fs|module|path|url)$/.test(name))).toEqual([]);
   for (const file of modules) expect(fs.readFileSync(path.join(REPOSITORY, file), "utf8")).not.toContain("import.meta");
   // Built JavaScript keeps only runtime imports: viem is all the runtime entry needs.

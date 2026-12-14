@@ -1,3 +1,3 @@
 import { buildLenses } from "@morpho-org/viem-dlc/solidity/build";
 
-await buildLenses(new URL("./src/lenses.ts", import.meta.url), "generated");
+await buildLenses({ include: ["src/markets.ts", "src/vaults.ts", "src/portfolio.ts"], outDir: "generated" });
