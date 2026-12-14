@@ -668,6 +668,10 @@ describe("publish", () => {
     buildNamespace(lenses, `${OUT_DIR}-publish`, { publish: true });
   const advice = (owner: string, file: string) =>
     `: use a package specifier such as '${owner}/…/${file}' and export the file from package.json, e.g. "exports": { "./solidity/*.sol": "./src/solidity/*.sol" }. A relative path or a # import is the same text in every package, so it can't identify the contract in a lens key`;
+  const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  /** The whole refusal: the lens's file and line, where `marker` is, then `message`. */
+  const refusal = (marker: string, message: string) =>
+    new RegExp(`^${literally(at(marker))}\\d+: ${literally(message)}$`);
 
   it("takes lenses its keys fully describe, and package specifiers, self-reference included", () => {
     const keyed = view("keyedOf(address owner) returns (Position)").using({ Position, vault: vaultAbi })`
@@ -681,15 +685,9 @@ describe("publish", () => {
     const child = view("childOf(address v) returns (address[])").using({})`return ${Vault}(v).adapters();`;
     const parent = view("parentOf(address v) returns (uint256)").using({ child })`return child(v).length;`; // parent lens
 
-    expect(() => publish({ slot })).toThrow(`${at("// slot lens")}`);
-    expect(() => publish({ slot })).toThrow(
-      `slot reaches contract('./fixtures/author/src/contracts/IVault.sol')${advice("@morpho-org/viem-dlc", "IVault.sol")}`,
-    );
-    expect(() => publish({ parent })).toThrow(
-      new RegExp(
-        `^${at("// parent lens").replace(/\./g, "\\.")}\\d+: parent reaches contract\\('\\./fixtures/author/src/contracts/IVault\\.sol'\\)`,
-      ),
-    );
+    const vault = `contract('./fixtures/author/src/contracts/IVault.sol')${advice("@morpho-org/viem-dlc", "IVault.sol")}`;
+    expect(() => publish({ slot })).toThrow(refusal("// slot lens", `slot reaches ${vault}`));
+    expect(() => publish({ parent })).toThrow(refusal("// parent lens", `parent reaches ${vault}`));
     // marketOf's structs are .from() the fixture's IMarkets, a relative contract() in the lens-author package.
     expect(() => publish({ marketOf })).toThrow(
       `marketOf reaches contract('./contracts/IMarkets.sol')${advice("lens-author", "IMarkets.sol")}`,

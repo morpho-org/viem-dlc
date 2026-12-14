@@ -15,6 +15,7 @@ import {
   isStruct,
   lensKey,
   type Rename,
+  type Source,
   type Struct,
   type StructField,
   sourceOf,
@@ -94,12 +95,7 @@ function unpublishableContract(definition: Definition, seen = new Set<Definition
 }
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
-function emit(
-  name: string,
-  rootSource: { definition: Definition; renames: readonly Rename[] },
-  outDir: string,
-  cacheDir: string,
-) {
+function emit(name: string, rootSource: Source, outDir: string, cacheDir: string) {
   const lensError = (message: string) => new Error(`${name}: ${message}`);
   /** Each slot's name after `renames`, applied in order; each rename may only name slots it sees. */
   const applyRenames = (
@@ -367,7 +363,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
   const sources: Record<string, string> = {};
   const targets: { root: string; file: string; name: string }[] = [];
   const units = new Map<string, { root: string; bodies: ReturnType<typeof emit>["bodies"] }>();
-  const lensSlots = new Map<string, readonly string[]>();
+  const lensRoots = new Map<string, { source: Source; slots: readonly string[] }>();
   for (const [root, value] of Object.entries(moduleExports)) {
     if (root === "default") throw new Error("default: export each lens by name");
     if (isContract(value)) {
@@ -394,7 +390,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     sources[file] = solidity;
     targets.push({ root, file, name: LENS_CONTRACT });
     units.set(file, { root, bodies });
-    lensSlots.set(root, slots);
+    lensRoots.set(root, { source, slots });
   }
 
   const result = compile(sources, targets, { cacheDir, evmVersion });
@@ -422,11 +418,11 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
   const registry = new Map<string, { roots: string[]; artifact: LensArtifact }>();
   for (const { root, file, name } of targets) {
     const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
-    const slots = lensSlots.get(root);
-    if (slots) {
-      const artifact: LensArtifact = { abi, bytecode, slots };
+    const lens = lensRoots.get(root);
+    if (lens) {
+      const artifact: LensArtifact = { abi, bytecode, slots: lens.slots };
       artifacts[root] = artifact;
-      const key = lensKey(sourceOf(moduleExports[root])!);
+      const key = lensKey(lens.source);
       const known = registry.get(key);
       if (known && JSON.stringify(known.artifact) !== JSON.stringify(artifact))
         throw new Error(
