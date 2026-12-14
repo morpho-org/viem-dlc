@@ -2,7 +2,16 @@
  * Lint rules for modules that define lenses, as a plain ESLint-API plugin with no runtime imports: it loads
  * in ESLint's flat config and in oxlint's `jsPlugins`.
  */
-import { type EstreeNode, lensBindings, lensFactories, localExports, unwrap } from "../internal/lens-roots.js";
+import {
+  ARRAY_MUTATORS,
+  type EstreeNode,
+  lensBindings,
+  lensFactories,
+  localExports,
+  memberRoot,
+  OBJECT_MUTATORS,
+  unwrap,
+} from "../internal/lens-roots.js";
 
 type Variable = { name: string; defs: readonly { type: string; node?: EstreeNode }[] };
 type Scope = { upper: Scope | null; set?: ReadonlyMap<string, Variable>; variables: readonly Variable[] };
@@ -26,8 +35,8 @@ export type Rule = {
 };
 
 const DOCS = "https://github.com/morpho-org/viem-dlc#lint";
-const ARRAY_MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"]);
-const OBJECT_MUTATORS = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]);
+const ARRAY_METHODS = new Set(ARRAY_MUTATORS);
+const OBJECT_FUNCTIONS = new Set(OBJECT_MUTATORS);
 const DEFAULT_ALLOW = ["server-only", "client-only"];
 
 /** The variable `name` means where `node` is, if any scope declares it. */
@@ -36,14 +45,6 @@ function resolve(context: RuleContext, node: EstreeNode, name: string): Variable
     const variable = scope.set?.get(name) ?? scope.variables.find((candidate) => candidate.name === name);
     if (variable) return variable;
   }
-  return undefined;
-}
-
-/** The identifier a member chain starts at: `abi` in `abi[0].inputs`, through casts and optional chains. */
-function chainRoot(node: EstreeNode): EstreeNode | undefined {
-  const inner = unwrap(node.type === "ChainExpression" ? (node.expression as EstreeNode) : node);
-  if (inner.type === "Identifier") return inner;
-  if (inner.type === "MemberExpression") return chainRoot(inner.object as EstreeNode);
   return undefined;
 }
 
@@ -91,7 +92,7 @@ const noMutatingImports: Rule = {
   },
   create(context) {
     const check = (node: EstreeNode, target: EstreeNode) => {
-      const root = chainRoot(target);
+      const root = memberRoot(target);
       if (!root) return;
       const name = root.name as string;
       if (resolve(context, root, name)?.defs.some((def) => def.type === "ImportBinding"))
@@ -120,10 +121,10 @@ const noMutatingImports: Rule = {
           resolve(context, object, object.name as string)?.defs.some(
             (def) => def.node?.type === "ImportNamespaceSpecifier",
           );
-        if (ARRAY_MUTATORS.has(method) && !namespace) check(node, callee.object as EstreeNode);
+        if (ARRAY_METHODS.has(method) && !namespace) check(node, callee.object as EstreeNode);
         const [first] = node.arguments as EstreeNode[];
         if (
-          OBJECT_MUTATORS.has(method) &&
+          OBJECT_FUNCTIONS.has(method) &&
           first &&
           object.type === "Identifier" &&
           object.name === "Object" &&

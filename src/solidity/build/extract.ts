@@ -8,11 +8,14 @@ import path from "node:path";
 import vm from "node:vm";
 
 import {
+  ARRAY_MUTATORS,
   type EstreeNode,
   factoryOf,
   lensBindings,
   lensFactories,
+  memberRoot,
   nameOf,
+  OBJECT_MUTATORS,
   SOLIDITY,
   TYPE_WRAPPERS,
   unwrap,
@@ -29,31 +32,10 @@ const TYPE_KEYS = new Set([
   "implements",
   "decorators",
 ]);
-const MUTATING_METHODS = new Set([
-  "push",
-  "pop",
-  "shift",
-  "unshift",
-  "splice",
-  "sort",
-  "reverse",
-  "fill",
-  "copyWithin",
-  "set",
-  "add",
-  "delete",
-  "clear",
-]);
+const MUTATING_METHODS = new Set([...ARRAY_MUTATORS, "set", "add", "delete", "clear"]);
 const MUTATING_STATICS = new Set([
-  "Object.assign",
-  "Object.defineProperty",
-  "Object.defineProperties",
-  "Object.setPrototypeOf",
-  "Object.freeze",
-  "Reflect.set",
-  "Reflect.defineProperty",
-  "Reflect.deleteProperty",
-  "Reflect.setPrototypeOf",
+  ...[...OBJECT_MUTATORS, "freeze"].map((name) => `Object.${name}`),
+  ...["set", "defineProperty", "deleteProperty", "setPrototypeOf"].map((name) => `Reflect.${name}`),
 ]);
 const IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u;
 
@@ -105,14 +87,6 @@ const childNodes = (node: Node, skipTypes = true): [string, Node][] =>
           ? [[key, value]]
           : [],
   );
-
-/** The identifier a member chain starts at: `abi` in `abi.items[0].name`. */
-function rootIdentifier(node: Node): string | undefined {
-  const inner = unwrap(node);
-  if (inner.type === "Identifier") return inner.name as string;
-  if (inner.type === "MemberExpression") return rootIdentifier(inner.object as Node);
-  return undefined;
-}
 
 const bindingNames = (pattern: Node | null | undefined, names: string[] = []): string[] => {
   if (!pattern) return names;
@@ -264,7 +238,7 @@ function scan(root: Node) {
     }
   };
   walk(root);
-  return { refs, free: refs, hazards, calls };
+  return { refs, hazards, calls };
 }
 
 /**
@@ -278,7 +252,7 @@ function mutationOf(
 ): { node: Node; name: string } | undefined {
   let found: { node: Node; name: string } | undefined;
   const hit = (node: Node, target: Node) => {
-    const name = rootIdentifier(target);
+    const name = memberRoot(target)?.name as string | undefined;
     if (!found && name !== undefined && targets.has(name)) found = { node, name };
   };
   const walk = (node: Node) => {
@@ -314,14 +288,27 @@ function mutationOf(
   return found;
 }
 
+/**
+ * A top-level statement, or one declarator of a variable statement, and what it reads. `statement` is a
+ * statement that declares nothing, which the slice always drops.
+ */
 type Unit = {
   statement: Node;
   declaration: Node;
   names: string[];
-  kind: "variable" | "function" | "class" | "enum" | "default";
+  kind: "variable" | "function" | "class" | "enum" | "default" | "statement";
 } & ReturnType<typeof scan>;
 
-type Import = { spec: string; imported: string; statement: Node };
+type ImportStatement = { statement: Node; specifiers: { local: string; imported: string }[] };
+
+/** A module's top level: its imports, its units and the bindings they declare, and its own exports. */
+type TopLevel = {
+  imports: ReadonlySet<string>;
+  importStatements: ImportStatement[];
+  units: Unit[];
+  bindings: ReadonlyMap<string, Unit>;
+  exports: ReadonlyMap<string, { local: string; statement: Node }>;
+};
 
 /** An exported lens or contract: `renamed` is a `.rename()` of an import, which may turn out not to be a lens. */
 export type Root = { name: string; kind: "view" | "renamed" | "contract"; file: string; line: number };
@@ -329,60 +316,39 @@ export type Root = { name: string; kind: "view" | "renamed" | "contract"; file: 
 /** What `extract` makes of one module: its roots, and the slice that defines them. */
 export type Extraction = { file: string; roots: Root[]; slice: string };
 
-/**
- * Slices `source`, the module at `file`, down to its exported lenses and contracts and what they read.
- * A lens is an exported top-level `const` whose initializer is a `view(…)` chain, or a `.rename()` of one;
- * every other `view()` is refused, as is what a slice can't reproduce. Returns `undefined` for a module
- * that doesn't import the lens factories.
- */
-export function extract(file: string, source: string): Extraction | undefined {
-  const program = parse(file, source);
-  const relative = path.relative(process.cwd(), file);
-  const where = (node: Node) => {
-    const before = source.slice(0, node.start).split("\n");
-    return `${relative}:${before.length}:${before.at(-1)!.length + 1}`;
-  };
-  const lineOf = (node: Node) => source.slice(0, node.start).split("\n").length;
-
-  const imports = new Map<string, Import>();
-  const importStatements: { statement: Node; specifiers: { local: string; imported: string }[] }[] = [];
+function readTopLevel(program: Node): TopLevel {
+  const imports = new Set<string>();
+  const importStatements: ImportStatement[] = [];
   const units: Unit[] = [];
   const bindings = new Map<string, Unit>();
   const exports = new Map<string, { local: string; statement: Node }>();
-  const others: { statement: Node; scanned: ReturnType<typeof scan> }[] = [];
   const addUnit = (statement: Node, declaration: Node, names: string[], kind: Unit["kind"]) => {
     const unit: Unit = { statement, declaration, names, kind, ...scan(declaration) };
     units.push(unit);
     for (const name of names) bindings.set(name, unit);
-    return unit;
+    return names;
   };
-  const declare = (statement: Node, declaration: Node): Unit | undefined => {
+  /** The names `declaration` declares as units, or `undefined` when it declares nothing that runs. */
+  const declare = (statement: Node, declaration: Node): string[] | undefined => {
     if (declaration.declare) return undefined;
+    const id = declaration.id as Node | null | undefined;
     switch (declaration.type) {
-      case "VariableDeclaration": {
-        const declared = (declaration.declarations as Node[]).map((declarator) =>
+      case "VariableDeclaration":
+        return (declaration.declarations as Node[]).flatMap((declarator) =>
           addUnit(statement, declarator, bindingNames(declarator.id as Node), "variable"),
         );
-        return { ...declared[0]!, names: declared.flatMap(({ names }) => names) };
-      }
       case "FunctionDeclaration":
       case "ClassDeclaration":
-        return declaration.id
-          ? addUnit(
-              statement,
-              declaration,
-              [(declaration.id as Node).name as string],
-              declaration.type === "ClassDeclaration" ? "class" : "function",
-            )
-          : undefined;
-      case "TSEnumDeclaration":
-      case "TSModuleDeclaration":
+        if (!id) return undefined;
         return addUnit(
           statement,
           declaration,
-          (declaration.id as Node).type === "Identifier" ? [(declaration.id as Node).name as string] : [],
-          "enum",
+          [id.name as string],
+          declaration.type === "ClassDeclaration" ? "class" : "function",
         );
+      case "TSEnumDeclaration":
+      case "TSModuleDeclaration":
+        return addUnit(statement, declaration, id?.type === "Identifier" ? [id.name as string] : [], "enum");
       default:
         return undefined;
     }
@@ -402,24 +368,20 @@ export function extract(file: string, source: string): Extraction | undefined {
                   ? "*"
                   : nameOf(specifier.imported as Node),
           }));
-        for (const { local, imported } of specifiers)
-          imports.set(local, { spec: (statement.source as Node).value as string, imported, statement });
+        for (const { local } of specifiers) imports.add(local);
         importStatements.push({ statement, specifiers });
         break;
       }
-      case "ExportNamedDeclaration": {
+      case "ExportNamedDeclaration":
         if (statement.exportKind === "type") break;
-        if (statement.declaration) {
-          for (const name of declare(statement, statement.declaration as Node)?.names ?? [])
+        if (statement.declaration)
+          for (const name of declare(statement, statement.declaration as Node) ?? [])
             exports.set(name, { local: name, statement });
-          break;
-        }
-        if (statement.source) break;
-        for (const specifier of statement.specifiers as Node[])
-          if (specifier.exportKind !== "type")
-            exports.set(nameOf(specifier.exported as Node), { local: nameOf(specifier.local as Node), statement });
+        else if (!statement.source)
+          for (const specifier of statement.specifiers as Node[])
+            if (specifier.exportKind !== "type")
+              exports.set(nameOf(specifier.exported as Node), { local: nameOf(specifier.local as Node), statement });
         break;
-      }
       case "ExportDefaultDeclaration": {
         const declaration = statement.declaration as Node;
         if (/^(FunctionDeclaration|ClassDeclaration)$/.test(declaration.type) && declaration.id)
@@ -433,96 +395,110 @@ export function extract(file: string, source: string): Extraction | undefined {
         break;
       default:
         if (!declare(statement, statement) && !/^TS(TypeAlias|Interface)Declaration$/.test(statement.type))
-          if (!statement.declare) others.push({ statement, scanned: scan(statement) });
+          if (!statement.declare) addUnit(statement, statement, [], "statement");
     }
   }
+  return { imports, importStatements, units, bindings, exports };
+}
 
-  // The lens factories as this module names them, and the bindings that are lenses.
+/**
+ * Slices `source`, the module at `file`, down to its exported lenses and contracts and what they read.
+ * A lens is an exported top-level `const` whose initializer is a `view(…)` chain, or a `.rename()` of one;
+ * every other `view()` is refused, as is what a slice can't reproduce. Returns `undefined` for a module
+ * that doesn't import the lens factories.
+ */
+export function extract(file: string, source: string): Extraction | undefined {
+  const program = parse(file, source);
   const factories = lensFactories(program.body as Node[]);
   if (factories.size === 0) return undefined;
-  const lensKinds = lensBindings(program.body as Node[], factories);
-
-  // Every view() must be the call a top-level lens binding's chain starts at.
-  const bindingCalls = new Set([...lensKinds.values()].flatMap(({ call }) => (call ? [call] : [])));
-  for (const { calls } of [...units, ...others.map(({ scanned }) => scanned)])
-    for (const { node, callee } of calls)
-      if (factoryOf(callee, factories) === "view" && !bindingCalls.has(node))
-        throw new ExtractError(
-          `${where(node)}: a lens is an exported top-level const whose value is a view(…) chain, and this view() isn't one: the build can't see it`,
-        );
-
-  /** Whether a `.rename()` binding renames, through other renames, a lens this module defines. */
-  const isLocalRename = (local: string): boolean => {
-    let node = unwrap(bindings.get(local)!.declaration.init as Node);
-    while (node.type !== "Identifier")
-      node = unwrap(
-        (node.type === "CallExpression"
-          ? node.callee
-          : node.type === "TaggedTemplateExpression"
-            ? node.tag
-            : node.object) as Node,
-      );
-    const kind = lensKinds.get(node.name as string)?.kind;
-    return kind === "view" || (kind === "renamed" && isLocalRename(node.name as string));
+  const lenses = lensBindings(program.body as Node[], factories);
+  const topLevel = readTopLevel(program);
+  const { units, bindings, exports } = topLevel;
+  const relative = path.relative(process.cwd(), file);
+  const at = (node: Node) => {
+    const before = source.slice(0, node.start).split("\n");
+    return `${relative}:${before.length}:${before.at(-1)!.length + 1}`;
   };
 
-  // The roots: exported lens and contract bindings, under their exported names.
-  const roots: Root[] = [];
-  const exportedLocals = new Set([...exports.values()].map(({ local }) => local));
-  for (const [name, { local }] of exports) {
-    const lens = lensKinds.get(local);
-    if (!lens) continue;
-    roots.push({
-      name,
-      kind:
-        lens.kind === "renamed" && !isLocalRename(local) ? "renamed" : lens.kind === "contract" ? "contract" : "view",
-      file,
-      line: lineOf(bindings.get(local)!.statement),
-    });
-  }
+  // Every view() must be the call a top-level lens binding's chain starts at.
+  const lensCalls = new Set([...lenses.values()].flatMap(({ call }) => (call ? [call] : [])));
+  for (const { calls } of units)
+    for (const { node, callee } of calls)
+      if (factoryOf(callee, factories) === "view" && !lensCalls.has(node))
+        throw new ExtractError(
+          `${at(node)}: a lens is an exported top-level const whose value is a view(…) chain, and this view() isn't one: the build can't see it`,
+        );
 
-  // What the roots read: top-level bindings and imports, transitively.
-  const kept = new Set<Unit>();
-  const keptLocals = new Set<string>();
+  const roots: Root[] = [...exports].flatMap(([name, { local }]) => {
+    const lens = lenses.get(local);
+    if (!lens) return [];
+    const line = source.slice(0, bindings.get(local)!.statement.start).split("\n").length;
+    return [{ name, kind: lens.kind, file, line }];
+  });
+  const kept = keepWhatRootsRead(topLevel, roots, at);
+  refuseHiddenLenses(topLevel, lenses, kept, at);
+  refuseDroppedChanges(topLevel, kept, at);
+  refuseDroppedGlobals(topLevel, kept, at);
+  return { file, roots, slice: emit(source, topLevel, kept, roots) };
+}
+
+type Locate = (node: Node) => string;
+type Kept = { units: ReadonlySet<Unit>; locals: ReadonlySet<string> };
+
+/** The units and the imports the roots read, transitively, refusing what a slice can't evaluate. */
+function keepWhatRootsRead({ imports, bindings, exports }: TopLevel, roots: readonly Root[], at: Locate): Kept {
+  const units = new Set<Unit>();
+  const locals = new Set<string>();
   const keep = (local: string) => {
     if (imports.has(local)) {
-      keptLocals.add(local);
+      locals.add(local);
       return;
     }
     const unit = bindings.get(local);
-    if (!unit || kept.has(unit)) return;
-    kept.add(unit);
-    for (const name of unit.names) keptLocals.add(name);
+    if (!unit || units.has(unit)) return;
+    units.add(unit);
+    for (const name of unit.names) locals.add(name);
     for (const { node, kind } of unit.hazards)
       throw new ExtractError(
-        `${where(node)}: ${kind} in ${unit.names.join(", ")}, which a lens reads; the build can't evaluate it`,
+        `${at(node)}: ${kind} in ${unit.names.join(", ")}, which a lens reads; the build can't evaluate it`,
       );
     if (unit.kind === "enum")
       throw new ExtractError(
-        `${where(unit.statement)}: ${unit.names[0]}, which a lens reads, is an enum or namespace, which Node can't strip`,
+        `${at(unit.statement)}: ${unit.names[0]}, which a lens reads, is an enum or namespace, which Node can't strip`,
       );
     for (const ref of unit.refs) if (!unit.names.includes(ref)) keep(ref);
   };
   for (const root of roots) keep(exports.get(root.name)!.local);
+  return { units, locals };
+}
 
-  for (const [name, lens] of lensKinds) {
-    if (lens.kind === "contract" || exportedLocals.has(name)) continue;
+/** Refuses a lens the build can't see: one nothing exported uses, or one called but not exported. */
+function refuseHiddenLenses(
+  { units, bindings, exports }: TopLevel,
+  lenses: ReturnType<typeof lensBindings>,
+  kept: Kept,
+  at: Locate,
+) {
+  const exported = new Set([...exports.values()].map(({ local }) => local));
+  for (const [name, lens] of lenses) {
+    if (lens.kind === "contract" || exported.has(name)) continue;
     const unit = bindings.get(name)!;
-    if (!kept.has(unit))
+    if (!kept.units.has(unit))
       throw new ExtractError(
-        `${where(unit.statement)}: lens ${name} is neither exported nor used by an exported lens, so the build can't see it: export it`,
+        `${at(unit.statement)}: lens ${name} is neither exported nor used by an exported lens, so the build can't see it: export it`,
       );
-    for (const other of [...units.filter((candidate) => candidate !== unit), ...others.map(({ scanned }) => scanned)])
-      for (const { node, callee } of other.calls)
+    for (const other of units)
+      for (const { node, callee } of other === unit ? [] : other.calls)
         if (callee.type === "Identifier" && callee.name === name)
           throw new ExtractError(
-            `${where(node)}: lens ${name} is called here but not exported, and the build builds only exported lenses: export it`,
+            `${at(node)}: lens ${name} is called here but not exported, and the build builds only exported lenses: export it`,
           );
   }
+}
 
-  // A statement the slice drops must not change what it keeps.
-  const keptBindings = new Set([...keptLocals].filter((local) => !imports.has(local)));
-  /** The local functions and bindings `refs` reach, through what each of them reads. */
+/** Refuses a statement the slice drops that uses or changes what it keeps, itself or through a function it reaches. */
+function refuseDroppedChanges({ imports, units, bindings }: TopLevel, kept: Kept, at: Locate) {
+  /** The units `refs` reach, through what each of them reads. */
   const reached = (refs: Iterable<string>) => {
     const seen = new Set<Unit>();
     const queue = [...refs];
@@ -534,94 +510,75 @@ export function extract(file: string, source: string): Extraction | undefined {
     }
     return seen;
   };
-  const refuseMutation = (statement: Node, refs: Iterable<string>, body: Node) => {
-    for (const target of [body, ...[...reached(refs)].map((unit) => unit.declaration)]) {
-      const mutation = mutationOf(target, keptLocals, target !== body);
-      if (mutation)
-        throw new ExtractError(
-          `${where(statement)}: this top-level statement changes ${mutation.name}${target === body ? "" : ` (at ${where(mutation.node)})`}, which a lens reads, and the build drops it: change ${mutation.name} where it is declared, or move the lens to a module of its own`,
-        );
-    }
-  };
-  for (const { statement, scanned } of others) {
-    const used = [...scanned.refs].find((ref) => keptBindings.has(ref));
+  for (const unit of units) {
+    if (kept.units.has(unit) || unit.kind === "function" || unit.kind === "enum") continue;
+    const { statement, declaration, refs } = unit;
+    const used =
+      unit.kind === "statement" ? [...refs].find((ref) => kept.locals.has(ref) && !imports.has(ref)) : undefined;
     if (used !== undefined)
       throw new ExtractError(
-        `${where(statement)}: this top-level statement uses ${used}, which a lens reads, and the build drops it: move it into a function, or the lens to a module of its own`,
+        `${at(statement)}: this top-level statement uses ${used}, which a lens reads, and the build drops it: move it into a function, or the lens to a module of its own`,
       );
-    refuseMutation(statement, scanned.refs, statement);
+    for (const target of [declaration, ...[...reached(refs)].map((reachedUnit) => reachedUnit.declaration)]) {
+      const mutation = mutationOf(target, kept.locals, target !== declaration);
+      if (mutation)
+        throw new ExtractError(
+          `${at(statement)}: this top-level statement changes ${mutation.name}${target === declaration ? "" : ` (at ${at(mutation.node)})`}, which a lens reads, and the build drops it: change ${mutation.name} where it is declared, or move the lens to a module of its own`,
+        );
+    }
   }
-  for (const unit of units)
-    if (!kept.has(unit) && unit.kind !== "function" && unit.kind !== "enum")
-      refuseMutation(unit.statement, unit.refs, unit.declaration);
+}
 
-  // A global a kept statement reads may come from an import the slice drops.
-  const droppedImports = importStatements
-    .filter(({ specifiers }) => !specifiers.some(({ local }) => keptLocals.has(local)))
-    .map(({ statement }) => statement);
-  if (droppedImports.length > 0)
-    for (const unit of kept)
-      for (const name of unit.free)
-        if (!bindings.has(name) && !imports.has(name) && !BUILTINS.has(name))
-          throw new ExtractError(
-            `${where(unit.statement)}: ${unit.names.join(", ")} reads the global ${name}, and the build drops ${droppedImports.map((statement) => `import "${(statement.source as Node).value as string}"`).join(", ")}, which may set it: import what the lens reads instead`,
-          );
-
-  return { file, roots, slice: emit(source, kept, keptLocals, importStatements, exports, roots) };
+/** Refuses a global a kept unit reads when the slice drops an import that may set it. */
+function refuseDroppedGlobals({ imports, importStatements, bindings }: TopLevel, kept: Kept, at: Locate) {
+  const dropped = importStatements.filter(({ specifiers }) => !specifiers.some(({ local }) => kept.locals.has(local)));
+  if (dropped.length === 0) return;
+  const named = dropped.map(({ statement }) => `import "${(statement.source as Node).value as string}"`).join(", ");
+  for (const unit of kept.units)
+    for (const name of unit.refs)
+      if (!bindings.has(name) && !imports.has(name) && !BUILTINS.has(name))
+        throw new ExtractError(
+          `${at(unit.statement)}: ${unit.names.join(", ")} reads the global ${name}, and the build drops ${named}, which may set it: import what the lens reads instead`,
+        );
 }
 
 /** The module with everything outside the slice blanked, so every kept line and column stays where it was. */
-function emit(
-  source: string,
-  kept: ReadonlySet<Unit>,
-  keptLocals: ReadonlySet<string>,
-  importStatements: readonly { statement: Node; specifiers: readonly { local: string; imported: string }[] }[],
-  exports: ReadonlyMap<string, { local: string; statement: Node }>,
-  roots: readonly Root[],
-): string {
+function emit(source: string, { importStatements, exports }: TopLevel, kept: Kept, roots: readonly Root[]): string {
   const out = source.replace(/[^\n]/g, " ").split("");
-  /** Writes `text` over `start`–`end` on the range's first line, keeping every newline where it was. */
-  const put = (start: number, end: number, text: string) => {
+  const copy = (start: number, end: number) => {
+    for (let i = start; i < end; i++) out[i] = source[i]!;
+  };
+  /** Writes one line of `text` over `start`–`end`, starting on the range's first line, which it may run past. */
+  const rewrite = (start: number, end: number, text: string) => {
     const newline = source.indexOf("\n", start);
     const lineEnd = newline < 0 || newline > end ? end : newline;
-    if (text.includes("\n")) {
-      for (let i = start; i < end; i++) out[i] = source[i] === "\n" ? "\n" : (text[i - start] ?? " ");
-      return;
-    }
-    for (let i = start; i < end; i++) if (source[i] !== "\n") out[i] = " ";
-    if (lineEnd === start) {
-      out[start] = text + (out[start] ?? "");
-      return;
-    }
     for (let i = 0; i < Math.min(text.length, lineEnd - start); i++) out[start + i] = text[i]!;
     if (text.length > lineEnd - start) out[lineEnd - 1] += text.slice(lineEnd - start);
   };
-  const statements = new Set([...kept].map((unit) => unit.statement));
-  const copy = (start: number, end: number) => put(start, end, source.slice(start, end));
+  const statements = new Set([...kept.units].map((unit) => unit.statement));
+  const keptDeclarations = new Set([...kept.units].map((unit) => unit.declaration));
   for (const statement of statements) {
     const declaration = (statement.type === "ExportNamedDeclaration" ? statement.declaration : statement) as Node;
     if (declaration.type !== "VariableDeclaration") {
       copy(statement.start, statement.end);
       continue;
     }
-    // Only the declarators a lens reads, each where it was, with the commas between kept ones.
+    // Only the declarators a lens reads, with the commas between kept ones.
     const declarators = declaration.declarations as Node[];
-    const keptDeclarators = new Set([...kept].map((unit) => unit.declaration));
-    const last = declarators.reduce((found, declarator, i) => (keptDeclarators.has(declarator) ? i : found), -1);
+    const last = declarators.reduce((found, declarator, i) => (keptDeclarations.has(declarator) ? i : found), -1);
     copy(statement.start, declarators[0]!.start);
     declarators.forEach((declarator, i) => {
-      if (!keptDeclarators.has(declarator)) return;
-      copy(declarator.start, i < last ? declarators[i + 1]!.start : declarator.end);
+      if (keptDeclarations.has(declarator))
+        copy(declarator.start, i < last ? declarators[i + 1]!.start : declarator.end);
     });
     copy(declarators.at(-1)!.end, statement.end);
   }
   for (const { statement, specifiers } of importStatements) {
-    const used = specifiers.filter(({ local }) => keptLocals.has(local));
+    const used = specifiers.filter(({ local }) => kept.locals.has(local));
     if (used.length === 0) continue;
+    const attributes = statement.attributes as Node[] | undefined;
     const from = ` from ${JSON.stringify((statement.source as Node).value)}${
-      (statement.attributes as Node[] | undefined)?.length
-        ? ` with { ${(statement.attributes as Node[]).map(({ start, end }) => source.slice(start, end)).join(", ")} }`
-        : ""
+      attributes?.length ? ` with { ${attributes.map(({ start, end }) => source.slice(start, end)).join(", ")} }` : ""
     };`;
     const clauses = used.map(({ local, imported }) =>
       imported === "default"
@@ -630,7 +587,7 @@ function emit(
           ? `import * as ${local}${from}`
           : `import { ${imported === local ? local : `${IDENTIFIER.test(imported) ? imported : JSON.stringify(imported)} as ${local}`} }${from}`,
     );
-    put(statement.start, statement.end, clauses.join(" "));
+    rewrite(statement.start, statement.end, clauses.join(" "));
   }
   // `export { … }` lists keep only the roots they name.
   const lists = new Map<Node, string[]>();
@@ -639,6 +596,6 @@ function emit(
     if (statements.has(statement)) continue;
     lists.set(statement, [...(lists.get(statement) ?? []), local === name ? name : `${local} as ${name}`]);
   }
-  for (const [statement, names] of lists) put(statement.start, statement.end, `export { ${names.join(", ")} };`);
+  for (const [statement, names] of lists) rewrite(statement.start, statement.end, `export { ${names.join(", ")} };`);
   return out.join("");
 }

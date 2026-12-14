@@ -27,6 +27,20 @@ export const unwrap = <node extends EstreeNode>(node: node): node =>
 export const nameOf = (node: EstreeNode) =>
   node.type === "Identifier" ? (node.name as string) : (node.value as string);
 
+/** Array methods that change the array they're called on. */
+export const ARRAY_MUTATORS = ["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"];
+
+/** `Object` functions that change their first argument. */
+export const OBJECT_MUTATORS = ["assign", "defineProperty", "defineProperties", "setPrototypeOf"];
+
+/** The identifier a member chain starts at: `abi` in `abi?.items[0].name`, through casts. */
+export function memberRoot(node: EstreeNode): EstreeNode | undefined {
+  const inner = unwrap(node.type === "ChainExpression" ? (node.expression as EstreeNode) : node);
+  if (inner.type === "Identifier") return inner;
+  if (inner.type === "MemberExpression") return memberRoot(inner.object as EstreeNode);
+  return undefined;
+}
+
 /** The lens factories a module imports, by local name: `view`, `struct` or `contract`, or `*` for a namespace. */
 export function lensFactories(body: readonly EstreeNode[]): Map<string, string> {
   const factories = new Map<string, string>();
@@ -62,8 +76,9 @@ export function factoryOf(callee: EstreeNode, factories: ReadonlyMap<string, str
 }
 
 /**
- * What a top-level const's value is: a `view(…)` chain, a `contract(…)`, or a `.rename()` of a lens binding
- * or an import (`renamed`, which may turn out not to be a lens); `call` is the factory call it starts at.
+ * What a top-level const's value is: a `view(…)` chain or a `.rename()` of one this module defines, a
+ * `contract(…)`, or a `.rename()` of an import (`renamed`, which may turn out not to be a lens); `call` is
+ * the factory call it starts at.
  */
 export type LensChain = { kind: "view" | "contract" | "renamed"; call?: EstreeNode };
 
@@ -104,7 +119,7 @@ export function lensBindings(
         const name = node.name as string;
         if (!renamed) return undefined;
         const kind = bindings.get(name)?.kind;
-        if (kind === "view" || kind === "renamed") return { kind: "renamed" };
+        if (kind === "view" || kind === "renamed") return { kind };
         return imports.has(name) && !factories.has(name) ? { kind: "renamed" } : undefined;
       } else return undefined;
     }
