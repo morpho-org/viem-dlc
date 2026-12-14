@@ -667,7 +667,8 @@ describe("publish", () => {
     `: use a package specifier such as '${owner}/…/${file}' and export the file from package.json, e.g. "exports": { "./solidity/*.sol": "./src/solidity/*.sol" }. A relative path or a # import is the same text in every package, so it can't identify the contract in a lens key`;
   const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   /** The whole refusal: the lens's file and line, where `marker` is, then `message`. */
-  const refusal = (marker: string, message: string) => new RegExp(`^${literally(at(marker))}\\d+: ${literally(message)}$`);
+  const refusal = (marker: string, message: string) =>
+    new RegExp(`^${literally(at(marker))}\\d+: ${literally(message)}$`);
 
   it("takes lenses its keys fully describe, and package specifiers, self-reference included", () => {
     const keyed = view("keyedOf(address owner) returns (Position)").using({ Position, vault: vaultAbi })`
