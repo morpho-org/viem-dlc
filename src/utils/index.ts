@@ -1,4 +1,5 @@
 export * from "./blocks.js";
+export * from "./coalescer.js";
 export * from "./coalescing-mutex.js";
 export * from "./errors.js";
 export * from "./hash.js";

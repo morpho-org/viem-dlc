@@ -562,6 +562,12 @@ is bounded by the request size rather than the chain's initcode cap, and falls b
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
 sending anything.
 
+The block is `blockNumber`, `blockTag`, or `blockHash` with an optional `requireCanonical`
+([EIP-1898](https://eips.ethereum.org/EIPS/eip-1898)), one of the three as in viem's `call`. A number
+or a tag reads whichever block holds that height when the node answers, so two reads either side of
+a reorg can disagree without saying so. A hash names one block, and with `requireCanonical: true` the
+node fails the read once that block has been replaced. Every chunk of the read carries the same block.
+
 `batch.gas` is one gas model, `{ fixed, item }`, or one per chain, `{ byChain: { [chainId]: gas }, default? }`,
 chosen by `client.chain.id`; a lens passes its `batch` through, so it takes either too. The other
 `policy` options pass through to the transport as they are.
@@ -597,6 +603,56 @@ bytecode and slots through the deterministic deployment proxy:
 A partial result is a **successful response**: `skipped` merges elements the lens declined
 (its per-item call reverted), elements declined client-side for size, and elements
 that ran out of gas even when retried alone. Check it if you need every element.
+
+#### Coalescing concurrent reads
+
+`readLens` sends one request per call. Code that asks for one item at a time, such as a poller that
+starts a read per subject at each block, can put `createCoalescer` in front of it so the reads started
+together share one lens read:
+
+```ts
+import { mapLensResults, readLens } from '@morpho-org/viem-dlc/actions'
+import { createCoalescer } from '@morpho-org/viem-dlc/utils'
+
+const { coalesce } = createCoalescer() // one beside the client
+
+async function consumedAt(group: Hex, block: { hash: Hash }) {
+  // The key names everything the read depends on but its items.
+  const [consumed] = await coalesce(`consumed:${block.hash}`, [group], async (groups) => {
+    const page = await readLens(client, {
+      ...commitmentLens,               // abi, address, factory, factoryData
+      functionName: 'consumed',
+      args: groups,                    // every caller's items, in call order
+      blockHash: block.hash,
+      requireCanonical: true,
+    })
+    const served = mapLensResults(groups, page, { key: (item) => item, onSkipped: 'omit' })
+    return groups.map((item) => served.get(item)) // one output per input; undefined if declined
+  })
+  if (consumed === undefined) throw new Error(`the lens declined ${group}`)
+  return consumed
+}
+
+// Started together, these are one eth_call, or as many chunks as the wire budget needs.
+await Promise.all(groups.map((group) => consumedAt(group, tip)))
+```
+
+- **The key decides what shares a read.** A batch runs once, through the `run` of the call that
+  opened it, so calls under one key must be interchangeable: put the block, and anything else that
+  differs between reads (the client, the lens, its overrides), in the key.
+- **A batch never waits on one in flight.** It is detached before its `run` starts, so a call that
+  arrives while an earlier batch is still out opens a new one and can finish first, even for the same
+  items. A stalled or abandoned RPC delays nothing after it. The exception is a read the `cache`
+  transport stores (`cache: { blobKey, ttl }`): that transport serializes requests per `blobKey`, so
+  a later read waits there for the earlier one.
+- **A failed `run` rejects every call in its batch** with the same error, is not retried, and affects
+  no other batch.
+- **`createCoalescer({ window, max })`** sets how long a batch stays open. With `window` omitted it
+  closes on the next microtask: it holds the calls made in the same tick and adds no delay. A number
+  is that many milliseconds on a timer, so `0` is the next macrotask, as in viem's
+  `batch.multicall.wait`, which also holds calls made after an `await` or from separate I/O
+  callbacks. `max` closes a batch early once it carries that many inputs; one call's inputs are never
+  split. A longer window puts more callers behind a single failure.
 
 ### `eth_call` `policy`
 
@@ -1040,8 +1096,9 @@ const { results, skipped } = await positionOf(client, {
 
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
-`deployless` or `cache` transport, and [lenses](#the-registry). `args` is always an array; one item is a single read. The other
-options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
+`deployless` or `cache` transport, and [lenses](#the-registry). `args` is always an array; one item is a
+single read. The other options are the block (`blockNumber`, `blockTag`, or `blockHash` with
+`requireCanonical`), `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
@@ -1089,6 +1146,7 @@ Exported from `@morpho-org/viem-dlc/utils`:
 - `divideBlockRange` / `mergeBlockRanges` / `halveBlockRange` — block range manipulation
 - `resolveBlockNumber` / `extractRangeFromFilter` / `isInBlockRange` — block number helpers
 - `classifyBlockRangeError` — classify RPC errors as range-related, timeout-like, or neither
+- `createCoalescer` — batches the calls that arrive within a window, never waiting on a batch in flight
 - `createCoalescingMutex` — per-resource leader/follower batching
 - `createTokenBucket` / `createRateLimit` — rate limiting primitives
 - `cyrb64Hash` — fast string hashing
