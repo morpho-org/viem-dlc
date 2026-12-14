@@ -195,12 +195,16 @@ export interface ContractSource<name extends string = string> {
   readonly stack: string;
 }
 
+/** Whether a `contract()` path is a package specifier, `@scope/pkg/I.sol`, rather than relative or on the filesystem. */
+export const isPackagePath = (path: string) => !/^(\.\.?\/|\/|[A-Za-z]:[\\/]|file:)/.test(path);
+
 export const isContract = (value: unknown): value is ContractSource =>
   typeof value === "object" && value !== null && "kind" in value && value.kind === "contract";
 
 /**
- * A contract, interface or library from a `.sol` file. `path` is relative to the calling module (or an
- * absolute path or `file:` URL string); `name` defaults to the file's basename. The file may import others
+ * A contract, interface or library from a `.sol` file. `path` is relative to the calling module, a package
+ * specifier (`@scope/pkg/I.sol`, found in `node_modules` as Solidity imports are), or an absolute path or
+ * `file:` URL string; `name` defaults to the file's basename. The file may import others
  * by relative path. Nothing is read or resolved here: the build resolves `path` against the module the
  * call is in, which it learns from the call's stack. Export it to get its ABI and bytecode from the build.
  */

@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { ContractSource, Definition } from "../lens.js";
+import { type ContractSource, type Definition, isPackagePath } from "../lens.js";
+
+import { resolveImport } from "./compile.js";
 
 export type Site = { file: string; line: number; column: number };
 
@@ -19,10 +21,17 @@ export function caller(stack: string): Site | undefined {
   return { file, line: Number(frame[2]), column: Number(frame[3]) };
 }
 
-/** The file and name a `contract()` points at, a relative path resolved against the module that called it. */
+/**
+ * The file and name a `contract()` points at: a relative path resolved against the module that called it,
+ * and a package specifier found in the `node_modules` above that module.
+ */
 export function resolveContract({ path: given, name, stack }: ContractSource): { file: string; name: string } {
-  const from = path.dirname(caller(stack)?.file ?? path.join(process.cwd(), "-"));
-  const file = given.startsWith("file:") ? fileURLToPath(given) : path.resolve(from, given);
+  const importer = caller(stack)?.file ?? path.join(process.cwd(), "-");
+  const file = given.startsWith("file:")
+    ? fileURLToPath(given)
+    : isPackagePath(given)
+      ? (resolveImport(importer, given) ?? path.join(path.dirname(importer), "node_modules", given))
+      : path.resolve(path.dirname(importer), given);
   return { file, name: name ?? path.basename(file, ".sol") };
 }
 

@@ -11,6 +11,7 @@ import {
   type Definition,
   isContract,
   isElementary,
+  isPackagePath,
   isStruct,
   lensKey,
   type Rename,
@@ -32,8 +33,9 @@ export type BuildOptions = {
   /** The EVM version solc targets. Defaults to "cancun", which most chains run. */
   evmVersion?: string;
   /**
-   * The namespace every lens must be `scoped()` to: a package's build sets it, so a lens declared with the
-   * plain `view` is refused. Without it, lenses of any namespace build.
+   * A package's namespace: a lens that reaches a relative or filesystem `contract()`, whose source its key
+   * can't see, must be `scoped()` to it, and a lens of another namespace is refused. Without it, lenses of
+   * any namespace build.
    */
   namespace?: string;
 };
@@ -65,6 +67,31 @@ const asConstType = (value: unknown): string =>
           .map(([key, field]) => `readonly ${JSON.stringify(key)}: ${asConstType(field)}`)
           .join("; ")} }`
       : JSON.stringify(value);
+
+/**
+ * A `contract()` with a relative or filesystem path that `definition` reaches, as a slot, a substitution or
+ * a `.from()` struct, itself or through an unscoped child: its key can't tell that file's source from
+ * another's of the same path. A package specifier names its package, and a scoped child keys its own.
+ */
+function unkeyedContract(definition: Definition, seen = new Set<Definition>()): ContractSource | undefined {
+  if (seen.has(definition)) return undefined;
+  seen.add(definition);
+  const values = Object.values(definition.using);
+  const contracts = [
+    ...definition.substitutions,
+    ...values.flatMap((value) =>
+      isContract(value) ? [value] : !isAbi(value) && isStruct(value) && value.declaredIn ? [value.declaredIn] : [],
+    ),
+  ];
+  const own = contracts.find((contract) => !isPackagePath(contract.path));
+  if (own) return own;
+  for (const value of values) {
+    const child = sourceOf(value);
+    const found = child?.definition.namespace === "" ? unkeyedContract(child.definition, seen) : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
 
 /** The readable Solidity of one root, the constructor's slots, and where each body landed in it. */
 function emit(
@@ -351,11 +378,16 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
       continue;
     }
     const source = sourceOf(value)!;
-    if (namespace !== undefined && source.definition.namespace !== namespace) {
+    const scope = source.definition.namespace;
+    const unkeyed = namespace !== undefined && scope === "" ? unkeyedContract(source.definition) : undefined;
+    if (namespace !== undefined && scope !== namespace && (scope !== "" || unkeyed)) {
       const site = caller(source.definition.stack);
-      const scope = source.definition.namespace;
       throw new Error(
-        `${site ? `${format(site, process.cwd())}: ` : ""}${root} is ${scope ? `scoped to ${scope}` : "unscoped"}, and this build's namespace is ${namespace}: declare it with a view from scoped("${namespace}")`,
+        `${site ? `${format(site, process.cwd())}: ` : ""}${
+          unkeyed
+            ? `${root} reaches contract('${unkeyed.path}'), whose source isn't part of its key`
+            : `${root} is scoped to ${scope}, and this build's namespace is ${namespace}`
+        }: declare it with scoped('${namespace}')`,
       );
     }
     const { solidity, slots, bodies } = emit(root, source, outDir, cacheDir);
