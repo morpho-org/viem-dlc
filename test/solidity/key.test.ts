@@ -6,6 +6,8 @@ import {
   type ComposableLens,
   contract,
   type LensRegistry,
+  type LensRegistryClient,
+  scoped,
   struct,
   view,
   withLenses,
@@ -101,6 +103,20 @@ describe("lensKey", () => {
     expect(keyOf(root("return 1;"))).not.toBe(keyOf(root("return 2;")));
   });
 
+  it("changes with the namespace scoped() gives, and keeps a child's own", () => {
+    const answer = (define: typeof view) => define("answerOf(uint256 x) returns (uint256)").using({})`return x;`;
+    const unscoped = keyOf(answer(view));
+    const acme = keyOf(answer(scoped("@acme/pkg")));
+
+    expect(acme).not.toBe(unscoped);
+    expect(keyOf(answer(scoped("@other/pkg")))).not.toBe(acme);
+    expect(keyOf(answer(scoped("@acme/pkg")))).toBe(acme);
+    const parent = (define: typeof view, child: ComposableLens<AbiFunction, string>) =>
+      define("doubleOf(uint256 x) returns (uint256)").using({ answer: child })`return answer(x) * 2;`;
+    expect(keyOf(parent(view, answer(scoped("@acme/pkg"))))).not.toBe(keyOf(parent(view, answer(view))));
+    expect(() => scoped("")).toThrow("scoped(namespace): name the package, like scoped('@acme/pkg')");
+  });
+
   it("is computed when first asked for, and not for a lens nobody calls", () => {
     const cyclic: Record<string, ComposableLens> = {};
     // Defining a lens doesn't hash it: this cycle would throw if it did.
@@ -145,10 +161,29 @@ describe("withLenses", () => {
     expect(base().extend(withLenses()).lenses).toEqual({});
   });
 
+  it("names the namespace a missing scoped lens needs, and the export a renamed lens needs", async () => {
+    const answerOf = scoped("@acme/pkg")("answerOf(uint256 x) returns (uint256)").using({})`return x;`;
+    const sharesOf = view("sharesOf(uint256 x) returns (uint256)").using({ vault: vaultAbi })`return x;`;
+    const client = base().extend(withLenses(a)) as unknown as LensRegistryClient;
+
+    await expect(answerOf(client, { args: [] })).rejects.toThrow(
+      `@acme/pkg lens answerOf(…)@${keyOf(answerOf)} isn't in this client's lenses: add @acme/pkg's lens registry with withLenses(...)`,
+    );
+    const renamed = sharesOf.rename({ vault: "source" });
+    const source = "0x0000000000000000000000000000000000000001";
+    await expect(renamed(client, { args: [], contracts: { source } })).rejects.toThrow(
+      `sharesOf(…)@${keyOf(renamed)} isn't in this client's lenses: renamed lenses are built only when exported: \`export const x = lens.rename(...)\``,
+    );
+  });
+
   it("refuses two registries holding different lenses under one key", () => {
     const clash: LensRegistry = { "0x01": artifact("0x63") };
+    const scopedClash: LensRegistry = { "0x01": { ...artifact("0x63"), namespace: "@acme/pkg" } };
+    expect(() => base().extend(withLenses(a, scopedClash))).toThrow(
+      "withLenses: two registries, from an unscoped build and @acme/pkg, hold different artifacts under 0x01",
+    );
     const message =
-      "withLenses: two registries hold different artifacts under 0x01: one lens source, built from different .sol files or with different solc settings. Build them alike, or change one lens";
+      "withLenses: two registries, from an unscoped build and an unscoped build, hold different artifacts under 0x01: one lens source, built from different .sol files or with different solc settings. Build them alike, or scope one package's lenses with scoped()";
     expect(() => base().extend(withLenses(a, clash))).toThrow(message);
     expect(() => base().extend(withLenses(a)).extend(withLenses(clash))).toThrow(message);
   });

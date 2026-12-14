@@ -1028,6 +1028,9 @@ Options:
 - `evmVersion`: the EVM version solc targets. Defaults to `"cancun"`, which most chains run; set an
   older one, such as `"paris"`, for a chain without `PUSH0` or `MCOPY`.
 - `cacheDir`: where compiles are cached.
+- `namespace`: the namespace every lens must be [`scoped()`](#namespaces) to. A package's build sets
+  it, so a lens declared with the plain `view` is refused, naming its file and line. Without it, lenses
+  of any namespace build.
 
 ### The registry
 
@@ -1036,6 +1039,7 @@ canonical source tree, computed the first time the lens is called and kept. The 
 same key for each artifact it writes. The tree, as JSON, holds:
 
 - a key format version;
+- the lens's namespace, from [`scoped()`](#namespaces), or `""`;
 - the signature, its whitespace collapsed as `view()` does;
 - the template's raw strings, exactly as written;
 - each `${}` substitution's `contract()` path, as written, and name;
@@ -1067,7 +1071,8 @@ not the transport, so it doesn't matter how the transport is wrapped (`failover`
 A lens's type requires a client with lenses and a `deployless` or `cache` transport
 (`LensRegistryClient`). Calling a lens on a client without lenses throws, saying how to add them; a
 lens its registry lacks throws `positionOf(…)@0x… isn't in this client's lenses: run the lens build,
-or extend the client with withLenses(...)`.
+or extend the client with withLenses(...)`, or for a [scoped](#namespaces) lens, which package's
+registry to add.
 
 `lenses.d.ts` never changes, so commit it (or build before type-checking) and the file that extends the
 client type-checks with nothing built. The lenses themselves need no build to type-check.
@@ -1080,6 +1085,33 @@ keeps reading the artifact compiled from the old file until the build reruns.
 A package that ships lenses ships the registry next to them, such as a `./lenses` export pointing at
 `generated/lenses.js`, and its consumers extend their clients with it. They need neither its `.sol`
 files nor solc.
+
+#### Namespaces
+
+A key can't see `.sol` files, so two packages whose lenses have the same source but `contract()` files
+that differ would share keys, and one package's registry would answer for the other's lens. **A
+published package must scope its lenses**: declare them with a `view` from `scoped`, once per module,
+and build with the same `namespace`:
+
+```ts
+import { scoped } from '@morpho-org/viem-dlc/solidity'
+
+const view = scoped('@acme/pkg')
+
+export const priceOf = view('priceOf(address token) returns (uint256)').using({ oracle: IOracle })`
+  return oracle.price(token);
+`
+
+// scripts/lenses.ts
+await buildLenses(new URL('../src/lenses.ts', import.meta.url), 'generated', { namespace: '@acme/pkg' })
+```
+
+The namespace is part of the key, and a child keeps its own. A scoped lens is answered only by its
+own package's registry: with another package's alone, it throws `@acme/pkg lens priceOf(…)@0x… isn't in
+this client's lenses: add @acme/pkg's lens registry with withLenses(...)`. Each registry entry records
+its namespace, and `lenses.js` lists them. An app's own lenses can stay unscoped. The label and the
+default `blobKey` don't show the namespace: they name the compiled code, which two packages' alike
+lenses share, so they share its cache too.
 
 ### Reading
 
@@ -1099,7 +1131,8 @@ deterministic deployment proxy (`0x4e59…956c`) within the call, so the client 
 `deployless` or `cache` transport, and [lenses](#the-registry). `args` is always an array; one item is a
 single read. The other options are the block (`blockNumber`, `blockTag`, or `blockHash` with
 `requireCanonical`), `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
-`results` is dense and ordered, and `skipped` holds indices into `args`.
+`results` is dense and ordered, and `skipped` holds indices into `args`. Call only lenses a build
+exports: renamed lenses are built only when exported, `export const x = lens.rename(...)`.
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,
 so declare each lens's function under the name you export it as: that keeps signatures unique and

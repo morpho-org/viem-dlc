@@ -140,6 +140,8 @@ type LensAbiFunction<signature extends string, using> = ParseAbiItem<
 
 /** What `view`, `.using` and the template recorded. The build reads it, and a call hashes it into its key. */
 export type Definition = {
+  /** The namespace `scoped()` gave the lens; `""` for `view` itself. */
+  namespace: string;
   signature: string;
   functionName: string;
   inputName: string;
@@ -302,6 +304,7 @@ function definitionHash(definition: Definition): Hex {
   try {
     const tree = [
       KEY_FORMAT,
+      definition.namespace,
       definition.signature,
       definition.strings,
       definition.substitutions.map(contractIdentity),
@@ -317,8 +320,8 @@ function definitionHash(definition: Definition): Hex {
 
 /**
  * A lens's key: the first 16 bytes of the keccak256 of its canonical source tree, which the build writes
- * its artifact under and a call looks it up by. The tree is JSON of the key format, the signature (its
- * whitespace collapsed), the template's raw strings, each substitution's `contract()` path and name, and
+ * its artifact under and a call looks it up by. The tree is JSON of the key format, the namespace
+ * (`scoped()`'s, or `""`), the signature (its whitespace collapsed), the template's raw strings, each substitution's `contract()` path and name, and
  * each `.using` entry in order: its alias and an ABI's JSON, a contract's path and name, a struct's
  * signature and the contract it is `.from()`, or a child's tree hash and renames. The lens's own renames
  * are hashed with its tree. `.sol` files aren't part of it: the runtime doesn't have them.
@@ -334,15 +337,23 @@ function sourceLens(definition: Definition, renames: readonly Rename[] = []): Le
     parameters: LensParameters<AbiFunction, string>,
   ) => {
     key ??= lensKey({ definition, renames });
+    const { namespace, functionName } = definition;
+    const name = `${namespace && `${namespace} lens `}${functionName}(…)@${key}`;
     const lenses = client.lenses;
     if (lenses === undefined)
       throw new Error(
-        `${definition.functionName}(…)@${key}: this client has no lenses. Extend it with the registry the lens build writes: client.extend(withLenses(lenses))`,
+        `${name}: this client has no lenses. Extend it with the registry the lens build writes: client.extend(withLenses(lenses))`,
       );
     const artifact = lenses[key];
     if (artifact === undefined)
       throw new Error(
-        `${definition.functionName}(…)@${key} isn't in this client's lenses: run the lens build, or extend the client with withLenses(...)`,
+        `${name} isn't in this client's lenses: ${
+          renames.length > 0
+            ? "renamed lenses are built only when exported: `export const x = lens.rename(...)`"
+            : namespace
+              ? `add ${namespace}'s lens registry with withLenses(...)`
+              : "run the lens build, or extend the client with withLenses(...)"
+        }`,
       );
     return lensFromArtifact(artifact)(client, parameters);
   };
@@ -358,6 +369,86 @@ function sourceLens(definition: Definition, renames: readonly Rename[] = []): Le
   }) as unknown as Lens;
 }
 
+/** `view`, its lenses carrying `namespace`. */
+function viewIn(namespace: string) {
+  return function view<const written extends string>(written: written & CheckSignature<Collapse<written>>) {
+    type signature = Collapse<written>;
+    const signature = collapse(written);
+    if (/[ (](memory|calldata|storage)[ )]/.test(signature))
+      throw new Error(
+        `view('${signature}'): drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'`,
+      );
+    const [, functionName, inputType, inputName, outputType, outputName] =
+      /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: ([A-Za-z_]\w*))?\)$/.exec(signature) ??
+      [];
+    if (!functionName || !inputType || !inputName || !outputType)
+      throw new Error(
+        `view('${signature}'): a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'`,
+      );
+
+    return {
+      using: <const using extends Readonly<Record<string, Abi | ComposableLens | Struct | ContractSource>>>(
+        using: using,
+      ) =>
+        function body(
+          strings: TemplateStringsArray,
+          ...substitutions: Substitution[]
+        ): LensAbiFunction<signature, using> extends infer abiFunction extends AbiFunction
+          ? [abiFunction] extends [never]
+            ? "a struct the signature or a struct names isn't in .using"
+            : unknown extends SoleParameterType<abiFunction, "inputs"> | SoleParameterType<abiFunction, "outputs">
+              ? "a struct the signature or a struct names isn't in .using"
+              : Lens<abiFunction, Slots<using>>
+          : never {
+          const misnamed = Object.keys(using).find((alias) => !IDENTIFIER_WITHOUT_DOLLAR.test(alias));
+          if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
+          if (substitutions.some((value) => !isContract(value)))
+            throw new Error(
+              `${signature}: a \${} substitution is a contract() value; pass other values through .using({ ... })`,
+            );
+          const structs = new Map<string, Struct>();
+          for (const [alias, value] of Object.entries(using)) {
+            if (!isStruct(value)) continue;
+            if (value.name !== alias) throw new Error(`${signature}: .using({ ${alias} }) names struct ${value.name}`);
+            structs.set(alias, value);
+          }
+          const assertDeclared = (type: string, namedBy: string) => {
+            if (!isElementary(type) && !structs.has(baseTypeOf(type)))
+              throw new Error(`${signature}: struct ${baseTypeOf(type)}, which ${namedBy} names, isn't in .using`);
+          };
+          assertDeclared(inputType, "the signature");
+          assertDeclared(outputType, "the signature");
+          for (const struct of structs.values()) for (const [type] of struct.fields) assertDeclared(type, struct.name);
+          try {
+            parseAbiItem([
+              ...[...structs.values()].map((struct) => struct.signature),
+              `function ${functionName}(${inputType} ${inputName}) view returns (${outputType})`,
+            ]);
+          } catch (cause) {
+            throw new Error(`${signature}: ${(cause as Error).message.split("\n")[0]}`, { cause });
+          }
+          const site: { stack?: string } = {};
+          Error.captureStackTrace(site, body);
+          return sourceLens({
+            namespace,
+            signature,
+            functionName,
+            inputName,
+            inputType,
+            outputType,
+            outputName,
+            using,
+            strings: strings.raw,
+            substitutions,
+            get stack() {
+              return site.stack ?? "";
+            },
+          }) as never;
+        },
+    };
+  };
+}
+
 /**
  * Declares a lens: `'balancesOf(Key key) returns (Balances)'`, Solidity without the `function` and
  * `view` keywords, with exactly one named input and one output. `.using` names what the body reads: an
@@ -366,77 +457,15 @@ function sourceLens(definition: Definition, renames: readonly Rename[] = []): Le
  * Solidity, copied verbatim into the generated contract, where `${contract}` writes the contract's
  * name and imports its file.
  */
-export function view<const written extends string>(written: written & CheckSignature<Collapse<written>>) {
-  type signature = Collapse<written>;
-  const signature = collapse(written);
-  if (/[ (](memory|calldata|storage)[ )]/.test(signature))
-    throw new Error(
-      `view('${signature}'): drop the data location: lens signatures name types only, like 'legsOf(Key key) returns (Leg[])'`,
-    );
-  const [, functionName, inputType, inputName, outputType, outputName] =
-    /^([A-Za-z_]\w*)\(([^\s,()]+) ([A-Za-z_]\w*)\) returns \(([^\s,()]+)(?: ([A-Za-z_]\w*))?\)$/.exec(signature) ?? [];
-  if (!functionName || !inputType || !inputName || !outputType)
-    throw new Error(
-      `view('${signature}'): a lens has one named input and one output, like 'sharesOf(address owner) returns (uint256)'`,
-    );
+export const view = viewIn("");
 
-  return {
-    using: <const using extends Readonly<Record<string, Abi | ComposableLens | Struct | ContractSource>>>(
-      using: using,
-    ) =>
-      function body(
-        strings: TemplateStringsArray,
-        ...substitutions: Substitution[]
-      ): LensAbiFunction<signature, using> extends infer abiFunction extends AbiFunction
-        ? [abiFunction] extends [never]
-          ? "a struct the signature or a struct names isn't in .using"
-          : unknown extends SoleParameterType<abiFunction, "inputs"> | SoleParameterType<abiFunction, "outputs">
-            ? "a struct the signature or a struct names isn't in .using"
-            : Lens<abiFunction, Slots<using>>
-        : never {
-        const misnamed = Object.keys(using).find((alias) => !IDENTIFIER_WITHOUT_DOLLAR.test(alias));
-        if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
-        if (substitutions.some((value) => !isContract(value)))
-          throw new Error(
-            `${signature}: a \${} substitution is a contract() value; pass other values through .using({ ... })`,
-          );
-        const structs = new Map<string, Struct>();
-        for (const [alias, value] of Object.entries(using)) {
-          if (!isStruct(value)) continue;
-          if (value.name !== alias) throw new Error(`${signature}: .using({ ${alias} }) names struct ${value.name}`);
-          structs.set(alias, value);
-        }
-        const assertDeclared = (type: string, namedBy: string) => {
-          if (!isElementary(type) && !structs.has(baseTypeOf(type)))
-            throw new Error(`${signature}: struct ${baseTypeOf(type)}, which ${namedBy} names, isn't in .using`);
-        };
-        assertDeclared(inputType, "the signature");
-        assertDeclared(outputType, "the signature");
-        for (const struct of structs.values()) for (const [type] of struct.fields) assertDeclared(type, struct.name);
-        try {
-          parseAbiItem([
-            ...[...structs.values()].map((struct) => struct.signature),
-            `function ${functionName}(${inputType} ${inputName}) view returns (${outputType})`,
-          ]);
-        } catch (cause) {
-          throw new Error(`${signature}: ${(cause as Error).message.split("\n")[0]}`, { cause });
-        }
-        const site: { stack?: string } = {};
-        Error.captureStackTrace(site, body);
-        return sourceLens({
-          signature,
-          functionName,
-          inputName,
-          inputType,
-          outputType,
-          outputName,
-          using,
-          strings: strings.raw,
-          substitutions,
-          get stack() {
-            return site.stack ?? "";
-          },
-        }) as never;
-      },
-  };
+/**
+ * `view` for a package's lenses: `const view = scoped('@acme/pkg')`, once per module. Each lens it declares
+ * carries the namespace in its key, so another package's registry, which can't hold that key, never answers
+ * for it, even when the two lenses' sources are the same. Unscoped lenses have the namespace `""`.
+ */
+export function scoped(namespace: string): typeof view {
+  if (typeof namespace !== "string" || namespace === "")
+    throw new Error("scoped(namespace): name the package, like scoped('@acme/pkg')");
+  return viewIn(namespace);
 }

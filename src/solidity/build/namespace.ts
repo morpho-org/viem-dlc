@@ -22,7 +22,7 @@ import type { LensArtifact } from "../runtime.js";
 
 import { compile, SOLC_RANGE, structsIn, toolchain } from "./compile.js";
 import { interfaceOf } from "./interface.js";
-import { advance, format, resolveContract, type Site, sitesOf } from "./site.js";
+import { advance, caller, format, resolveContract, type Site, sitesOf } from "./site.js";
 
 export type BuildOptions = {
   /** Where compiled artifacts are cached by content. Defaults to `node_modules/.cache/viem-dlc-solidity`. */
@@ -31,6 +31,11 @@ export type BuildOptions = {
   check?: boolean;
   /** The EVM version solc targets. Defaults to "cancun", which most chains run. */
   evmVersion?: string;
+  /**
+   * The namespace every lens must be `scoped()` to: a package's build sets it, so a lens declared with the
+   * plain `view` is refused. Without it, lenses of any namespace build.
+   */
+  namespace?: string;
 };
 
 /** Every generated name contains `$`, which author names cannot. */
@@ -309,6 +314,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     cacheDir = path.resolve("node_modules", ".cache", "viem-dlc-solidity"),
     check = false,
     evmVersion,
+    namespace,
   }: BuildOptions = {},
 ): { [name in keyof moduleExports]: moduleExports[name] extends ContractSource ? BuiltContract : LensArtifact } {
   const others = Object.keys(moduleExports).filter(
@@ -344,7 +350,15 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
       targets.push({ root, file, name });
       continue;
     }
-    const { solidity, slots, bodies } = emit(root, sourceOf(value)!, outDir, cacheDir);
+    const source = sourceOf(value)!;
+    if (namespace !== undefined && source.definition.namespace !== namespace) {
+      const site = caller(source.definition.stack);
+      const scope = source.definition.namespace;
+      throw new Error(
+        `${site ? `${format(site, process.cwd())}: ` : ""}${root} is ${scope ? `scoped to ${scope}` : "unscoped"}, and this build's namespace is ${namespace}: declare it with a view from scoped("${namespace}")`,
+      );
+    }
+    const { solidity, slots, bodies } = emit(root, source, outDir, cacheDir);
     const file = path.resolve(outDir, `${root}.sol`);
     files.set(`${root}.sol`, solidity);
     // Written before compiling, so a lens solc rejects can be read.
@@ -382,7 +396,8 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     const { abi, bytecode, deployedBytecode } = result.compiled[`${file}:${name}`]!;
     const slots = lensSlots.get(root);
     if (slots) {
-      const artifact: LensArtifact = { abi, bytecode, slots };
+      const scope = sourceOf(moduleExports[root])!.definition.namespace;
+      const artifact: LensArtifact = { abi, bytecode, slots, ...(scope && { namespace: scope }) };
       artifacts[root] = artifact;
       const key = lensKey(sourceOf(moduleExports[root])!);
       const known = registry.get(key);
@@ -411,6 +426,7 @@ export function buildNamespace<const moduleExports extends Readonly<Record<strin
     [
       header,
       "// Each lens's artifact by its key: extend a client with it, client.extend(withLenses(lenses)).",
+      `// Namespaces: ${[...new Set([...registry.values()].map(({ artifact }) => artifact.namespace ?? '""'))].join(", ") || "none"}.`,
       "export const lenses = {",
       ...[...registry].map(
         ([key, { roots, artifact }]) =>

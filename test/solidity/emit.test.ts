@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { Abi } from "viem";
+import { type Abi, createPublicClient, custom, encodeAbiParameters } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
 import { toolchain } from "../../src/solidity/build/compile.js";
@@ -17,9 +17,13 @@ import {
   type ContractSource,
   contract,
   type Lens,
+  type LensRegistry,
+  type LensRegistryClient,
   type Struct,
+  scoped,
   struct,
   view,
+  withLenses,
 } from "../../src/solidity/index.js";
 import { lensKey, sourceOf } from "../../src/solidity/lens.js";
 
@@ -649,6 +653,59 @@ describe("buildLenses", () => {
     fs.writeFileSync(`${outDir}/lenses.d.ts`, "export {};\n");
     await expect(buildLenses(module, outDir, { check: true })).rejects.toThrow(
       `the lenses in ${outDir} are out of date; build them again:\n  stale: ${outDir}/lenses.d.ts`,
+    );
+  });
+});
+
+describe("namespaces", () => {
+  const answerIn = (define: typeof view) => define("answerOf(uint256 x) returns (uint256)").using({})`return x + 42;`;
+  const registryOf = async (outDir: string): Promise<LensRegistry> =>
+    (await import(`${pathToFileURL(path.resolve(outDir, "lenses.js")).href}?${Date.now()}`)).lenses;
+
+  it("refuses a lens of another namespace, or none, in a build that names one, at the lens's line", () => {
+    const line = (marker: string) =>
+      fs
+        .readFileSync(fileURLToPath(import.meta.url), "utf8")
+        .split("\n")
+        .findIndex((text) => text.includes(marker)) + 1;
+    const unscoped = view("unscopedOf(uint256 x) returns (uint256)").using({})`return x;`; // unscoped lens
+    const other = scoped("@other/pkg")("otherOf(uint256 x) returns (uint256)").using({})`return x;`; // other lens
+
+    expect(() => buildNamespace({ unscoped }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
+      new RegExp(
+        `^test/solidity/emit\\.test\\.ts:${line("// unscoped lens")}:\\d+: unscoped is unscoped, and this build's namespace is @acme/pkg: declare it with a view from scoped\\("@acme/pkg"\\)$`,
+      ),
+    );
+    expect(() => buildNamespace({ other }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
+      `test/solidity/emit.test.ts:${line("// other lens")}:`,
+    );
+    expect(() => buildNamespace({ other }, `${OUT_DIR}-scope`, { namespace: "@acme/pkg" })).toThrow(
+      "other is scoped to @other/pkg, and this build's namespace is @acme/pkg",
+    );
+  });
+
+  it("answers a scoped lens only from its own package's registry, however alike the sources", async () => {
+    const acme = answerIn(scoped("@acme/pkg"));
+    const other = answerIn(scoped("@other/pkg"));
+    const built = buildNamespace({ answerOf: acme }, `${OUT_DIR}-acme`, { namespace: "@acme/pkg" });
+    buildNamespace({ answerOf: other }, `${OUT_DIR}-other`, { namespace: "@other/pkg" });
+    const [acmeLenses, otherLenses] = [await registryOf(`${OUT_DIR}-acme`), await registryOf(`${OUT_DIR}-other`)];
+
+    expect(built.answerOf).toMatchObject({ namespace: "@acme/pkg" });
+    expect(Object.values(acmeLenses)).toEqual([built.answerOf]);
+    expect(fs.readFileSync(`${OUT_DIR}-acme/lenses.js`, "utf8")).toContain("// Namespaces: @acme/pkg.");
+    // The same Solidity, so the same code, address, label and cache blob: only the registry entry differs.
+    expect(Object.values(otherLenses)[0]!.bytecode).toBe(built.answerOf.bytecode);
+
+    const request = vi
+      .fn()
+      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[43n], []]));
+    const client = createPublicClient({ transport: custom({ request }) }).extend(
+      withLenses(acmeLenses),
+    ) as unknown as LensRegistryClient;
+    expect(await acme(client, { args: [1n] })).toEqual({ results: [43n], skipped: [] });
+    await expect(other(client, { args: [1n] })).rejects.toThrow(
+      /^@other\/pkg lens answerOf\(…\)@0x[0-9a-f]{32} isn't in this client's lenses: add @other\/pkg's lens registry with withLenses\(\.\.\.\)$/,
     );
   });
 });

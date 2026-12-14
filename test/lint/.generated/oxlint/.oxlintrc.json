@@ -1,0 +1,4 @@
+{
+  "jsPlugins": ["/home/user/.capy/work/viem-dlc/dist/lint/index.js"],
+  "rules": { "viem-dlc/no-mutating-imports": "error", "viem-dlc/no-side-effect-imports-with-lenses": "error" }
+}

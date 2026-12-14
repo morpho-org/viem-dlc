@@ -97,8 +97,6 @@ export async function reads(client: LensRegistryClient, vault: Address, owner: A
   await sharesOf(client, { args: [owner] });
   // @ts-expect-error Position has no such field
   void one.results[0]?.balance;
-  // A lens is called and composed as it is: renamed, it's still callable.
-  await sharesOf.rename({ vault: "source" })(client, { args: [owner], contracts: { source: vault } });
 
   const vaults = [vault, owner];
   const page = await vaultOf(client, { args: vaults, contracts: { oracle: vault } });
