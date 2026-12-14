@@ -562,6 +562,12 @@ is bounded by the request size rather than the chain's initcode cap, and falls b
 a provider ignores overrides. Your `batch` values win. It answers no items with an empty page without
 sending anything.
 
+The block is `blockNumber`, `blockTag`, or `blockHash` with an optional `requireCanonical`
+([EIP-1898](https://eips.ethereum.org/EIPS/eip-1898)), one of the three as in viem's `call`. A number
+or a tag reads whichever block holds that height when the node answers, so two reads either side of
+a reorg can disagree without saying so. A hash names one block, and with `requireCanonical: true` the
+node fails the read once that block has been replaced. Every chunk of the read carries the same block.
+
 `batch.gas` is one gas model, `{ fixed, item }`, or one per chain, `{ byChain: { [chainId]: gas }, default? }`,
 chosen by `client.chain.id`; a lens passes its `batch` through, so it takes either too. The other
 `policy` options pass through to the transport as they are.
@@ -1000,7 +1006,8 @@ const { results, skipped } = await positionOf(client, {
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
 `deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
-options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
+options are the block (`blockNumber`, `blockTag`, or `blockHash` with `requireCanonical`), `stateOverride`,
+`blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
 On the wide event, `lens_signature` is the function the lens declares, such as `positionOf(address)`,

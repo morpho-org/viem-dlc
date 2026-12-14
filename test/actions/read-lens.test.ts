@@ -5,6 +5,7 @@ import {
   decodeAbiParameters,
   encodeAbiParameters,
   fromHex,
+  keccak256,
   pad,
   parseAbiParameters,
   toHex,
@@ -33,6 +34,8 @@ const ADDRESS = "0x1111111111111111111111111111111111111111" as const;
 const FACTORY = "0x2222222222222222222222222222222222222222" as const;
 const FACTORY_DATA = "0xcafebabe" as const;
 const OTHER = "0x4444444444444444444444444444444444444444" as const;
+const BLOCK_HASH = keccak256("0x01");
+const PINNED = { blockHash: BLOCK_HASH, requireCanonical: true } as const;
 
 const lensAbi = [
   {
@@ -165,6 +168,25 @@ describe("readLens", () => {
       ([key]) => key.toLowerCase() === ETH_CALL_POLICY_ADDRESS.toLowerCase(),
     )![1].code!;
     expect(JSON.parse(fromHex(code, "string")).batch).toEqual(expected);
+  });
+
+  it.each([
+    ["a hash that must be canonical", { blockHash: BLOCK_HASH, requireCanonical: true }, PINNED],
+    ["a hash", { blockHash: BLOCK_HASH }, { blockHash: BLOCK_HASH }],
+    ["a number", { blockNumber: 69420n }, "0x10f2c"],
+    ["a tag", { blockTag: "safe" }, "safe"],
+    ["nothing", {}, "latest"],
+  ] as const)("sends the block it was given through the transport: %s", async (_name, block, sent) => {
+    const requestFn = mockEnvelope(1);
+
+    await readLens(deploylessClient(requestFn), {
+      ...readLensArgs,
+      ...block,
+      args: [addr(1), addr(2)],
+      batch: { envelope: "initcode" },
+    });
+
+    expect((requestFn.mock.calls[0]![0] as { params: readonly unknown[] }).params[1]).toEqual(sent);
   });
 
   it("returns an empty page for no items without sending anything", async () => {
