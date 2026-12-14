@@ -4,7 +4,7 @@
  */
 import { type EstreeNode, lensBindings, lensFactories, localExports, unwrap } from "../internal/lens-roots.js";
 
-type Variable = { name: string; defs: readonly { type: string }[] };
+type Variable = { name: string; defs: readonly { type: string; node?: EstreeNode }[] };
 type Scope = { upper: Scope | null; set?: ReadonlyMap<string, Variable>; variables: readonly Variable[] };
 
 /** The part of a rule's context these rules use. */
@@ -113,8 +113,14 @@ const noMutatingImports: Rule = {
         if (callee.type !== "MemberExpression") return;
         const method = memberName(callee);
         if (method === undefined) return;
-        if (ARRAY_MUTATORS.has(method)) check(node, callee.object as EstreeNode);
         const object = unwrap(callee.object as EstreeNode);
+        // A namespace's own member is an export, such as a library's `sort`, not an array method.
+        const namespace =
+          object.type === "Identifier" &&
+          resolve(context, object, object.name as string)?.defs.some(
+            (def) => def.node?.type === "ImportNamespaceSpecifier",
+          );
+        if (ARRAY_MUTATORS.has(method) && !namespace) check(node, callee.object as EstreeNode);
         const [first] = node.arguments as EstreeNode[];
         if (
           OBJECT_MUTATORS.has(method) &&

@@ -18,11 +18,24 @@ const IMPORT_ERRORS = new Set([
   "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
 ]);
 
-/** Node's own `import()`, which a test runner's module loader doesn't reach, so the load hook applies. */
-const nativeImport = (url: string) =>
+const viaFunction = new Function("url", "return import(url)") as (url: string) => Promise<Record<string, unknown>>;
+const viaScript = (url: string) =>
   new vm.Script(`import(${JSON.stringify(url)})`, {
     importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
   }).runInThisContext() as Promise<Record<string, unknown>>;
+
+/**
+ * Node's own `import()`, which the load hook applies to. Where a test runner's module loader evaluates
+ * this module, a `Function`'s `import()` has no loader, and a script's on Node's main loader does.
+ */
+async function nativeImport(url: string): Promise<Record<string, unknown>> {
+  try {
+    return await viaFunction(url);
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING") throw error;
+    return viaScript(url);
+  }
+}
 
 let builds = 0;
 

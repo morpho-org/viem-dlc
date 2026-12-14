@@ -33,6 +33,8 @@ tester.run("no-mutating-imports", rule("no-mutating-imports"), {
     'import { cache } from "./cache.ts";\ncache.set("a", 1); cache.add(2); cache.delete("a"); cache.clear();',
     `${IMPORT}const Object = { assign() {} }; Object.assign(abi, { a: 1 });`,
     ts(`${IMPORT}function sorted(abi: { name: string }[]) { return abi.sort(); }`),
+    // A namespace's own function, not an array method.
+    'import * as R from "ramda";\nR.sort((a, b) => a - b, [2, 1]); R.reverse([1, 2]);',
   ],
   invalid: [
     { code: `${IMPORT}abi[0].name = "x";`, errors: mutated("abi") },

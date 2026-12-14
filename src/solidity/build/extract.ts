@@ -144,14 +144,14 @@ type Hazard = { node: Node; kind: string };
 
 /**
  * What a top-level statement reads: every identifier outside type positions, property keys and member
- * names (an over-approximation, since it ignores shadowing), the constructs a slice can't evaluate, and
- * the identifiers it reads that nothing in it declares.
+ * names that nothing inside the statement declares, the calls it makes to such names (`f()`, `ns.f()`),
+ * and the constructs a slice can't evaluate. Scopes are functions; a block's declarations count for its
+ * whole function.
  */
 function scan(root: Node) {
   const refs = new Set<string>();
-  const free = new Set<string>();
   const hazards: Hazard[] = [];
-  const calls: { node: Node; callee: string }[] = [];
+  const calls: { node: Node; callee: Node }[] = [];
   const scopes: Set<string>[] = [];
   const declared = (name: string) => scopes.some((scope) => scope.has(name));
   /** The names a function or block declares, without entering nested functions. */
@@ -179,8 +179,7 @@ function scan(root: Node) {
     switch (node.type) {
       case "Identifier": {
         const name = node.name as string;
-        refs.add(name);
-        if (!declared(name)) free.add(name);
+        if (!declared(name)) refs.add(name);
         return;
       }
       case "JSXElement":
@@ -194,8 +193,9 @@ function scan(root: Node) {
         return;
       case "CallExpression": {
         const callee = unwrap(node.callee as Node);
-        if (callee.type === "Identifier") {
-          calls.push({ node, callee: callee.name as string });
+        const object = callee.type === "MemberExpression" ? unwrap(callee.object as Node) : callee;
+        if (object.type === "Identifier" && !declared(object.name as string)) {
+          calls.push({ node, callee });
           if (callee.name === "require") hazards.push({ node, kind: "require()" });
         }
         break;
@@ -221,15 +221,50 @@ function scan(root: Node) {
       if (node.type === "ClassDeclaration" && childKey === "id") continue;
       if (node.type === "VariableDeclarator" && childKey === "id") {
         for (const name of bindingNames(child)) if (!declared(name)) scopes.at(-1)?.add(name);
+        walkPattern(child);
         continue;
       }
-      if (isFunction && childKey === "params") continue;
+      if (isFunction && childKey === "params") {
+        walkPattern(child);
+        continue;
+      }
       walk(child);
     }
     if (isFunction) scopes.pop();
   };
+  /** What a binding pattern runs: its defaults and computed keys, not the names it declares. */
+  const walkPattern = (pattern: Node | null | undefined): void => {
+    if (!pattern) return;
+    switch (pattern.type) {
+      case "AssignmentPattern":
+        walkPattern(pattern.left as Node);
+        walk(pattern.right as Node);
+        break;
+      case "ArrayPattern":
+        for (const element of pattern.elements as (Node | null)[]) walkPattern(element);
+        break;
+      case "ObjectPattern":
+        for (const property of pattern.properties as Node[])
+          if (property.type === "RestElement") walkPattern(property.argument as Node);
+          else {
+            if (property.computed) walk(property.key as Node);
+            walkPattern(property.value as Node);
+          }
+        break;
+      case "RestElement":
+        walkPattern(pattern.argument as Node);
+        break;
+      case "TSParameterProperty":
+        walkPattern(pattern.parameter as Node);
+        break;
+      case "Identifier":
+        break;
+      default:
+        walk(pattern);
+    }
+  };
   walk(root);
-  return { refs, free, hazards, calls };
+  return { refs, free: refs, hazards, calls };
 }
 
 /**
@@ -324,13 +359,12 @@ export function extract(file: string, source: string): Extraction | undefined {
   const declare = (statement: Node, declaration: Node): Unit | undefined => {
     if (declaration.declare) return undefined;
     switch (declaration.type) {
-      case "VariableDeclaration":
-        return addUnit(
-          statement,
-          declaration,
-          (declaration.declarations as Node[]).flatMap((declarator) => bindingNames(declarator.id as Node)),
-          "variable",
+      case "VariableDeclaration": {
+        const declared = (declaration.declarations as Node[]).map((declarator) =>
+          addUnit(statement, declarator, bindingNames(declarator.id as Node), "variable"),
         );
+        return { ...declared[0]!, names: declared.flatMap(({ names }) => names) };
+      }
       case "FunctionDeclaration":
       case "ClassDeclaration":
         return declaration.id
@@ -410,25 +444,16 @@ export function extract(file: string, source: string): Extraction | undefined {
 
   // Every view() must be the call a top-level lens binding's chain starts at.
   const bindingCalls = new Set([...lensKinds.values()].flatMap(({ call }) => (call ? [call] : [])));
-  const findViews = (node: Node) => {
-    if (
-      node.type === "CallExpression" &&
-      factoryOf(node.callee as Node, factories) === "view" &&
-      !bindingCalls.has(node)
-    )
-      throw new ExtractError(
-        `${where(node)}: a lens is an exported top-level const whose value is a view(…) chain, and this view() isn't one: the build can't see it`,
-      );
-    for (const [, child] of childNodes(node, false)) findViews(child);
-  };
-  findViews(program);
+  for (const { calls } of [...units, ...others.map(({ scanned }) => scanned)])
+    for (const { node, callee } of calls)
+      if (factoryOf(callee, factories) === "view" && !bindingCalls.has(node))
+        throw new ExtractError(
+          `${where(node)}: a lens is an exported top-level const whose value is a view(…) chain, and this view() isn't one: the build can't see it`,
+        );
 
   /** Whether a `.rename()` binding renames, through other renames, a lens this module defines. */
   const isLocalRename = (local: string): boolean => {
-    let node = unwrap(
-      (bindings.get(local)!.declaration.declarations as Node[]).find((d) => (d.id as Node).name === local)!
-        .init as Node,
-    );
+    let node = unwrap(bindings.get(local)!.declaration.init as Node);
     while (node.type !== "Identifier")
       node = unwrap(
         (node.type === "CallExpression"
@@ -489,7 +514,7 @@ export function extract(file: string, source: string): Extraction | undefined {
       );
     for (const other of [...units.filter((candidate) => candidate !== unit), ...others.map(({ scanned }) => scanned)])
       for (const { node, callee } of other.calls)
-        if (callee === name)
+        if (callee.type === "Identifier" && callee.name === name)
           throw new ExtractError(
             `${where(node)}: lens ${name} is called here but not exported, and the build builds only exported lenses: export it`,
           );
@@ -555,12 +580,41 @@ function emit(
   roots: readonly Root[],
 ): string {
   const out = source.replace(/[^\n]/g, " ").split("");
+  /** Writes `text` over `start`–`end` on the range's first line, keeping every newline where it was. */
   const put = (start: number, end: number, text: string) => {
-    for (let i = 0; i < Math.min(text.length, end - start); i++) out[start + i] = text[i]!;
-    if (text.length > end - start) out[end - 1] += text.slice(end - start);
+    const newline = source.indexOf("\n", start);
+    const lineEnd = newline < 0 || newline > end ? end : newline;
+    if (text.includes("\n")) {
+      for (let i = start; i < end; i++) out[i] = source[i] === "\n" ? "\n" : (text[i - start] ?? " ");
+      return;
+    }
+    for (let i = start; i < end; i++) if (source[i] !== "\n") out[i] = " ";
+    if (lineEnd === start) {
+      out[start] = text + (out[start] ?? "");
+      return;
+    }
+    for (let i = 0; i < Math.min(text.length, lineEnd - start); i++) out[start + i] = text[i]!;
+    if (text.length > lineEnd - start) out[lineEnd - 1] += text.slice(lineEnd - start);
   };
   const statements = new Set([...kept].map((unit) => unit.statement));
-  for (const { start, end } of statements) put(start, end, source.slice(start, end));
+  const copy = (start: number, end: number) => put(start, end, source.slice(start, end));
+  for (const statement of statements) {
+    const declaration = (statement.type === "ExportNamedDeclaration" ? statement.declaration : statement) as Node;
+    if (declaration.type !== "VariableDeclaration") {
+      copy(statement.start, statement.end);
+      continue;
+    }
+    // Only the declarators a lens reads, each where it was, with the commas between kept ones.
+    const declarators = declaration.declarations as Node[];
+    const keptDeclarators = new Set([...kept].map((unit) => unit.declaration));
+    const last = declarators.reduce((found, declarator, i) => (keptDeclarators.has(declarator) ? i : found), -1);
+    copy(statement.start, declarators[0]!.start);
+    declarators.forEach((declarator, i) => {
+      if (!keptDeclarators.has(declarator)) return;
+      copy(declarator.start, i < last ? declarators[i + 1]!.start : declarator.end);
+    });
+    copy(declarators.at(-1)!.end, statement.end);
+  }
   for (const { statement, specifiers } of importStatements) {
     const used = specifiers.filter(({ local }) => keptLocals.has(local));
     if (used.length === 0) continue;

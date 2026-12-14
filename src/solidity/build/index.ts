@@ -26,7 +26,7 @@ function scan(include: readonly string[]): string[] {
   const files = new Set<string>();
   const consider = (file: string) => {
     if (MODULE.test(file) && !/\.d\.[mc]?ts$/.test(file) && fs.readFileSync(file, "utf8").includes(SOLIDITY))
-      files.add(path.resolve(file));
+      files.add(fs.realpathSync(file));
   };
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

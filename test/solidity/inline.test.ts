@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { createPublicClient, custom, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
+import { extract } from "../../src/solidity/build/extract.js";
 import { buildLenses } from "../../src/solidity/build/index.js";
 import { type LensRegistry, type LensRegistryClient, struct, view, withLenses } from "../../src/solidity/index.js";
 import { lensKey, sourceOf } from "../../src/solidity/lens.js";
@@ -145,6 +146,82 @@ export default function Page() {
     });
 
     expect(Object.keys(artifacts)).toEqual(["answerOf"]);
+  });
+
+  it("keeps only what a lens reads: not an import a parameter shadows, nor a declarator beside it", async () => {
+    const { artifacts } = await build("scopes", {
+      "route.ts": `import { config } from "@/env";
+import { env } from "@/server-env";
+import { parseAbi } from "viem";
+${SOLIDITY}
+const connect = (e: unknown) => e;
+function makeAbi(config: readonly string[]) {
+  return parseAbi(config);
+}
+export const sharesOf = view("sharesOf(address owner) returns (uint256)").using({
+  vault: makeAbi(["function balanceOf(address owner) view returns (uint256)"]),
+})\`return vault.balanceOf(owner);\`, client = connect(env);
+export function read(view: (n: number) => number) {
+  return view(config.length);
+}
+`,
+    });
+
+    expect(Object.keys(artifacts)).toEqual(["sharesOf"]);
+  });
+
+  it("keeps what a default or a computed key in a pattern reads", async () => {
+    const { artifacts } = await build("patterns", {
+      "lenses.ts": `${SOLIDITY}const fallbackAbi = [] as const;
+const slot = "vault";
+function makeAbi(abi = fallbackAbi) {
+  return abi;
+}
+const { [slot]: vaultAbi = fallbackAbi } = {} as { vault?: typeof fallbackAbi };
+export const answerOf = view("answerOf(uint256 x) returns (uint256)").using({ vault: makeAbi(), other: vaultAbi })\`return x;\`;
+`,
+    });
+
+    expect(artifacts.answerOf).toMatchObject({ slots: ["other", "vault"] });
+  });
+
+  it("slices a module it's given through a symlink", async () => {
+    const dir = write("linked", {
+      "real/route.ts": `import "server-only";
+${SOLIDITY}export const answerOf = view("answerOf(uint256 x) returns (uint256)").using({})\`return x;\`;
+`,
+    });
+    fs.symlinkSync("real", path.join(dir, "link"), "dir");
+
+    const artifacts = await buildLenses({ include: [path.join(dir, "link/route.ts")], outDir: `${dir}-out` });
+    expect(Object.keys(artifacts)).toEqual(["answerOf"]);
+  });
+
+  it("keeps every kept line where it was, multiline imports and export lists rewritten included", () => {
+    const source = `import {
+  contract,
+  struct,
+  view,
+} from "@morpho-org/viem-dlc/solidity";
+import {
+  helper,
+  other,
+} from "./helpers.ts";
+
+const answer = view("answerOf(uint256 x) returns (uint256)").using({ helper })\`return x;\`;
+export {
+  answer as answerOf,
+  other,
+};
+`;
+    const { slice } = extract(path.join(ROOT, "lines.ts"), source)!;
+    const lines = slice.split("\n");
+
+    expect(lines).toHaveLength(source.split("\n").length);
+    expect(lines[10]).toBe(source.split("\n")[10]);
+    expect(lines.slice(0, 10).join("\n")).toMatch(/import \{ view \} from "@morpho-org\/viem-dlc\/solidity";/);
+    expect(lines.slice(0, 10).join("\n")).toMatch(/import \{ helper \} from "\.\/helpers\.ts";/);
+    expect(lines.slice(11).join("\n")).toMatch(/export \{ answer as answerOf \};/);
   });
 
   it("points a solc error in an inline body at its line in the caller", async () => {

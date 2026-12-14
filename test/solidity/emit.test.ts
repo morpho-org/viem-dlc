@@ -1061,19 +1061,19 @@ it("lets an export be named like what the generated modules import", async () =>
     { encoding: "utf8", stdio: "pipe" },
   );
   expect(keys.trim()).toBe("Hex");
-  // Type-checks the generated declarations themselves, against the built package.
-  for (const declarations of ["index.d.ts", "lenses.d.ts"])
-    execFileSync(TSC, [
-      "--ignoreConfig",
-      "--noEmit",
-      "--strict",
-      "--module",
-      "nodenext",
-      "--types",
-      "node",
-      path.resolve(outDir, declarations),
-    ]);
-});
+  // Type-checks the generated declarations themselves, against the built package, in one compiler run.
+  execFileSync(TSC, [
+    "--ignoreConfig",
+    "--noEmit",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--types",
+    "node",
+    path.resolve(outDir, "index.d.ts"),
+    path.resolve(outDir, "lenses.d.ts"),
+  ]);
+}, 30_000);
 
 it("compiles for the EVM version asked, keyed in the cache", () => {
   const cancun = buildNamespace({ sharesOf: shares }, `${OUT_DIR}-cancun`).sharesOf.bytecode;
