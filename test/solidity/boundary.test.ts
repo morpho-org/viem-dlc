@@ -41,3 +41,19 @@ it.each(["src/solidity/index.ts", "dist/solidity/index.js"])("%s imports neither
   // Built JavaScript keeps only runtime imports: viem is all the runtime entry needs.
   if (entry.startsWith("dist")) expect(packages).toEqual(["viem", "viem/actions"]);
 });
+
+it.each([
+  "src/solidity/index.ts",
+  "src/solidity/build/index.ts",
+  "dist/solidity/index.js",
+  "dist/solidity/build/index.js",
+])("%s doesn't reach the lint entry", (entry) => {
+  expect(reach(entry).modules.filter((file) => file.includes("lint/"))).toEqual([]);
+});
+
+it.each(["src/lint/index.ts", "dist/lint/index.js"])("%s imports no package and nothing of the build", (entry) => {
+  const { modules, packages } = reach(entry);
+
+  expect(packages).toEqual([]);
+  expect(modules.filter((file) => file.includes("solidity/"))).toEqual([]);
+});

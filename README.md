@@ -1021,6 +1021,40 @@ What rules 3 and 4 leave unseen can't build a wrong lens: everything that shapes
 ABIs included, is in its [key](#the-registry), so a lens the app sees differently from the build has
 another key, and its first call throws that the registry lacks it.
 
+#### Lint
+
+`@morpho-org/viem-dlc/lint` is a lint plugin, named `viem-dlc`, that catches what rules 3 and 4 can't
+see at build time. It has no dependencies and loads in ESLint's flat config and in oxlint's
+`jsPlugins` (oxlint 1.77 or later).
+
+- `viem-dlc/no-mutating-imports`, for any module: no changing an imported value, through a member
+  assignment or update, `delete`, `Object.assign`, `Object.defineProperty`, `Object.defineProperties`
+  or `Object.setPrototypeOf`, or an array's `push`, `pop`, `shift`, `unshift`, `splice`, `sort`,
+  `reverse`, `fill` or `copyWithin`. Named, default and namespace imports count, and a local of the same
+  name doesn't. `Map` and `Set` methods aren't checked, since they can't be told from other methods of
+  the same name, and reassigning the import itself is ESLint's `no-import-assign`.
+- `viem-dlc/no-side-effect-imports-with-lenses`: in a module that exports a lens, no bare import
+  (`import './setup.ts'`) except those its `allow` option lists, `['server-only', 'client-only']` by
+  default.
+
+```js
+// eslint.config.js
+import viemDlc from '@morpho-org/viem-dlc/lint'
+
+export default [viemDlc.configs.recommended]
+```
+
+```jsonc
+// .oxlintrc.json
+{
+  "jsPlugins": ["@morpho-org/viem-dlc/lint"],
+  "rules": {
+    "viem-dlc/no-mutating-imports": "error",
+    "viem-dlc/no-side-effect-imports-with-lenses": ["error", { "allow": ["server-only", "client-only"] }]
+  }
+}
+```
+
 A build compiles with the solc your project installs, an optional peer dependency (solc `^0.8.24`), and
 caches each lens and contract in `node_modules/.cache/viem-dlc-solidity`, by its source, where its
 imports resolve and what they hold: a build compiles only what an edit reaches, all of it in one solc

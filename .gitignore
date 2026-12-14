@@ -60,3 +60,6 @@ test/bench/fixtures/
 
 # copied from node_modules/solc for the playground's in-browser compiler
 playground/public/
+
+# What the lint smoke test writes
+test/lint/.generated/
