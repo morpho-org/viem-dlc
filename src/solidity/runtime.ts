@@ -14,6 +14,8 @@ export type LensArtifact = {
   bytecode: Hex;
   /** The slots the constructor takes, in its order. */
   slots: readonly string[];
+  /** The namespace the lens was `scoped()` to, when it was. */
+  namespace?: string;
 };
 
 type ArtifactRead = (
@@ -76,10 +78,12 @@ export function withLenses(...registries: readonly LensRegistry[]) {
         if (
           known !== undefined &&
           (known.bytecode !== artifact.bytecode || known.slots.join() !== artifact.slots.join())
-        )
+        ) {
+          const [one, other] = [known, artifact].map(({ namespace }) => (namespace ? namespace : "an unscoped build"));
           throw new Error(
-            `withLenses: two registries hold different artifacts under ${key}: one lens source, built from different .sol files or with different solc settings. Build them alike, or change one lens`,
+            `withLenses: two registries, from ${one} and ${other}, hold different artifacts under ${key}: one lens source, built from different .sol files or with different solc settings. Build them alike, or scope one package's lenses with scoped()`,
           );
+        }
         lenses[key] = known ?? artifact;
       }
     return { lenses };

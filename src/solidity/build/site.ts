@@ -12,7 +12,7 @@ const position = (text: string): { line: number; column: number } => {
 };
 
 /** The call a captured stack names: the frame right after the function that captured it. */
-function caller(stack: string): Site | undefined {
+export function caller(stack: string): Site | undefined {
   const frame = /(?:\(|at )([^()\s]+):(\d+):(\d+)\)?$/.exec(stack.split("\n")[1]?.trim() ?? "");
   if (!frame) return undefined;
   const file = frame[1]!.startsWith("file:") ? fileURLToPath(frame[1]!) : frame[1]!;
