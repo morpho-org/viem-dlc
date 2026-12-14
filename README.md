@@ -986,7 +986,8 @@ await buildLenses({
 the working directory, for modules that import `@morpho-org/viem-dlc/solidity`, skipping
 `node_modules`, `dist`, `generated`, `.next`, `.turbo`, `.git` and `coverage`. In each module it finds the
 **roots**: every exported top-level `const` whose value is a `view(…)` chain (`view` imported under any
-name, or through a namespace), or a `.rename()` of a lens, and every exported `contract()`. A root's
+name, through a namespace import, or as a [`scoped()`](#namespaces) `view`), or a `.rename()` of a
+lens, and every exported `contract()`. A `scoped()` call takes its namespace as a string literal. A root's
 exported name is its name in `outDir`, unique across the build. It parses with
 [oxc-parser](https://www.npmjs.com/package/oxc-parser), an optional peer dependency (about 6 MB
 installed with its native binding) that only the build loads: add it as a devDependency next to solc.
@@ -1178,7 +1179,7 @@ export const priceOf = view('priceOf(address oracle) returns (uint256)').using({
 `
 
 // scripts/lenses.ts
-await buildLenses(new URL('../src/lenses.ts', import.meta.url), 'generated', { namespace: '@acme/pkg' })
+await buildLenses({ include: ['src'], outDir: 'generated', namespace: '@acme/pkg' })
 ```
 
 The build says why: `priceOf reaches contract('./contracts/IOracle.sol'), whose source isn't part of

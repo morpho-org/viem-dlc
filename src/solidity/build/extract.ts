@@ -438,7 +438,11 @@ export function extract(file: string, source: string): Extraction | undefined {
   }
 
   // The lens factories as this module names them, and the bindings that are lenses.
-  const factories = lensFactories(program.body as Node[]);
+  const factories = lensFactories(program.body as Node[], (call) => {
+    throw new ExtractError(
+      `${where(call as Node)}: scoped() takes the namespace as a string literal, like scoped('@acme/pkg'), so the build can read it`,
+    );
+  });
   if (factories.size === 0) return undefined;
   const lensKinds = lensBindings(program.body as Node[], factories);
 

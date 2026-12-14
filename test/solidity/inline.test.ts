@@ -224,6 +224,48 @@ export {
     expect(lines.slice(11).join("\n")).toMatch(/export \{ answer as answerOf \};/);
   });
 
+  it("takes a scoped() view, imported under any name, and checks the build's namespace", async () => {
+    const files = {
+      "IVault.sol":
+        "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ninterface IVault { function adapters() external view returns (address[] memory); }\n",
+      "a.ts": `import { contract, scoped as inScope } from "@morpho-org/viem-dlc/solidity";
+const view = inScope("@acme/pkg");
+const IVault = contract("./IVault.sol");
+export const adaptersOf = view("adaptersOf(address vault) returns (address[])").using({})\`return \${IVault}(vault).adapters();\`;
+`,
+      "b.ts": `import * as sol from "@morpho-org/viem-dlc/solidity";
+const view = sol.scoped("@acme/pkg");
+export const answerOf = view("answerOf(uint256 x) returns (uint256)").using({})\`return x;\`;
+export const plainOf = sol.view("plainOf(uint256 x) returns (uint256)").using({})\`return x;\`;
+`,
+    };
+    const dir = write("scoped", files);
+    const artifacts = await buildLenses({ include: [dir], outDir: `${dir}-out`, namespace: "@acme/pkg" });
+
+    expect(artifacts).toMatchObject({
+      adaptersOf: { namespace: "@acme/pkg" },
+      answerOf: { namespace: "@acme/pkg" },
+    });
+    // Fully keyed, so a namespaced build takes it unscoped.
+    expect(artifacts.plainOf).not.toHaveProperty("namespace");
+  });
+
+  it("refuses an unscoped lens that reaches a relative contract() in a namespaced build, naming its file", async () => {
+    const dir = write("unscoped", {
+      "IVault.sol":
+        "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.24;\ninterface IVault { function adapters() external view returns (address[] memory); }\n",
+      "a.ts": `${SOLIDITY}const IVault = contract("./IVault.sol");
+export const adaptersOf = view("adaptersOf(address vault) returns (address[])").using({})\`return \${IVault}(vault).adapters();\`;
+`,
+    });
+    await expect(buildLenses({ include: [dir], outDir: `${dir}-out`, namespace: "@acme/pkg" })).rejects.toThrow(
+      `${at("unscoped", "a.ts")}:3:`,
+    );
+    await expect(buildLenses({ include: [dir], outDir: `${dir}-out`, namespace: "@acme/pkg" })).rejects.toThrow(
+      "adaptersOf reaches contract('./IVault.sol'), whose source isn't part of its key: declare it with scoped('@acme/pkg')",
+    );
+  });
+
   it("points a solc error in an inline body at its line in the caller", async () => {
     const files = {
       "route.ts": `import "server-only";
@@ -396,6 +438,17 @@ export const read = ${lensOf("readOf", "{ vault: vaultAbi }")};
         "b.ts": `${SOLIDITY}export const answerOf = ${lensOf("answerOf")};\n`,
       },
       /two exports named answerOf, at .*a\.ts:2 and .*b\.ts:2: a build's lenses and contracts each need their own name/,
+    ],
+    [
+      "a scoped() whose namespace isn't a string literal",
+      {
+        "a.ts": `import { scoped } from "@morpho-org/viem-dlc/solidity";
+const name = "@acme/pkg";
+const view = scoped(name);
+export const answerOf = ${lensOf("answerOf")};
+`,
+      },
+      /a\.ts:3:14: scoped\(\) takes the namespace as a string literal, like scoped\('@acme\/pkg'\), so the build can read it/,
     ],
     [
       "a view() chain that isn't a lens once evaluated",
