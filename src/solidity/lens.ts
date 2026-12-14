@@ -7,6 +7,7 @@ import type {
   Address,
   Hex,
   ParseAbiItem,
+  UnionPick,
 } from "viem";
 import { parseAbiItem } from "viem";
 
@@ -22,9 +23,16 @@ type SoleParameterType<
 
 type LensCache = NonNullable<ReadLensParameters<Abi, string>["cache"]>;
 
-export type LensParameters<abiFunction extends AbiFunction, slot extends string> = Pick<
+export type LensParameters<abiFunction extends AbiFunction, slot extends string> = UnionPick<
   ReadLensParameters<Abi, string>,
-  "blockNumber" | "blockTag" | "stateOverride" | "blockOverrides" | "batch" | "label"
+  | "blockNumber"
+  | "blockTag"
+  | "blockHash"
+  | "requireCanonical"
+  | "stateOverride"
+  | "blockOverrides"
+  | "batch"
+  | "label"
 > & {
   /** One item per call of the lens's entry point. */
   args: readonly SoleParameterType<abiFunction, "inputs">[];
