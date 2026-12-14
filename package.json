@@ -106,7 +106,7 @@
     "@vercel/blob": "^2.3.0",
     "oxc-parser": ">=0.162.0",
     "solc": "^0.8.24",
-    "viem": "^2.43.0"
+    "viem": "^2.50.3"
   },
   "peerDependenciesMeta": {
     "@upstash/redis": {
