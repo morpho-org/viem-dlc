@@ -8,7 +8,7 @@ export type EstreeNode = { type: string; [key: string]: unknown };
 
 /** The module lenses are written with. */
 export const SOLIDITY = "@morpho-org/viem-dlc/solidity";
-const FACTORIES = new Set(["view", "struct", "contract", "scoped"]);
+const FACTORIES = new Set(["view", "struct", "contract"]);
 
 /** Expressions that only wrap another, for the types or the grouping. */
 export const TYPE_WRAPPERS = new Set([
@@ -27,15 +27,8 @@ export const unwrap = <node extends EstreeNode>(node: node): node =>
 export const nameOf = (node: EstreeNode) =>
   node.type === "Identifier" ? (node.name as string) : (node.value as string);
 
-/**
- * The lens factories a module imports or makes, by local name: `view`, `struct`, `contract` or `scoped`,
- * `*` for a namespace import, and `view` for a top-level `const view = scoped('@acme/pkg')`. A `scoped()`
- * whose argument isn't a string literal is passed to `onUnliteral`.
- */
-export function lensFactories(
-  body: readonly EstreeNode[],
-  onUnliteral: (call: EstreeNode) => void = () => {},
-): Map<string, string> {
+/** The lens factories a module imports, by local name: `view`, `struct` or `contract`, or `*` for a namespace. */
+export function lensFactories(body: readonly EstreeNode[]): Map<string, string> {
   const factories = new Map<string, string>();
   for (const statement of body) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
@@ -48,24 +41,6 @@ export function lensFactories(
         const imported = nameOf(specifier.imported as EstreeNode);
         if (FACTORIES.has(imported)) factories.set(local, imported);
       }
-    }
-  }
-  if (factories.size === 0) return factories;
-  for (const statement of body) {
-    const declaration =
-      statement.type === "ExportNamedDeclaration" ? (statement.declaration as EstreeNode | null) : statement;
-    if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
-    for (const declarator of declaration.declarations as EstreeNode[]) {
-      const id = declarator.id as EstreeNode;
-      const init = declarator.init ? unwrap(declarator.init as EstreeNode) : undefined;
-      if (id.type !== "Identifier" || init?.type !== "CallExpression") continue;
-      if (factoryOf(init.callee as EstreeNode, factories) !== "scoped") continue;
-      const [namespace] = init.arguments as EstreeNode[];
-      const literal =
-        (namespace?.type === "Literal" && typeof namespace.value === "string") ||
-        (namespace?.type === "TemplateLiteral" && (namespace.expressions as unknown[]).length === 0);
-      if (!literal) onUnliteral(init);
-      factories.set(id.name as string, "view");
     }
   }
   return factories;

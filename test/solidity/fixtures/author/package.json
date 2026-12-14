@@ -14,7 +14,8 @@
     "./lenses": {
       "types": "./generated/lenses.d.ts",
       "default": "./generated/lenses.js"
-    }
+    },
+    "./contracts/*.sol": "./src/contracts/*.sol"
   },
   "files": [
     "dist",

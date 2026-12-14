@@ -112,14 +112,6 @@ tester.run("no-side-effect-imports-with-lenses", rule("no-side-effect-imports-wi
       errors: [bare("./setup.ts")],
     },
     {
-      code: `import "./setup.ts";\nimport { scoped as inScope } from "@morpho-org/viem-dlc/solidity";\nconst view = inScope("@acme/pkg");\nexport const answerOf = ${LENS};`,
-      errors: [bare("./setup.ts")],
-    },
-    {
-      code: `import "./setup.ts";\nimport * as sol from "@morpho-org/viem-dlc/solidity";\nconst lens = sol.scoped("@acme/pkg");\nexport const answerOf = ${LENS.replace("view", "lens")};`,
-      errors: [bare("./setup.ts")],
-    },
-    {
       code: `import "server-only";\n${SOLIDITY}export const answerOf = ${LENS};`,
       options: [{ allow: ["./polyfill.ts"] }],
       errors: [bare("server-only")],

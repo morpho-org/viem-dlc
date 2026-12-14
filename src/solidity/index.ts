@@ -10,7 +10,6 @@ export {
   type LensRegistry,
   type LensRegistryClient,
   type Struct,
-  scoped,
   struct,
   view,
 } from "./lens.js";

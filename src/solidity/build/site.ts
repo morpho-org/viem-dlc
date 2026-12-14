@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,16 +22,37 @@ export function caller(stack: string): Site | undefined {
   return { file, line: Number(frame[2]), column: Number(frame[3]) };
 }
 
+/** The name in the nearest `package.json` at or above `file`. */
+export function packageNameOf(file: string): string | undefined {
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    try {
+      return (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { name?: string }).name;
+    } catch {}
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
 /**
- * The file and name a `contract()` points at: a relative path resolved against the module that called it,
- * and a package specifier found in the `node_modules` above that module.
+ * The file and name a `contract()` points at, from the module that called it: a relative path resolved
+ * against that module, and a package specifier or `#` import as Node resolves it there, `exports` and
+ * self-reference included. A package specifier Node can't resolve, such as a file `exports` doesn't map,
+ * is looked for in the `node_modules` folders above the module, as a Solidity import is.
  */
 export function resolveContract({ path: given, name, stack }: ContractSource): { file: string; name: string } {
   const importer = caller(stack)?.file ?? path.join(process.cwd(), "-");
+  const nodeResolve = () => {
+    try {
+      return createRequire(importer).resolve(given);
+    } catch {
+      return undefined;
+    }
+  };
   const file = given.startsWith("file:")
     ? fileURLToPath(given)
-    : isPackagePath(given)
-      ? (resolveImport(importer, given) ?? path.join(path.dirname(importer), "node_modules", given))
+    : given.startsWith("#") || isPackagePath(given)
+      ? (nodeResolve() ??
+        (given.startsWith("#") ? undefined : resolveImport(importer, given)) ??
+        path.join(path.dirname(importer), "node_modules", given))
       : path.resolve(path.dirname(importer), given);
   return { file, name: name ?? path.basename(file, ".sol") };
 }
