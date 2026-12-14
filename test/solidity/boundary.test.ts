@@ -1,4 +1,7 @@
-/** The runtime entry never reaches the build entry or solc, so readers ship without a compiler. */
+/**
+ * The runtime entry never reaches the build entry or solc, so readers ship without a compiler, and resolves
+ * nothing itself: no fs and no import.meta, which a bundle may not support.
+ */
 import fs from "node:fs";
 import path from "node:path";
 
@@ -26,12 +29,14 @@ function reach(entry: string) {
   return { modules: [...modules].map((file) => path.relative(REPOSITORY, file)), packages: [...packages].sort() };
 }
 
-it.each(["src/solidity/index.ts", "dist/solidity/index.js"])("%s imports neither the build nor solc", (entry) => {
+it.each(["src/solidity/index.ts", "dist/solidity/index.js"])("%s imports neither the build, solc nor fs", (entry) => {
   const { modules, packages } = reach(entry);
 
   expect(modules).toContain(entry.replace("index", "runtime"));
   expect(modules.filter((file) => file.includes("solidity/build"))).toEqual([]);
   expect(packages).not.toContain("solc");
+  expect(packages.filter((name) => /^(node:)?(fs|module|path|url)$/.test(name))).toEqual([]);
+  for (const file of modules) expect(fs.readFileSync(path.join(REPOSITORY, file), "utf8")).not.toContain("import.meta");
   // Built JavaScript keeps only runtime imports: viem is all the runtime entry needs.
   if (entry.startsWith("dist")) expect(packages).toEqual(["viem", "viem/actions"]);
 });

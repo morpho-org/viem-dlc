@@ -1,6 +1,7 @@
 /**
  * Distribution: a clean copy of the author package type-checks with nothing built, then builds its
- * lenses and an npm tarball, and an isolated consumer without solc type-checks and runs them.
+ * lenses and an npm tarball, and an isolated consumer without solc type-checks and calls them through
+ * the registry the package ships.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -40,15 +41,19 @@ const link = (project: string, ...names: string[]) => {
 const CONSUMER = `import { createPublicClient, defineChain, http, type Address, type Hex } from "viem";
 import { foundry } from "viem/chains";
 import { chainConfig, ethereumFacts } from "@morpho-org/viem-dlc/chains";
+import { withLenses } from "@morpho-org/viem-dlc/solidity";
 import { deployless } from "@morpho-org/viem-dlc/transports";
-import { balancesOf, marketOf, MockVault, positionOf, splitOf } from "lens-author";
+import { balancesOf, marketOf, positionOf, splitOf } from "lens-author";
+import { MockVault } from "lens-author/contracts";
+import { lenses } from "lens-author/lenses";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
 
 const [url, vault, owner] = process.argv.slice(2) as [string, Address, Address];
 const chain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
-const client = createPublicClient({ chain, transport: deployless(http(url)) });
+const plain = createPublicClient({ chain, transport: deployless(http(url)) });
+const client = plain.extend(withLenses(lenses));
 
 const one = await positionOf(client, { args: [owner], contracts: { vault } });
 const { results, skipped } = await positionOf(client, { args: [owner, owner], contracts: { vault } });
@@ -72,6 +77,8 @@ positionOf(client, { args: [owner], contracts: { vault, source: vault } });
 splitOf(client, { args: [owner], contracts: { vault } });
 // @ts-expect-error the items are addresses
 positionOf(client, { args: [1n], contracts: { vault } });
+// @ts-expect-error the client needs the package's lenses
+positionOf(plain, { args: [owner], contracts: { vault } });
 }
 const [position] = one.results;
 console.log(JSON.stringify({ shares: String(position?.shares), assets: String(position?.assets), batch: results.length, skipped }));
@@ -84,13 +91,10 @@ it("type-checks a clean author checkout before any build, and packs readers that
   const author = copyAuthorFixture(path.join(root, "author"));
   install(author, "@morpho-org/viem-dlc", libraryTarball);
   link(author, "viem", "valibot", "solc");
-  // Stock TS7 checks src/checks.ts against the source lenses through #lenses, with nothing generated.
+  // Stock TS7 checks src/checks.ts against the lenses' sources, with nothing generated.
+  expect(fs.existsSync(path.join(author, "generated"))).toBe(false);
   run(TSC, ["--project", author], author);
-  // Before the build, generated/ holds only the committed source.d.cts, which the build writes the same.
-  const source = fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8");
-  expect(fs.readdirSync(path.join(author, "generated"))).toEqual(["source.d.cts"]);
   run(process.execPath, ["build.ts"], author);
-  expect(fs.readFileSync(path.join(author, "generated/source.d.cts"), "utf8")).toBe(source);
   // The line where positionOf's template opens.
   const lines = fs.readFileSync(path.join(author, "src/vaults.ts"), "utf8").split("\n");
   const start = lines.findIndex((text) => text.includes('view("positionOf'));

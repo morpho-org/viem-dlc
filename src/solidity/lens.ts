@@ -8,9 +8,11 @@ import type {
   Hex,
   ParseAbiItem,
 } from "viem";
-import { parseAbiItem } from "viem";
+import { keccak256, parseAbiItem, stringToBytes } from "viem";
 
 import type { LensClient, ReadLensParameters } from "../actions/read-lens.js";
+
+import { type LensArtifact, lensFromArtifact } from "./runtime.js";
 
 /** The function a lens's entry point is, for the types. */
 type SoleParameterType<
@@ -32,20 +34,22 @@ export type LensParameters<abiFunction extends AbiFunction, slot extends string>
   cache?: Omit<LensCache, "blobKey"> & { blobKey?: string };
 } & ([slot] extends [never] ? { contracts?: undefined } : { contracts: { [name in slot]: Address } });
 
-/** A lens: a viem-style action over its items, through `readLens`. `abiFunction` is its entry point's ABI. */
-export type Lens<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> = (
-  client: LensClient,
-  parameters: LensParameters<abiFunction, slot>,
-) => Promise<{ results: SoleParameterType<abiFunction, "outputs">[]; skipped: number[] }>;
+/** What the lens build writes, and `withLenses` puts on a client: each lens's artifact by its key. */
+export type LensRegistry = Readonly<Record<string, LensArtifact>>;
+
+/** A client a lens reads through: a `deployless` or `cache` transport, and lenses from `withLenses`. */
+export type LensRegistryClient = LensClient & { lenses: LensRegistry };
+
+type LensResult<abiFunction extends AbiFunction> = Promise<{
+  results: SoleParameterType<abiFunction, "outputs">[];
+  skipped: number[];
+}>;
 
 declare const phantomTypes: unique symbol;
 
-/**
- * A lens as its source defines it: composable in a parent's `.using`, and not callable. Read it through
- * `#lenses`, whose types are `Built<typeof import('./lenses.ts')>`.
- */
-export interface LensSource<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> {
-  /** What the built lens is, for the types. Never set. */
+/** What a lens is to a parent's `.using`: its types, and `.rename`. */
+export interface ComposableLens<abiFunction extends AbiFunction = AbiFunction, slot extends string = string> {
+  /** What the lens is, for the types. Never set. */
   readonly [phantomTypes]?: { abiFunction: abiFunction; slot: slot };
   /**
    * This lens with some slots bound to the parent's slots of other names:
@@ -53,26 +57,26 @@ export interface LensSource<abiFunction extends AbiFunction = AbiFunction, slot 
    */
   rename<const rename extends { readonly [name in slot]?: string }>(
     rename: rename,
-  ): LensSource<
+  ): Lens<
     abiFunction,
     { [name in slot]: name extends keyof rename ? (rename[name] extends string ? rename[name] : name) : name }[slot]
   >;
 }
 
-/** The built lens a source lens becomes. */
-export type BuiltLens<source> =
-  source extends LensSource<infer abiFunction, infer slot> ? Lens<abiFunction, slot> : never;
-
-/** The built types of a lenses module's exports: `Built<typeof import('./lenses.ts')>`. */
-export type Built<module> = {
-  [name in keyof module]: module[name] extends ContractSource ? BuiltContract : BuiltLens<module[name]>;
-};
+/**
+ * A lens: a viem-style action over its items, through `readLens`, and a child a parent's `.using` composes.
+ * Calling it finds its compiled artifact in `client.lenses` by its key. `abiFunction` is its entry point's ABI.
+ */
+export interface Lens<abiFunction extends AbiFunction = AbiFunction, slot extends string = string>
+  extends ComposableLens<abiFunction, slot> {
+  (client: LensRegistryClient, parameters: LensParameters<abiFunction, slot>): LensResult<abiFunction>;
+}
 
 /** The slots a `.using` record declares: its ABIs' and contracts' names, and every child's slots. */
 type Slots<using> = {
   [name in keyof using]: using[name] extends Abi | ContractSource
     ? name & string
-    : using[name] extends LensSource<AbiFunction, infer slot>
+    : using[name] extends ComposableLens<AbiFunction, infer slot>
       ? slot
       : never;
 }[keyof using];
@@ -133,7 +137,7 @@ type LensAbiFunction<signature extends string, using> = ParseAbiItem<
   ]
 >;
 
-/** What `view`, `.using` and the template recorded. The build reads it; nothing at runtime does. */
+/** What `view`, `.using` and the template recorded. The build reads it, and a call hashes it into its key. */
 export type Definition = {
   signature: string;
   functionName: string;
@@ -143,13 +147,13 @@ export type Definition = {
   outputType: string;
   /** The output's name, when the signature gives one: the entry point returns it by that name. */
   outputName: string | undefined;
-  using: Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>;
+  using: Readonly<Record<string, Abi | ComposableLens | Struct | ContractSource>>;
   /** The template's raw strings, around its substitutions. */
   strings: readonly string[];
   /** Each `${}` in the template: a contract, written by name. */
   substitutions: readonly Substitution[];
-  /** The stack where the template was written, to map solc errors back to it. */
-  stack: string;
+  /** The stack where the template was written, to map solc errors back to it. Formatted when first read. */
+  readonly stack: string;
 };
 
 const DEFINITION = Symbol.for("@morpho-org/viem-dlc/solidity.definition");
@@ -180,11 +184,11 @@ export const isStruct = (value: Definition["using"][string]): value is Struct =>
 /** A contract, interface or library in a `.sol` file, as `contract()` recorded it. */
 export interface ContractSource<name extends string = string> {
   readonly kind: "contract";
-  /** As given: relative to the module that called `contract()`, absolute, or a `file:` URL. */
+  /** As written: relative to the module that called `contract()`, an absolute path, or a `file:` URL. */
   readonly path: string;
   /** The contract's name; the file's basename when not given. */
   readonly name: name | undefined;
-  /** The stack where `contract()` was called, to resolve a relative path against its module. */
+  /** The stack where `contract()` was called, to resolve a relative path against its module. Formatted when first read. */
   readonly stack: string;
 }
 
@@ -192,14 +196,25 @@ export const isContract = (value: unknown): value is ContractSource =>
   typeof value === "object" && value !== null && "kind" in value && value.kind === "contract";
 
 /**
- * A contract, interface or library from a `.sol` file. `path` is relative to the calling module, or
- * a `URL`; `name` defaults to the file's basename. The file may import others by relative path.
- * Export it from the lenses module to get its ABI and bytecode from the build.
+ * A contract, interface or library from a `.sol` file. `path` is relative to the calling module (or an
+ * absolute path or `file:` URL string); `name` defaults to the file's basename. The file may import others
+ * by relative path. Nothing is read or resolved here: the build resolves `path` against the module the
+ * call is in, which it learns from the call's stack. Export it from a lenses module to get its ABI and
+ * bytecode from the build.
  */
-export function contract<const name extends string = string>(path: string | URL, name?: name): ContractSource<name> {
+export function contract<const name extends string = string>(path: string, name?: name): ContractSource<name> {
+  if (typeof path !== "string")
+    throw new Error("contract(path): pass the path as a string, relative to this module, not a URL");
   const site: { stack?: string } = {};
   Error.captureStackTrace(site, contract);
-  return { kind: "contract", path: path instanceof URL ? path.href : path, name, stack: site.stack ?? "" };
+  return {
+    kind: "contract",
+    path,
+    name,
+    get stack() {
+      return site.stack ?? "";
+    },
+  };
 }
 
 /** What the build makes of an exported contract. */
@@ -258,12 +273,77 @@ export function struct<const body extends string>(
   return structDeclaredIn(undefined);
 }
 
-/** A source lens: it throws when called, and `.rename` renames its slots. */
-function sourceLens(definition: Definition, renames: readonly Rename[] = []): LensSource {
-  const lens = () => {
-    throw new Error(
-      `${definition.signature}: this is the source lens, which only describes it. Read it through the built lenses (\`#lenses\`) that buildLenses emits.`,
-    );
+/** Bumped when what a key covers, or how it's written, changes. */
+const KEY_FORMAT = 1;
+const definitionHashes = new WeakMap<Definition, Hex>();
+const hashing = new Set<Definition>();
+
+const contractIdentity = ({ path, name }: ContractSource) => ["contract", path, name ?? null];
+
+/** One `.using` entry as the key sees it. */
+function usingIdentity(definition: Definition, alias: string, value: Definition["using"][string]): unknown[] {
+  if (Array.isArray(value)) return [alias, "abi", value];
+  if (isContract(value)) return [alias, ...contractIdentity(value)];
+  if (isStruct(value))
+    return [alias, "struct", value.signature, value.declaredIn ? contractIdentity(value.declaredIn) : null];
+  const child = sourceOf(value);
+  if (!child)
+    throw new Error(`${definition.signature}: .using({ ${alias} }) is neither an ABI, a contract, a struct nor a lens`);
+  return [alias, "lens", definitionHash(child.definition), child.renames];
+}
+
+/** The hash of a definition's canonical source tree; see `lensKey`. */
+function definitionHash(definition: Definition): Hex {
+  const known = definitionHashes.get(definition);
+  if (known) return known;
+  if (hashing.has(definition)) throw new Error(`${definition.signature}: the lenses form a cycle`);
+  hashing.add(definition);
+  try {
+    const tree = [
+      KEY_FORMAT,
+      definition.signature,
+      definition.strings,
+      definition.substitutions.map(contractIdentity),
+      Object.entries(definition.using).map(([alias, value]) => usingIdentity(definition, alias, value)),
+    ];
+    const hash = keccak256(stringToBytes(JSON.stringify(tree)));
+    definitionHashes.set(definition, hash);
+    return hash;
+  } finally {
+    hashing.delete(definition);
+  }
+}
+
+/**
+ * A lens's key: the first 16 bytes of the keccak256 of its canonical source tree, which the build writes
+ * its artifact under and a call looks it up by. The tree is JSON of the key format, the signature (its
+ * whitespace collapsed), the template's raw strings, each substitution's `contract()` path and name, and
+ * each `.using` entry in order: its alias and an ABI's JSON, a contract's path and name, a struct's
+ * signature and the contract it is `.from()`, or a child's tree hash and renames. The lens's own renames
+ * are hashed with its tree. `.sol` files aren't part of it: the runtime doesn't have them.
+ */
+export const lensKey = ({ definition, renames }: { definition: Definition; renames: readonly Rename[] }): string =>
+  keccak256(stringToBytes(JSON.stringify([definitionHash(definition), renames]))).slice(0, 34);
+
+/** A lens: called, it reads its artifact from `client.lenses`; `.rename` renames its slots. */
+function sourceLens(definition: Definition, renames: readonly Rename[] = []): Lens {
+  let key: string | undefined;
+  const lens = async (
+    client: LensClient & { lenses?: LensRegistry },
+    parameters: LensParameters<AbiFunction, string>,
+  ) => {
+    key ??= lensKey({ definition, renames });
+    const lenses = client.lenses;
+    if (lenses === undefined)
+      throw new Error(
+        `${definition.functionName}(…)@${key}: this client has no lenses. Extend it with the registry the lens build writes: client.extend(withLenses(lenses))`,
+      );
+    const artifact = lenses[key];
+    if (artifact === undefined)
+      throw new Error(
+        `${definition.functionName}(…)@${key} isn't in this client's lenses: run the lens build, or extend the client with withLenses(...)`,
+      );
+    return lensFromArtifact(artifact)(client, parameters);
   };
   return Object.assign(lens, {
     [DEFINITION]: definition,
@@ -271,10 +351,10 @@ function sourceLens(definition: Definition, renames: readonly Rename[] = []): Le
     rename: (rename: Rename) => sourceLens(definition, [...renames, rename]),
     using: () => {
       throw new Error(
-        `${definition.signature}: .using declares what a view reads; rename a source lens's slots with .rename({ ... })`,
+        `${definition.signature}: .using declares what a view reads; rename a lens's slots with .rename({ ... })`,
       );
     },
-  }) as LensSource;
+  }) as unknown as Lens;
 }
 
 /**
@@ -300,7 +380,9 @@ export function view<const written extends string>(written: written & CheckSigna
     );
 
   return {
-    using: <const using extends Readonly<Record<string, Abi | LensSource | Struct | ContractSource>>>(using: using) =>
+    using: <const using extends Readonly<Record<string, Abi | ComposableLens | Struct | ContractSource>>>(
+      using: using,
+    ) =>
       function body(
         strings: TemplateStringsArray,
         ...substitutions: Substitution[]
@@ -309,7 +391,7 @@ export function view<const written extends string>(written: written & CheckSigna
           ? "a struct the signature or a struct names isn't in .using"
           : unknown extends SoleParameterType<abiFunction, "inputs"> | SoleParameterType<abiFunction, "outputs">
             ? "a struct the signature or a struct names isn't in .using"
-            : LensSource<abiFunction, Slots<using>>
+            : Lens<abiFunction, Slots<using>>
         : never {
         const misnamed = Object.keys(using).find((alias) => !IDENTIFIER_WITHOUT_DOLLAR.test(alias));
         if (misnamed !== undefined) throw new Error(`${signature}: .using({ ${misnamed} }) is not a name without $`);
@@ -350,7 +432,9 @@ export function view<const written extends string>(written: written & CheckSigna
           using,
           strings: strings.raw,
           substitutions,
-          stack: site.stack ?? "",
+          get stack() {
+            return site.stack ?? "";
+          },
         }) as never;
       },
   };

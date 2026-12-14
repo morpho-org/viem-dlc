@@ -1,29 +1,34 @@
 /** Type checks only, never run: what an author's TypeScript sees before anything is built. */
 import { mapLensResults } from "@morpho-org/viem-dlc/actions";
-import { type BuiltLens, type LensClient, struct, view } from "@morpho-org/viem-dlc/solidity";
-import type { Abi, Address, Hex } from "viem";
+import {
+  type LensClient,
+  type LensRegistry,
+  type LensRegistryClient,
+  struct,
+  view,
+  withLenses,
+} from "@morpho-org/viem-dlc/solidity";
+import { deployless } from "@morpho-org/viem-dlc/transports";
+import { type Address, createPublicClient, type Hex, http } from "viem";
 
 import { tokenAbi, vaultAbi } from "./abis.ts";
-import { sharesOf as sourceSharesOf } from "./lenses.ts";
 import {
   type adaptersOf,
   type balancesOf,
   type legsOf,
-  type MockVault,
   type marketOf,
   type nameOf,
   positionOf,
   sharesOf,
   splitOf,
   vaultOf,
-} from "#lenses";
+} from "./lenses.ts";
 
 type Equal<a, b> = (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false;
 type Expect<_ extends true> = true;
-type ContractsOf<lens> =
-  BuiltLens<lens> extends (client: never, parameters: infer p extends { contracts?: unknown }) => unknown
-    ? p["contracts"]
-    : never;
+type ContractsOf<lens> = lens extends (client: never, parameters: infer p extends { contracts?: unknown }) => unknown
+  ? p["contracts"]
+  : never;
 
 const answer = view("answerOf(uint256 x) returns (uint256)").using({})`return x + 42;`;
 const Leg = struct("Leg { address token; uint256 amount; }");
@@ -32,7 +37,24 @@ const fixed = view("fixedOf(uint256[3] xs) returns (Leg[2])").using({
 })`return [Leg(address(0), xs[0]), Leg(address(0), xs[1])];`;
 const missing = view("missingOf(Key key) returns (uint256)").using({})`return 0;`;
 
-export async function reads(client: LensClient, vault: Address, owner: Address) {
+export async function clients(registry: LensRegistry, vault: Address, owner: Address) {
+  const plain = createPublicClient({ transport: deployless(http()) });
+  const client = plain.extend(withLenses(registry));
+  type _lenses = Expect<Equal<typeof client.lenses, LensRegistry>>;
+  await positionOf(client, { args: [owner], contracts: { vault } });
+  // @ts-expect-error the client carries no lenses: extend it with withLenses
+  await positionOf(plain, { args: [owner], contracts: { vault } });
+  const lensClient: LensClient = plain;
+  // @ts-expect-error a LensClient has the transport, not the lenses
+  await positionOf(lensClient, { args: [owner], contracts: { vault } });
+  // @ts-expect-error a plain http client doesn't serve a lens read, lenses or not
+  await positionOf(createPublicClient({ transport: http() }).extend(withLenses(registry)), {
+    args: [],
+    contracts: { vault },
+  });
+}
+
+export async function reads(client: LensRegistryClient, vault: Address, owner: Address) {
   const one = await positionOf(client, { args: [owner], contracts: { vault }, blockTag: "latest" });
   const split = await splitOf(client, { args: [owner, owner], contracts: { vault, source: vault }, batch: {} });
 
@@ -42,7 +64,6 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   type _none = Expect<Equal<ContractsOf<typeof answer>, undefined>>;
   type _results = Expect<Equal<typeof one, { results: { shares: bigint; assets: bigint }[]; skipped: number[] }>>;
   type _split = Expect<Equal<typeof split.results, { shares: bigint; assets: bigint }[]>>;
-  type _contract = Expect<Equal<typeof MockVault, { abi: Abi; bytecode: Hex; deployedBytecode: Hex }>>;
   type _perItem = Expect<Equal<Parameters<typeof adaptersOf>[1]["contracts"], undefined>>;
   type _addresses = Expect<Equal<Awaited<ReturnType<typeof adaptersOf>>["results"], (readonly Address[])[]>>;
   type _library = Expect<Equal<Awaited<ReturnType<typeof nameOf>>["results"], string[]>>;
@@ -59,7 +80,7 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
     last: { from: Address; amount: bigint };
   };
   type _declared = Expect<Equal<Awaited<ReturnType<typeof marketOf>>["results"], Market[]>>;
-  type Fixed = BuiltLens<typeof fixed>;
+  type Fixed = typeof fixed;
   type _fixedArgs = Expect<Equal<Parameters<Fixed>[1]["args"], readonly (readonly [bigint, bigint, bigint])[]>>;
   type _fixedResults = Expect<Equal<Awaited<ReturnType<Fixed>>["results"], (readonly [Leg, Leg])[]>>;
   type _missing = Expect<Equal<typeof missing, "a struct the signature or a struct names isn't in .using">>;
@@ -76,12 +97,8 @@ export async function reads(client: LensClient, vault: Address, owner: Address) 
   await sharesOf(client, { args: [owner] });
   // @ts-expect-error Position has no such field
   void one.results[0]?.balance;
-  // @ts-expect-error #lenses gives built lenses, which don't compose
-  sharesOf.rename({ vault: "source" });
-  // @ts-expect-error #lenses gives built lenses, which don't compose
-  sharesOf.using({ vault: "source" });
-  // @ts-expect-error a source lens is read through #lenses, not called
-  await sourceSharesOf(client, { args: [owner], contracts: { vault } });
+  // A lens is called and composed as it is: renamed, it's still callable.
+  await sharesOf.rename({ vault: "source" })(client, { args: [owner], contracts: { source: vault } });
 
   const vaults = [vault, owner];
   const page = await vaultOf(client, { args: vaults, contracts: { oracle: vault } });
@@ -128,22 +145,20 @@ export function definitions() {
   // @ts-expect-error a struct has a name and a body
   struct("Leg");
   // @ts-expect-error sharesOf has no slot named token
-  sourceSharesOf.rename({ token: "vault" });
-  // @ts-expect-error a source lens renames its slots with .rename
-  sourceSharesOf.using({ vault: "source" });
-  // @ts-expect-error a built lens doesn't compose
-  view("doubleOf(address owner) returns (uint256)").using({ sharesOf })`return sharesOf(owner) * 2;`;
+  sharesOf.rename({ token: "vault" });
+  // @ts-expect-error a lens renames its slots with .rename
+  sharesOf.using({ vault: "source" });
 
   // @ts-expect-error the input is named
   view("countOf(uint256) returns (uint256)");
   // @ts-expect-error a lens input is a type, not an inline tuple
   view("pairOf((uint256 a, uint256 b) pair) returns (uint256)");
-  const kept = sourceSharesOf.rename({ vault: undefined });
+  const kept = sharesOf.rename({ vault: undefined });
   type _kept = Expect<Equal<ContractsOf<typeof kept>, { vault: Address }>>;
-  const chained = sourceSharesOf.rename({ vault: "source" }).rename({ source: "token" });
+  const chained = sharesOf.rename({ vault: "source" }).rename({ source: "token" });
   type _chained = Expect<Equal<ContractsOf<typeof chained>, { token: Address }>>;
 
-  const renamed = sourceSharesOf.rename({ vault: "token" });
+  const renamed = sharesOf.rename({ vault: "token" });
   const ratio = view("ratioOf(address owner) returns (uint256)").using({
     vault: vaultAbi,
     token: tokenAbi,
@@ -189,10 +204,10 @@ const wideOf = view(`wideOf(
   return wide;
 `;
 
-export function multiline(wide: Awaited<ReturnType<BuiltLens<typeof wideOf>>>["results"][number]) {
+export function multiline(wide: Awaited<ReturnType<typeof wideOf>>["results"][number]) {
   type _first = Expect<Equal<typeof wide.f0, bigint>>;
   type _last = Expect<Equal<typeof wide.f21, bigint>>;
-  type _args = Expect<Equal<Parameters<BuiltLens<typeof wideOf>>[1]["args"], readonly bigint[]>>;
+  type _args = Expect<Equal<Parameters<typeof wideOf>[1]["args"], readonly bigint[]>>;
   // @ts-expect-error Wide has 22 fields
   void wide.f22;
 }

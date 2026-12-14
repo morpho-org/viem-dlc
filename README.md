@@ -773,14 +773,15 @@ const block = await getDeploymentBlockNumber(client, {
 ## Solidity lenses
 
 `@morpho-org/viem-dlc/solidity` writes a lens in TypeScript with a body of raw Solidity. A build
-step compiles each exported lens once. At runtime a lens is a viem-style action: the contracts you
-name are appended to the shared bytecode as constructor arguments, and the items go through
-[`readLens`](#readlens).
+step compiles each exported lens once, into a registry of artifacts keyed by each lens's source. At
+runtime a lens is a viem-style action you call where you defined it: it finds its artifact in the
+client's registry, the contracts you name are appended to the shared bytecode as constructor
+arguments, and the items go through [`readLens`](#readlens).
 
 ### Authoring
 
 ```ts
-// src/lenses.ts: the lenses module, which exports lenses and contracts only
+// src/rpc/erc4626.lens.ts
 import { struct, view } from '@morpho-org/viem-dlc/solidity'
 import { vaultAbi } from './abis.ts'
 
@@ -844,7 +845,7 @@ export const splitOf = view('splitOf(address owner) returns (Position)')
 Per-item targets and libraries need no slots:
 
 ```ts
-const IVault = contract('./contracts/IVault.sol')        // relative to this module, or a URL
+const IVault = contract('./contracts/IVault.sol')        // relative to this module
 const MetadataLib = contract('./contracts/MetadataLib.sol')
 
 const Key = struct('Key { bytes32 id; address user; }')
@@ -892,17 +893,27 @@ The generated code imports the declaration and names it as Solidity does, `IMark
 nested in `IMarkets` and `Market` for one at file level, and so must the body: the build never
 rewrites it.
 
-**Where lenses live.** A lens can't be called where it is defined: the callable one is the built
-lens, imported from `#lenses`. The lenses module exports only lenses and contracts. Keep each lens in
-a file next to its caller, such as `rpc/erc4626.lens.ts` beside `rpc/erc4626.ts`, re-export them all
-from a barrel `src/lenses.ts` that `buildLenses` builds, and import them in the caller from `#lenses`:
+`contract(path, name?)` resolves nothing when it runs: it records `path` as you wrote it, and the build
+resolves it against the module that called `contract()`, which it reads from the call's stack. So a
+lens's module can run where its `.sol` files aren't, such as in a bundle or another package's `dist`.
+`path` is a string: relative to the module (keep it relative), or an absolute path or `file:` URL. A
+`URL` object is refused, since `new URL(path, import.meta.url)` differs in a bundle.
+
+`view()` and `struct()` only parse and check what you wrote, and `view()` and `contract()` capture a
+stack that is formatted only if a build reads it, so defining lenses costs little at module load,
+server bundles included: tens of microseconds per lens.
+
+**Where lenses live.** A lens is called where it is defined, typed from its source. The build imports
+a lenses module that exports lenses and contracts only, so keep each lens in a file of its own next to
+its caller, such as `rpc/erc4626.lens.ts` beside `rpc/erc4626.ts`, re-export them all from a barrel
+`src/lenses.ts` that `buildLenses` builds, and import them in the caller from their file:
 
 ```ts
 // src/lenses.ts
 export * from './rpc/erc4626.lens.ts'
 
 // src/rpc/erc4626.ts
-import { positionOf } from '#lenses'
+import { positionOf } from './erc4626.lens.ts'
 ```
 
 ### Building
@@ -930,17 +941,23 @@ children (ABIs merge when they declare the same interface, whatever their key or
 they are the same contract), a rename of a slot the child doesn't have, a cycle, one struct name
 with two layouts, one short struct name meaning two `.from` structs (`ILeft.Config` and
 `IRight.Config`), two contracts of one name from different files, bytecode that needs a library
-linked (make the library's functions `internal`), and an export that is neither a lens nor a
+linked (make the library's functions `internal`), two lenses with one key that compile differently
+(their `contract()` paths name different files), and an export that is neither a lens nor a
 contract. `view()` itself refuses a data location in a signature (`memory`, `calldata`, `storage`):
 signatures name types only. A solc error inside a body points at
 the author file and line; one elsewhere points at the generated `.sol`.
 
-Per lens, `outDir` gets a readable `<name>.sol` and its compiled `<name>.json`; per contract, a
-`<name>.json` of its `abi`, `bytecode` and `deployedBytecode`, which `index.js` exports too, with
-the ABI typed `as const` in `index.d.ts`. The constructor takes the lens's merged slots in
-alphabetical order.
+What `outDir` gets:
 
-Keep test-only contracts out of the app's `#lenses`: export mocks, such as one whose
+- per lens, a readable `<name>.sol` and its compiled `<name>.json`;
+- `lenses.js`, the registry: `export const lenses = { [key]: { abi, bytecode, slots } }`, each entry
+  commented with the exports it serves, and `lenses.d.ts`, which types it as `LensRegistry`;
+- per contract, a `<name>.json` of its `abi`, `bytecode` and `deployedBytecode`, which `index.js`
+  exports too, with the ABI typed `as const` in `index.d.ts`.
+
+The constructor takes the lens's merged slots in alphabetical order.
+
+Keep test-only contracts out of the app's build: export mocks, such as one whose
 `deployedBytecode` a test injects with `setCode`, from a second lenses module that builds into its
 own `outDir`.
 
@@ -956,40 +973,64 @@ Options:
   older one, such as `"paris"`, for a chain without `PUSH0` or `MCOPY`.
 - `cacheDir`: where compiles are cached.
 
-### `#lenses`
+### The registry
 
-Import source lenses directly to compose them, and read them through `#lenses`. Set it up once:
+A lens finds its compiled artifact by its **key**: the first 16 bytes of the keccak256 of its
+canonical source tree, computed the first time the lens is called and kept. The build computes the
+same key for each artifact it writes. The tree, as JSON, holds:
 
-```jsonc
-// package.json
-"imports": {
-  "#lenses": {
-    "lens-source": "./generated/source.d.cts",
-    "types": "./generated/index.d.ts",
-    "default": "./generated/index.js"
-  }
-}
+- a key format version;
+- the signature, its whitespace collapsed as `view()` does;
+- the template's raw strings, exactly as written;
+- each `${}` substitution's `contract()` path, as written, and name;
+- each `.using` entry, in order: its alias, and an ABI's JSON, a `contract()`'s path and name, a
+  struct's signature and the contract it is `.from()`, or a child lens's own tree hash and its
+  renames;
+- the lens's own renames.
 
-// tsconfig.json
-"compilerOptions": { "customConditions": ["lens-source"] }
+The export's name isn't part of it, so two exports of one source share an entry. Neither are the
+`.sol` files, which the runtime doesn't have: two lenses of one source whose `contract()` paths, being
+relative, name different files share a key, which the build and `withLenses` refuse when they compile
+differently.
+
+`withLenses(...registries)` is a client decorator that puts the registries on the client:
+
+```ts
+import { withLenses } from '@morpho-org/viem-dlc/solidity'
+import { lenses } from '../generated/lenses.js'
+import { lenses as sdkLenses } from 'some-sdk/lenses'
+
+const client = createPublicClient({ chain, transport: cache(http(url), { store }) })
+  .extend(withLenses(lenses, sdkLenses))
 ```
 
-The build writes `generated/source.d.cts`, which maps the lenses module to its built types. Under the
-`lens-source` condition your own code reads those, so it type-checks against the sources with no
-`index.d.ts` built yet; commit `source.d.cts` (it changes only when the lenses module moves) or build
-before type-checking.
+It merges the registries, and those the client already carries, so several packages can each ship
+their own; two that hold different artifacts under one key throw (one source, built from different
+`.sol` files or with different solc settings). The registry lives on the client,
+not the transport, so it doesn't matter how the transport is wrapped (`failover`, `rateLimiter`, ...).
+A lens's type requires a client with lenses and a `deployless` or `cache` transport
+(`LensRegistryClient`). Calling a lens on a client without lenses throws, saying how to add them; a
+lens its registry lacks throws `positionOf(…)@0x… isn't in this client's lenses: run the lens build,
+or extend the client with withLenses(...)`.
 
-`Built` maps each source lens to its built type, callable and with no `.using` or `.rename`, and each contract to
-`{ abi, bytecode, deployedBytecode }`. A source lens is the other way round, so calling one is a type
-error (and throws). So is calling `.using` on a source lens, which throws pointing at `.rename`:
-`.using` declares what a `view` reads. Node runs the built JavaScript. Packages that depend on yours get the generated
-declarations and need neither your sources nor solc.
+`lenses.d.ts` never changes, so commit it (or build before type-checking) and the file that extends the
+client type-checks with nothing built. The lenses themselves need no build to type-check.
+
+**Keys follow the TypeScript, not the `.sol` files.** Edit a lens's body, signature or `.using` and
+its key changes, so a stale registry fails loudly until the build runs again. Edit only a `.sol` file a
+lens imports and the key stays: under `next dev` or any watcher that doesn't rerun the build, the lens
+keeps reading the artifact compiled from the old file until the build reruns.
+
+A package that ships lenses ships the registry next to them, such as a `./lenses` export pointing at
+`generated/lenses.js`, and its consumers extend their clients with it. They need neither its `.sol`
+files nor solc.
 
 ### Reading
 
 ```ts
-import { positionOf } from '#lenses'
+import { positionOf } from './erc4626.lens.ts'
 
+// client: client.extend(withLenses(lenses)), over a deployless or cache transport
 const { results, skipped } = await positionOf(client, {
   args: owners,                     // one item per call of positionOf(address owner)
   contracts: { vault: vaultAddress }, // exactly the lens's slots
@@ -999,7 +1040,7 @@ const { results, skipped } = await positionOf(client, {
 
 A lens calls [`readLens`](#readlens) against its counterfactual address, created through the
 deterministic deployment proxy (`0x4e59…956c`) within the call, so the client needs the
-`deployless` or `cache` transport. `args` is always an array; one item is a single read. The other
+`deployless` or `cache` transport, and [lenses](#the-registry). `args` is always an array; one item is a single read. The other
 options are `blockNumber`, `blockTag`, `stateOverride`, `blockOverrides`, `batch`, `cache` and `label`.
 `results` is dense and ordered, and `skipped` holds indices into `args`.
 
@@ -1020,7 +1061,7 @@ and the page:
 
 ```ts
 import { mapLensResults } from '@morpho-org/viem-dlc/actions'
-import { positionOf } from '#lenses'
+import { positionOf } from './erc4626.lens.ts'
 
 const page = await positionOf(client, {
   args: owners,
@@ -1037,7 +1078,8 @@ const byOwner = mapLensResults(owners, page, {
 
 - One public input and one output per lens. Within one export, one struct name has one layout, and
   one contract name one file.
-- No composing lenses another package has already built.
+- Composing another package's lens needs the `.sol` files its `contract()` values name, which
+  packages don't usually ship; one that reads only ABIs composes.
 - The chain needs the deterministic deployment proxy.
 
 ## Utilities

@@ -1,4 +1,4 @@
-/** Built lenses executed on Anvil: composition, pagination, rebinding and history. */
+/** Lenses called through a client's registry, and executed on Anvil: composition, pagination, rebinding and history. */
 import {
   type Address,
   createPublicClient,
@@ -26,8 +26,9 @@ import { afterAll, beforeAll, describe, expect, it, type Mock, vi } from "vitest
 import { type LensClient, mapLensResults } from "../../src/actions/read-lens.js";
 import { chainConfig, ethereumFacts } from "../../src/chains/index.js";
 import { buildNamespace } from "../../src/solidity/build/namespace.js";
-import { type Built, view } from "../../src/solidity/index.js";
-import { DETERMINISTIC_DEPLOYMENT_PROXY } from "../../src/solidity/runtime.js";
+import { type LensRegistry, type LensRegistryClient, view, withLenses } from "../../src/solidity/index.js";
+import { lensKey, sourceOf } from "../../src/solidity/lens.js";
+import { DETERMINISTIC_DEPLOYMENT_PROXY, lensFromArtifact } from "../../src/solidity/runtime.js";
 import { deployless } from "../../src/transports/deployless/index.js";
 import { ETH_CALL_POLICY_ADDRESS } from "../../src/transports/state-overrides.js";
 import { ENVELOPE_ADDRESS, FACTORY_BYTECODE_REVERT } from "../../src/utils/deployless/codec.envelope.js";
@@ -36,13 +37,13 @@ import * as lenses from "./fixtures/author/src/lenses.ts";
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 
 const artifacts = buildNamespace(lenses, "test/solidity/.generated/read");
-// Imported by URL, so the types come from the source module instead of a build that may not exist yet.
-const built: Built<typeof lenses> = await import(new URL("./.generated/read/index.js", import.meta.url).href);
+/** The registry a build writes, imported by URL as an app imports its own. */
+const registryAt = async (dir: string): Promise<LensRegistry> =>
+  (await import(new URL(`./.generated/${dir}/lenses.js`, import.meta.url).href)).lenses;
+const registry = await registryAt("read");
 const timeOf = view("timeOf(uint256 x) returns (uint256)").using({})`return block.timestamp + x;`;
 buildNamespace({ timeOf }, "test/solidity/.generated/time");
-const time: Built<{ timeOf: typeof timeOf }> = await import(
-  new URL("./.generated/time/index.js", import.meta.url).href
-);
+const timeLenses = await registryAt("time");
 
 const anvilChain = defineChain({ ...foundry, ...chainConfig }).extend({ viemDlc: ethereumFacts });
 const owner = (i: number) => pad(toHex(i + 1), { size: 20 });
@@ -59,6 +60,17 @@ const lensAddress = (name: keyof typeof artifacts, contracts: readonly Address[]
     bytecode: encodeDeployData({ ...artifacts[name], args: contracts }),
   });
 
+/** A client over `request` that answers every page with `[5]`, carrying the fixture's lenses. */
+const mockClient = (request = pageOf5()) => ({
+  request,
+  client: createPublicClient({ chain: foundry, transport: custom({ request }) }).extend(
+    withLenses(registry),
+  ) as unknown as LensRegistryClient,
+});
+function pageOf5() {
+  return vi.fn().mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
+}
+
 /** The policy the first request to `request` carried in its state overrides. */
 const sentPolicy = (request: Mock) => {
   const overrides = (request.mock.calls[0]![0] as { params: readonly unknown[] }).params[2] as Record<
@@ -71,50 +83,85 @@ const sentPolicy = (request: Mock) => {
   return JSON.parse(fromHex(policy.code!, "string"));
 };
 
-it("exports from #lenses at runtime exactly what the source module exports", () => {
-  expect(Object.keys(built)).toEqual(Object.keys(lenses));
+it("writes every exported lens into the registry under its key, and no contract", () => {
+  const roots = Object.entries(lenses).flatMap(([name, value]) => {
+    const source = sourceOf(value);
+    return source ? [[name, lensKey(source)] as const] : [];
+  });
+  expect(Object.keys(registry).sort()).toEqual(roots.map(([, key]) => key).sort());
+  for (const [name, key] of roots) expect(registry[key]).toEqual(artifacts[name as keyof typeof artifacts]);
 });
 
 it("still checks the contracts for no items, then sends nothing", async () => {
-  const client = createPublicClient({ chain: anvilChain, transport: deployless(custom({ request: vi.fn() })) });
-  const request = vi.spyOn(client, "request");
+  const { client, request } = mockClient(vi.fn());
 
   // @ts-expect-error splitOf needs its source slot
-  await expect(built.splitOf(client, { args: [], contracts: { vault: bob } })).rejects.toThrow(
+  await expect(lenses.splitOf(client, { args: [], contracts: { vault: bob } })).rejects.toThrow(
     "splitOf: contracts.source is missing",
   );
-  expect(await built.splitOf(client, { args: [], contracts: { vault: bob, source: alice } })).toEqual({
+  expect(await lenses.splitOf(client, { args: [], contracts: { vault: bob, source: alice } })).toEqual({
     results: [],
     skipped: [],
   });
   expect(request).not.toHaveBeenCalled();
   // Never called: the types refuse a client whose transport isn't deployless or cache.
-  const plain = createPublicClient({ transport: http("http://127.0.0.1:1") });
+  const plain = createPublicClient({ transport: http("http://127.0.0.1:1") }).extend(withLenses(registry));
   // @ts-expect-error a plain http client doesn't serve a lens read
-  expect(typeof (() => built.sharesOf(plain, { args: [], contracts: { vault: bob } }))).toBe("function");
+  expect(typeof (() => lenses.sharesOf(plain, { args: [], contracts: { vault: bob } }))).toBe("function");
 });
 
-it("throws when a source lens is called", () => {
-  // @ts-expect-error a source lens is read through #lenses, not called
-  expect(() => lenses.positionOf()).toThrow(
-    "positionOf(address owner) returns (Position): this is the source lens, which only describes it. Read it through the built lenses (`#lenses`) that buildLenses emits.",
+it("says how to add lenses to a client without any, and names a lens its registry lacks", async () => {
+  const key = lensKey(sourceOf(lenses.positionOf)!);
+  const bare = createPublicClient({ chain: anvilChain, transport: deployless(custom({ request: vi.fn() })) });
+
+  // @ts-expect-error the client carries no lenses
+  await expect(lenses.positionOf(bare, { args: [bob], contracts: { vault: bob } })).rejects.toThrow(
+    `positionOf(…)@${key}: this client has no lenses. Extend it with the registry the lens build writes: client.extend(withLenses(lenses))`,
+  );
+  await expect(
+    lenses.positionOf(bare.extend(withLenses(timeLenses)), { args: [bob], contracts: { vault: bob } }),
+  ).rejects.toThrow(
+    `positionOf(…)@${key} isn't in this client's lenses: run the lens build, or extend the client with withLenses(...)`,
   );
 });
 
-it("refuses .using on a source lens, pointing at .rename", () => {
-  // @ts-expect-error a source lens renames its slots with .rename
+it("reads as the artifact itself would: same request, address, label, blob key and policy", async () => {
+  const parameters = {
+    args: [bob, alice],
+    contracts: { vault: bob, source: alice },
+    cache: { ttl: 60_000 },
+    label: "split",
+    batch: { compress: true },
+  } as const;
+  const direct = pageOf5();
+  await lensFromArtifact(artifacts.splitOf)(
+    createPublicClient({ chain: foundry, transport: custom({ request: direct }) }) as unknown as LensClient,
+    parameters,
+  );
+  const { client, request } = mockClient();
+  await lenses.splitOf(client, parameters);
+
+  expect(request.mock.calls).toEqual(direct.mock.calls);
+  const [{ data }] = (request.mock.calls[0]![0] as { params: [{ data: Hex }] }).params;
+  expect(data).toContain(lensAddress("splitOf", [alice, bob]).slice(2).toLowerCase());
+  const label = `splitOf@${keccak256(artifacts.splitOf.bytecode).slice(2, 10)}`;
+  expect(sentPolicy(request)).toMatchObject({
+    label: `${label}:split`,
+    cache: { ttl: 60_000, blobKey: `${label}/${lensAddress("splitOf", [alice, bob])}` },
+  });
+});
+
+it("refuses .using on a lens, pointing at .rename", () => {
+  // @ts-expect-error a lens renames its slots with .rename
   expect(() => lenses.sharesOf.using({ vault: "source" })).toThrow(
-    "sharesOf(address owner) returns (uint256): .using declares what a view reads; rename a source lens's slots with .rename({ ... })",
+    "sharesOf(address owner) returns (uint256): .using declares what a view reads; rename a lens's slots with .rename({ ... })",
   );
 });
 
-it("passes a built lens's per-chain batch.gas to readLens, which picks the client chain's", async () => {
-  const request = vi
-    .fn()
-    .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
-  const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+it("passes a lens's per-chain batch.gas to readLens, which picks the client chain's", async () => {
+  const { client, request } = mockClient();
 
-  await built.sharesOf(client, {
+  await lenses.sharesOf(client, {
     args: [bob],
     contracts: { vault: bob },
     batch: {
@@ -125,28 +172,22 @@ it("passes a built lens's per-chain batch.gas to readLens, which picks the clien
   expect(sentPolicy(request).batch.gas).toEqual({ fixed: 7, item: { avg: 8 } });
 });
 
-it("appends a built lens's label to its own", async () => {
-  const request = vi
-    .fn()
-    .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
-  const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+it("appends a lens's label to its own", async () => {
+  const { client, request } = mockClient();
 
-  await built.sharesOf(client, { args: [bob], contracts: { vault: bob }, label: "vault-shares" });
+  await lenses.sharesOf(client, { args: [bob], contracts: { vault: bob }, label: "vault-shares" });
 
   expect(sentPolicy(request).label).toBe(
     `sharesOf@${keccak256(artifacts.sharesOf.bytecode).slice(2, 10)}:vault-shares`,
   );
 });
 
-it("labels a built lens with its function and code hash, the same whatever contracts it is bound to", async () => {
+it("labels a lens with its function and code hash, the same whatever contracts it is bound to", async () => {
   const labels: unknown[] = [];
   for (const vault of [bob, alice]) {
-    const request = vi
-      .fn()
-      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
-    const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+    const { client, request } = mockClient();
 
-    await built.sharesOf(client, { args: [bob], contracts: { vault } });
+    await lenses.sharesOf(client, { args: [bob], contracts: { vault } });
 
     labels.push(sentPolicy(request).label);
   }
@@ -155,19 +196,16 @@ it("labels a built lens with its function and code hash, the same whatever contr
   expect(labels).toEqual([label, label]);
 });
 
-it("keys a built lens's cache by its own label and address unless the caller names the blob", async () => {
+it("keys a lens's cache by its own label and address unless the caller names the blob", async () => {
   const policies: { cache: { blobKey: string; ttl: number } }[] = [];
   for (const [vault, cache] of [
     [bob, { ttl: 60_000 }],
     [alice, { ttl: 60_000 }],
     [bob, { ttl: 60_000, blobKey: "shares" }],
   ] as const) {
-    const request = vi
-      .fn()
-      .mockResolvedValue(encodeAbiParameters([{ type: "uint256[]" }, { type: "uint256[]" }], [[5n], []]));
-    const client = createPublicClient({ chain: foundry, transport: custom({ request }) }) as unknown as LensClient;
+    const { client, request } = mockClient();
 
-    await built.sharesOf(client, { args: [bob], contracts: { vault }, cache, label: "vault-shares" });
+    await lenses.sharesOf(client, { args: [bob], contracts: { vault }, cache, label: "vault-shares" });
 
     policies.push(sentPolicy(request));
   }
@@ -180,13 +218,13 @@ it("keys a built lens's cache by its own label and address unless the caller nam
   expect(named).toEqual({ ttl: 60_000, blobKey: "shares" });
 });
 
-describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
+describe.skipIf(!requireAnvil())("lenses on anvil", () => {
   let anvil: Awaited<ReturnType<typeof startAnvil>>;
   let vaultA: Address;
   let vaultB: Address;
 
   beforeAll(async () => {
-    anvil = await startAnvil(built.MockVault);
+    anvil = await startAnvil(artifacts.MockVault);
     vaultA = await anvil.deployVault(2n);
     vaultB = await anvil.deployVault(3n);
     await anvil.writeVault(vaultA, "setBalances", [
@@ -217,7 +255,9 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       },
     });
     return {
-      client: createPublicClient({ chain: anvilChain, transport: deployless(transport, { batchSize }) }),
+      client: createPublicClient({ chain: anvilChain, transport: deployless(transport, { batchSize }) }).extend(
+        withLenses(registry, timeLenses),
+      ),
       calls,
     };
   };
@@ -225,7 +265,10 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   it("composes two vaults into named structs from one upstream eth_call", async () => {
     const { client, calls } = deploylessClient();
 
-    const page = await built.splitOf(client, { args: [bob, alice, bob], contracts: { vault: vaultA, source: vaultB } });
+    const page = await lenses.splitOf(client, {
+      args: [bob, alice, bob],
+      contracts: { vault: vaultA, source: vaultB },
+    });
 
     // Shares come from `source` and are valued at `vault`'s rate: any other binding changes the numbers.
     expect(page).toEqual({ results: [position(19n, 38n), position(7n, 14n), position(19n, 38n)], skipped: [] });
@@ -241,7 +284,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     const cap = 1536;
     const { client, calls } = deploylessClient(cap);
 
-    const page = await built.sharesOf(client, { args: owners, contracts: { vault } });
+    const page = await lenses.sharesOf(client, { args: owners, contracts: { vault } });
 
     expect(page).toEqual({
       results: owners.flatMap((_, i) => (i === 1 || i === 182 ? [] : [BigInt(i * 7 + 1)])),
@@ -281,7 +324,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     ]);
     const { client } = deploylessClient();
     const read = (vault: Address, args: readonly Address[], blockNumber?: bigint) =>
-      built.positionOf(client, { args, contracts: { vault }, blockNumber });
+      lenses.positionOf(client, { args, contracts: { vault }, blockNumber });
 
     expect(
       await Promise.all([
@@ -310,14 +353,14 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       { address: vaultA, stateDiff: [{ slot: numberToHex(3, { size: 32 }), value: numberToHex(10, { size: 32 }) }] },
     ];
 
-    expect(await built.exposureOf(client, { args: [bob, alice], contracts: { vault: vaultA } })).toEqual({
+    expect(await lenses.exposureOf(client, { args: [bob, alice], contracts: { vault: vaultA } })).toEqual({
       results: [
         { redeemable: 10n, cap: 1000n, enabled: true },
         { redeemable: 22n, cap: 0n, enabled: false },
       ],
       skipped: [],
     });
-    expect(await built.positionOf(client, { args: [bob], contracts: { vault: vaultA }, stateOverride })).toEqual({
+    expect(await lenses.positionOf(client, { args: [bob], contracts: { vault: vaultA }, stateOverride })).toEqual({
       results: [position(5n, 50n)],
       skipped: [],
     });
@@ -340,14 +383,14 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
       ],
     ];
 
-    expect(await built.balancesOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
+    expect(await lenses.balancesOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
       results: [
         { total: 12n, legs: legs[0] },
         { total: 13n, legs: legs[1] },
       ],
       skipped: [],
     });
-    expect(await built.legsOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
+    expect(await lenses.legsOf(client, { args: keys, contracts: { vault: vaultA } })).toEqual({
       results: legs,
       skipped: [],
     });
@@ -361,9 +404,9 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
 
     expect(
       await Promise.all([
-        built.adaptersOf(client, { args: [vaultA, vaultB] }),
-        built.nameOf(client, { args: [vaultA, bob] }),
-        built.timelockOf(client, { args: [vaultA] }),
+        lenses.adaptersOf(client, { args: [vaultA, vaultB] }),
+        lenses.nameOf(client, { args: [vaultA, bob] }),
+        lenses.timelockOf(client, { args: [vaultA] }),
       ]),
     ).toEqual([
       { results: [[getAddress(bob), getAddress(alice)], [getAddress(alice)]], skipped: [] },
@@ -375,10 +418,10 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
 
   it("reads each vault's adapters and prices, one vault reverting, in one eth_call, and maps them by vault", async () => {
     const [oracle, a1, a2, a3] = [
-      await anvil.deploy(built.MockOracle),
-      await anvil.deploy(built.MockAdapter, [100n]),
-      await anvil.deploy(built.MockAdapter, [250n]),
-      await anvil.deploy(built.MockAdapter, [40n]),
+      await anvil.deploy(artifacts.MockOracle),
+      await anvil.deploy(artifacts.MockAdapter, [100n]),
+      await anvil.deploy(artifacts.MockAdapter, [250n]),
+      await anvil.deploy(artifacts.MockAdapter, [40n]),
     ];
     const [two, one, broken] = [await anvil.deployVault(1n), await anvil.deployVault(1n), await anvil.deployVault(1n)];
     await anvil.writeVault(two, "setAdapters", [[a1, a2]]);
@@ -388,7 +431,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     const { client, calls } = deploylessClient();
     const price = (vault: Address) => BigInt(Number.parseInt(vault.slice(-2), 16) + 1);
 
-    expect(await built.vaultOf(client, { args: [two, broken, one], contracts: { oracle } })).toEqual({
+    expect(await lenses.vaultOf(client, { args: [two, broken, one], contracts: { oracle } })).toEqual({
       results: [
         {
           totalAssets: 350n,
@@ -405,7 +448,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     expect(calls).toHaveLength(1);
 
     const vaults = [two, broken, one];
-    const byVault = mapLensResults(vaults, await built.vaultOf(client, { args: vaults, contracts: { oracle } }), {
+    const byVault = mapLensResults(vaults, await lenses.vaultOf(client, { args: vaults, contracts: { oracle } }), {
       key: (vault) => vault,
       onSkipped: "omit",
     });
@@ -418,24 +461,24 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
 
   it("emits contracts whose deployed bytecode runs where setCode puts it", async () => {
     const at = owner(5000);
-    await anvil.setCode(at, built.MockVault.deployedBytecode);
+    await anvil.setCode(at, artifacts.MockVault.deployedBytecode);
     const client = createPublicClient({ chain: anvilChain, transport: http(anvil.url) });
 
-    expect(await client.readContract({ address: at, abi: built.MockVault.abi, functionName: "name" })).toBe(
+    expect(await client.readContract({ address: at, abi: artifacts.MockVault.abi, functionName: "name" })).toBe(
       "Mock Vault",
     );
   });
 
   it("returns structs as the contract's file declares them, nested in an interface or at file level", async () => {
-    const markets = getAddress(await anvil.deploy(built.MockMarkets));
+    const markets = getAddress(await anvil.deploy(artifacts.MockMarkets));
     const { client } = deploylessClient();
     const id = pad("0x07", { size: 32 });
     const flow = { from: markets, amount: 21n };
 
     expect(
       await Promise.all([
-        built.marketOf(client, { args: [id], contracts: { markets } }),
-        built.flowOf(client, { args: [id], contracts: { markets } }),
+        lenses.marketOf(client, { args: [id], contracts: { markets } }),
+        lenses.flowOf(client, { args: [id], contracts: { markets } }),
       ]),
     ).toEqual([
       {
@@ -458,7 +501,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
   it("applies block overrides to what the body reads", async () => {
     const { client } = deploylessClient();
 
-    expect(await time.timeOf(client, { args: [1n, 2n], blockOverrides: { time: 1_000n } })).toEqual({
+    expect(await timeOf(client, { args: [1n, 2n], blockOverrides: { time: 1_000n } })).toEqual({
       results: [1_001n, 1_002n],
       skipped: [],
     });
@@ -468,7 +511,7 @@ describe.skipIf(!requireAnvil())("built lenses on anvil", () => {
     const { client } = deploylessClient();
 
     // @ts-expect-error splitOf needs its source slot
-    await expect(built.splitOf(client, { args: [bob], contracts: { vault: vaultA } })).rejects.toThrow(
+    await expect(lenses.splitOf(client, { args: [bob], contracts: { vault: vaultA } })).rejects.toThrow(
       "splitOf: contracts.source is missing",
     );
   });
