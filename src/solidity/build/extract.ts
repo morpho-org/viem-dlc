@@ -7,9 +7,19 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
 
-/** The module lenses are written with. */
-export const SOLIDITY = "@morpho-org/viem-dlc/solidity";
-const FACTORIES = new Set(["view", "struct", "contract"]);
+import {
+  type EstreeNode,
+  factoryOf,
+  lensBindings,
+  lensFactories,
+  nameOf,
+  SOLIDITY,
+  TYPE_WRAPPERS,
+  unwrap,
+} from "../../internal/lens-roots.js";
+
+export { SOLIDITY };
+
 const TYPE_KEYS = new Set([
   "typeAnnotation",
   "typeParameters",
@@ -18,14 +28,6 @@ const TYPE_KEYS = new Set([
   "superTypeArguments",
   "implements",
   "decorators",
-]);
-const TYPE_WRAPPERS = new Set([
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "TSInstantiationExpression",
-  "ParenthesizedExpression",
 ]);
 const MUTATING_METHODS = new Set([
   "push",
@@ -61,8 +63,8 @@ const BUILTINS = new Set([
   "console",
 ]);
 
-/** An ESTree node, as oxc-parser gives it. */
-type Node = { type: string; start: number; end: number; [key: string]: unknown };
+/** An ESTree node, as oxc-parser gives it, with its offsets. */
+type Node = EstreeNode & { start: number; end: number };
 
 export class ExtractError extends Error {}
 
@@ -103,10 +105,6 @@ const childNodes = (node: Node, skipTypes = true): [string, Node][] =>
           ? [[key, value]]
           : [],
   );
-
-const unwrap = (node: Node): Node => (TYPE_WRAPPERS.has(node.type) ? unwrap(node.expression as Node) : node);
-
-const nameOf = (node: Node) => (node.type === "Identifier" ? (node.name as string) : (node.value as string));
 
 /** The identifier a member chain starts at: `abi` in `abi.items[0].name`. */
 function rootIdentifier(node: Node): string | undefined {
@@ -405,67 +403,19 @@ export function extract(file: string, source: string): Extraction | undefined {
     }
   }
 
-  // The lens factories as this module names them: `view`, an alias, or a namespace's member.
-  const factories = new Map<string, string>();
-  for (const [local, { spec, imported }] of imports)
-    if (spec === SOLIDITY && (imported === "*" || FACTORIES.has(imported))) factories.set(local, imported);
+  // The lens factories as this module names them, and the bindings that are lenses.
+  const factories = lensFactories(program.body as Node[]);
   if (factories.size === 0) return undefined;
-  const factoryOf = (callee: Node): string | undefined => {
-    const inner = unwrap(callee);
-    if (inner.type === "Identifier") {
-      const factory = factories.get(inner.name as string);
-      return factory === "*" ? undefined : factory;
-    }
-    if (inner.type === "MemberExpression" && !inner.computed && unwrap(inner.object as Node).type === "Identifier")
-      return factories.get(unwrap(inner.object as Node).name as string) === "*"
-        ? ((inner.property as Node).name as string)
-        : undefined;
-    return undefined;
-  };
-
-  // A lens binding's initializer is a chain from a view() call, or a .rename() of another lens binding or an import.
-  const lensKinds = new Map<string, { kind: "view" | "contract" | "renamed"; call?: Node }>();
-  const chainOf = (init: Node): { kind: "view" | "contract" | "renamed"; call?: Node } | undefined => {
-    let renamed = false;
-    for (let node = unwrap(init); ; ) {
-      if (node.type === "TaggedTemplateExpression") node = unwrap(node.tag as Node);
-      else if (node.type === "CallExpression") {
-        const factory = factoryOf(node.callee as Node);
-        if (factory === "view" || factory === "contract") return { kind: factory, call: node };
-        if (factory) return undefined;
-        node = unwrap(node.callee as Node);
-      } else if (node.type === "MemberExpression" && !node.computed) {
-        if ((node.property as Node).name === "rename") renamed = true;
-        node = unwrap(node.object as Node);
-      } else if (node.type === "Identifier") {
-        const name = node.name as string;
-        if (!renamed) return undefined;
-        if (lensKinds.get(name)?.kind === "view" || lensKinds.get(name)?.kind === "renamed") return { kind: "renamed" };
-        if (imports.has(name) && !factories.has(name)) return { kind: "renamed" };
-        return undefined;
-      } else return undefined;
-    }
-  };
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const unit of units) {
-      if (unit.kind !== "variable" || unit.declaration.kind !== "const") continue;
-      for (const declarator of unit.declaration.declarations as Node[]) {
-        const id = declarator.id as Node;
-        if (id.type !== "Identifier" || lensKinds.has(id.name as string) || !declarator.init) continue;
-        const chain = chainOf(declarator.init as Node);
-        if (chain) {
-          lensKinds.set(id.name as string, chain);
-          changed = true;
-        }
-      }
-    }
-  }
+  const lensKinds = lensBindings(program.body as Node[], factories);
 
   // Every view() must be the call a top-level lens binding's chain starts at.
   const bindingCalls = new Set([...lensKinds.values()].flatMap(({ call }) => (call ? [call] : [])));
   const findViews = (node: Node) => {
-    if (node.type === "CallExpression" && factoryOf(node.callee as Node) === "view" && !bindingCalls.has(node))
+    if (
+      node.type === "CallExpression" &&
+      factoryOf(node.callee as Node, factories) === "view" &&
+      !bindingCalls.has(node)
+    )
       throw new ExtractError(
         `${where(node)}: a lens is an exported top-level const whose value is a view(…) chain, and this view() isn't one: the build can't see it`,
       );
