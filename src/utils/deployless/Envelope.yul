@@ -40,7 +40,7 @@
  * On deploy OOG:        revert(OOG_SENTINEL)                             — factory/constructor drained
  * On deploy fail:       revert(CounterfactualDeployFailed(bytes("")))    — or `target` already had code
  *
- * Build: `pnpm build:Envelope` — prints the hex constant to paste into codec.envelope.ts.
+ * Build: `bun run build:Envelope` — prints the hex constant to paste into codec.envelope.ts.
  */
 object "Envelope" {
     code {

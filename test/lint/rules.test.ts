@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 
 import { RuleTester } from "eslint";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import plugin from "../../src/lint/index.js";
 
@@ -138,4 +138,16 @@ it("names itself and its version as the package does, and enables both rules in 
       "viem-dlc/no-side-effect-imports-with-lenses": "error",
     },
   });
+});
+
+it("takes its version from the generated version source, not a literal", async () => {
+  vi.resetModules();
+  vi.doMock("../../src/version.js", () => ({ version: "9.9.9-generated" }));
+  try {
+    const { default: reloaded } = await import("../../src/lint/index.js");
+    expect(reloaded.meta).toEqual({ name: "viem-dlc", version: "9.9.9-generated" });
+  } finally {
+    vi.doUnmock("../../src/version.js");
+    vi.resetModules();
+  }
 });

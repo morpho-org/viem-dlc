@@ -37,7 +37,7 @@ const FACTORY_BYTECODE_RETURN_VIEM = deploylessCallViaFactoryBytecode.toLowerCas
  * {@link ENVELOPE_ADDRESS} by an `eth_call` state override and called with the tuple as calldata
  * (docs/000016-tib-override-delivered-envelope.md). {@link deliveryParams} builds either request.
  *
- * Source: ./Envelope.yul. Regenerate with `pnpm build:Envelope` and paste the output here.
+ * Source: ./Envelope.yul. Regenerate with `bun run build:Envelope` and paste the output here.
  *
  * Behavior:
  *   1. If `target` already has code, REVERT with `CounterfactualDeployFailed(bytes)` (selector

@@ -1,0 +1,4 @@
+[install]
+# Keep the package's three-day dependency release delay (Bun uses seconds). Bun reads bunfig.toml
+# from the project it installs, so ../bunfig.toml doesn't reach this one.
+minimumReleaseAge = 259200

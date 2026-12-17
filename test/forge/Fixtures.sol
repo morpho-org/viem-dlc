@@ -37,7 +37,7 @@ library Env {
     /// Builds the envelope from its Yul with the package's own script, and checks the pasted constant matches.
     function build() internal returns (bytes memory code) {
         string[] memory cmd = new string[](5);
-        (cmd[0], cmd[1], cmd[2], cmd[3], cmd[4]) = ("pnpm", "-s", "--dir", "../..", "build:Envelope");
+        (cmd[0], cmd[1], cmd[2], cmd[3], cmd[4]) = ("bun", "run", "--silent", "--cwd=../..", "build:Envelope");
         code = VM.ffi(cmd);
         bytes memory ts = bytes(VM.readFile("../../src/utils/deployless/codec.envelope.ts"));
         bytes memory hex_ = bytes(VM.toString(code));
@@ -46,7 +46,7 @@ library Env {
             while (j < hex_.length && ts[i + j] == hex_[j]) j++;
             if (j == hex_.length) return code;
         }
-        revert("codec.envelope.ts is stale: rerun pnpm build:Envelope");
+        revert("codec.envelope.ts is stale: rerun bun run build:Envelope");
     }
 
     function config(bytes4 sel, bool inDyn, uint256 inSize, bool outDyn, uint256 outSize, bool compressed)
@@ -80,9 +80,9 @@ library Env {
         // Named by content: tests run in parallel and must not share a scratch file.
         string memory file = string.concat("out/flz-", VM.toString(abi.encodePacked(keccak256(body_))), ".hex");
         VM.writeFile(file, VM.toString(body_));
-        string[] memory cmd = new string[](8);
-        (cmd[0], cmd[1], cmd[2], cmd[3]) = ("pnpm", "-s", "--dir", "../..");
-        (cmd[4], cmd[5], cmd[6], cmd[7]) = ("exec", "tsx", "test/forge/flz-compress.ts", string.concat("test/forge/", file));
+        string[] memory cmd = new string[](7);
+        (cmd[0], cmd[1], cmd[2], cmd[3]) = ("bun", "run", "--silent", "--cwd=../..");
+        (cmd[4], cmd[5], cmd[6]) = ("tsx", "test/forge/flz-compress.ts", string.concat("test/forge/", file));
         return abi.encodePacked(word(clearWire, 0), word(clearWire, 32), VM.ffi(cmd));
     }
 

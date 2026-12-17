@@ -14,7 +14,6 @@ chunk is a call to a fixed address whose code is the envelope, placed there by t
 parameter of `eth_call`, with the same argument tuple as calldata. The envelope still deploys the
 lens through the factory inside the call, so nothing about the lens changes. If a provider doesn't
 honor the override, the opening wave detects it and the range is fetched again as initcode.
-APPS-1406 holds the implementation plan.
 
 ## Intent
 
@@ -117,8 +116,6 @@ TIB's predicate paragraph.
 Deliberately unchanged: the wire format, the record format, the telemetry words, the cache's entry
 keys, the result shape of `readLens`, and the lens contract.
 
-APPS-1406 holds the file-level plan.
-
 ## Verification
 
 - The one constant, run as initcode and as code placed by override with the same arguments, yields
@@ -134,8 +131,6 @@ APPS-1406 holds the file-level plan.
 - The copy term matches the frame's `fixed` between a small and a large page within 1%. A lone
   element above the floor is declined with no request made.
 - Cache entry keys for the same request are byte-identical with and without the option.
-
-APPS-1406 holds the full matrix with the probe figures.
 
 ## Open risks
 
@@ -227,7 +222,7 @@ APPS-1406 holds the full matrix with the probe figures.
 - **The copy term's extent** was corrected twice in review, to the point where the budget is
   sampled. **"A lone element always fits" applied to the floor** was caught too: the singleton rule
   is about the gas prediction, and the floor is a protocol bound.
-- **A per-chain memory schedule** was declined for now and filed as APPS-1398. The two questions
+- **A per-chain memory schedule** was declined for now and filed as a follow-up. The two questions
   filed with it, exporting the chains module and where the initcode limit belongs, are since
   answered: both ride on the caller's chain.
 - **A dedicated support probe, two envelope constants, and remembering the discovered request size
@@ -238,5 +233,5 @@ APPS-1406 holds the full matrix with the probe figures.
   difference.
 - **`tryStateOverride: boolean`** was the option's first name. `batch.envelope` came from the
   clean-room exploration.
-- APPS-1406 records the probe figures and incidental findings: Monad's schedule, the pre-change
-  constant's failure by override, and the measurement artifacts.
+- The probe figures and incidental findings, such as Monad's schedule, the pre-change constant's
+  failure by override, and the measurement artifacts, were recorded with the implementation plan.

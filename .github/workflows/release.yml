@@ -1,76 +1,296 @@
 name: release
 
+# Publishes @morpho-org/viem-dlc to npm when a `v*` release tag is pushed, then attaches its npm
+# tarball to a GitHub Release for that tag. This repository is a mirror: its `main` is written only
+# by the public-sync GitHub App of the internal monorepo, which pushes one signed commit per
+# release, carrying `Source-Commit:` and `Public-Tree:` trailers, together with its `v<version>`
+# tag. Trust rests on two facts the gate re-checks before any dependency is installed: the tag
+# ruleset restricts who can create tags, and every release commit sits on first-parent `main` and
+# carries a `Source-Commit:` trailer. A tag pointing anywhere else publishes nothing.
+#
+#   build             unprivileged: gate the release commit, plan the publish, then install, build
+#                     and pack the exact bytes to publish
+#   publish           npm trusted publishing (OIDC) with provenance; installs nothing and runs no
+#                     dependency code
+#   registry-tarball  only when npm already has the version: fetches npm's tarball of it, which npm
+#                     checks against the registry's integrity; no permissions, no repository code
+#   github-release    creates the tag's GitHub Release with the published tarball; runs no
+#                     repository code
+#
+# Authentication uses npm trusted publishing (OIDC), so CI stores no npm token and npm generates
+# provenance attestations. The trusted publisher on npmjs.com names this repository, this workflow
+# file (`release.yml`) and the `release` environment; renaming any of the three stops publishing.
+# Provenance names the run's commit, so the gate requires the tag to name it, and the publish job
+# reads the identity of the tarball it publishes through npm itself. The lockfile was checked
+# against the internal release-age policy before the sync pushed it, and the install is frozen, so
+# it resolves nothing new.
+#
+# A missed publish is recoverable with workflow_dispatch: select the release tag as the workflow
+# ref. The tag to publish is taken from that ref (the optional `tag` input only confirms it). A
+# version already on npm completes as a no-op publish, and its GitHub Release gets npm's tarball,
+# not the rebuild. "Re-run all jobs" recovers too. "Re-run failed jobs" and single-job reruns fail
+# at once: they would reuse an earlier attempt's plan, whose registry state, dist-tag and latest
+# Release a later release may have changed. Both recovery paths plan again in `build`.
+
 on:
   push:
-    branches:
-      - main
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: v* release tag to publish; must equal the tag selected as the workflow ref
+        required: false
+        type: string
 
+permissions:
+  contents: read
+
+# Queue every run and never cancel one: each run decides npm's dist-tag before it publishes, so two
+# runs at once could move `latest` back to the older version. `queue` is newer than actionlint's
+# schema.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release
+  cancel-in-progress: false
+  queue: max
 
 jobs:
-  release:
-    environment: release
+  # The plan is this job's outputs. The steps that set them run before anything is installed, so
+  # no dependency code can change what the publish job is told to publish.
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      exists: ${{ steps.registry.outputs.exists }}
+      dist-tag: ${{ steps.tags.outputs.dist_tag }}
+      release-latest: ${{ steps.tags.outputs.release_latest }}
+    steps:
+      # The run's own commit: this workflow file comes from it, so running its gate scripts trusts
+      # nothing more. Full history and tags: the gates read first-parent `main` and the release tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+
+      - name: Gate the release commit
+        id: release
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/publish/gate-release-commit.ts
+
+      # Published npm versions are immutable, so an already-published version means a rerun; it
+      # completes as a no-op publish.
+      - name: Check registry
+        id: registry
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: node scripts/publish/check-registry.ts
+
+      - name: Gate the latest tag
+        id: tags
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: node scripts/publish/choose-dist-tag.ts
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+          # A release job restores no cache another run could have written.
+          no-cache: true
+
+      # No dependency's install script runs. The build is tsc, which needs none; the packed file
+      # list is the same either way. Dependency code does run here, so the tarball's name comes from
+      # the gated version, never from an output this step could write. scripts/publish/npm.ts runs
+      # npm single-threaded and time-limited, as the release gates do.
+      - name: Install, build and pack
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          node scripts/publish/npm.ts pack --silent
+          test -f "morpho-org-viem-dlc-${VERSION}.tgz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: morpho-org-viem-dlc-${{ steps.release.outputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Holds the npm OIDC token, so it installs nothing and runs only Node, npm and the release
+  # scripts of the run's commit, which use Node built-ins alone.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds no secrets, but scopes the OIDC token subject; npm's trusted publisher names it. Its
+    # deployment policy admits `v*` tags only.
+    environment: release
+    permissions:
+      contents: read
+      # Mints the GitHub OIDC token the npm CLI exchanges for a short-lived publish token.
+      id-token: write
+    outputs:
+      tag: ${{ needs.build.outputs.tag }}
+      release-latest: ${{ needs.build.outputs.release-latest }}
+    steps:
+      # A partial rerun reuses the build job's outputs from an earlier attempt, so it would act on a
+      # plan a later release may have made stale.
+      - name: Require this attempt's plan
+        if: ${{ needs.build.outputs.attempt != github.run_attempt }}
+        run: |
+          echo "::error::The build job planned this release in an earlier run attempt, and that plan may be stale. Use \"Re-run all jobs\", or dispatch this workflow with the release tag as the workflow ref; both plan again."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Bundles npm 11.21.3. Trusted publishing needs npm 11.5.1 or later; this job fails rather
+      # than install another npm.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+
+      - name: Require trusted-publishing npm
+        run: node scripts/publish/require-npm.ts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+
+      # The path is named from the gated version, never from the build job, and must be a regular
+      # file: npm also publishes a directory, running its lifecycle scripts. The identity npm reads
+      # from the tarball must be this commit's package at the gated version, so a tampered build job
+      # can't make this job publish another package or version. Its packed package.json, read with
+      # npm's own pacote, may set only publishConfig access "public" and npm's registry: npm merges
+      # publishConfig into the options it exchanges the OIDC token with.
+      - name: Verify the tarball
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node scripts/publish/verify-tarball.ts "$RUNNER_TEMP/package/morpho-org-viem-dlc-${VERSION}.tgz"
+
+      - name: Publish
+        if: ${{ needs.build.outputs.exists != 'true' }}
+        env:
+          DIST_TAG: ${{ needs.build.outputs.dist-tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: >-
+          node scripts/publish/npm.ts publish "$RUNNER_TEMP/package/morpho-org-viem-dlc-${VERSION}.tgz"
+          --ignore-scripts --provenance --access public --tag "$DIST_TAG"
+
+  # npm already had the version, so the build job's tarball is a rebuild, not the bytes npm serves.
+  # This job fetches npm's tarball for the GitHub Release instead. It checks nothing out and runs no
+  # repository code.
+  registry-tarball:
+    needs: build
+    if: ${{ needs.build.outputs.exists == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+
+      # npm checks the bytes against the registry's dist.integrity and fails on a mismatch. An empty
+      # directory and --ignore-scripts: no package.json, .npmrc or lifecycle script applies. npm's
+      # own CLI runs single-threaded, as scripts/publish/npm.ts runs it elsewhere: npm ends with
+      # process.exit(), which on Node 24 and 26 can deadlock with a V8 background compile
+      # (nodejs/node#64274). This job runs no repository code, so it starts the CLI inline.
+      - name: Fetch npm's tarball
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm_cli="$(dirname "$(readlink -f "$(command -v npm)")")/npm-cli.js"
+          mkdir "$RUNNER_TEMP/registry"
+          cd "$RUNNER_TEMP/registry"
+          node --single-threaded "$npm_cli" pack "@morpho-org/viem-dlc@${VERSION}" --ignore-scripts --silent
+          test -f "morpho-org-viem-dlc-${VERSION}.tgz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-package
+          path: ${{ runner.temp }}/registry/morpho-org-viem-dlc-${{ needs.build.outputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job with contents: write checks nothing out and runs no repository code. It attaches
+  # the tarball npm has: the one `publish` verified and published, or npm's own when npm already had
+  # the version.
+  github-release:
+    needs: [build, publish, registry-tarball]
+    # registry-tarball runs only when npm already had the version, and is skipped otherwise.
+    if: >-
+      ${{ !cancelled() && needs.publish.result == 'success' &&
+      ((needs.build.outputs.exists == 'true' && needs.registry-tarball.result == 'success') ||
+      (needs.build.outputs.exists != 'true' && needs.registry-tarball.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+      # A partial rerun reuses the build job's outputs from an earlier attempt, so it would act on a
+      # plan a later release may have made stale.
+      - name: Require this attempt's plan
+        if: ${{ needs.build.outputs.attempt != github.run_attempt }}
+        run: |
+          echo "::error::The build job planned this release in an earlier run attempt, and that plan may be stale. Use \"Re-run all jobs\", or dispatch this workflow with the release tag as the workflow ref; both plan again."
+          exit 1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-          node-version: "24.22.3"
-          registry-url: "https://registry.npmjs.org"
+          name: ${{ needs.build.outputs.exists == 'true' && 'registry-package' || 'package' }}
+          path: ${{ runner.temp }}/package
 
-      - name: Read local package version
-        id: read-local-version
-        run: |
-          echo "version=$(jq -r .version package.json)" >> $GITHUB_OUTPUT
-
-      - name: Read NPM version
-        id: read-npm-version
-        run: |
-          PKG_NAME=$(jq -r .name package.json)
-          version=$(pnpm view $PKG_NAME version --registry https://registry.npmjs.org 2>/dev/null || echo "")
-          echo "version=$version" >> $GITHUB_OUTPUT
-
-      - name: Check if git tag exists
-        id: check-tag
-        run: |
-          if git ls-remote --tags origin "refs/tags/v${{ steps.read-local-version.outputs.version }}" | grep -q .; then
-            echo "exists=true" >> $GITHUB_OUTPUT
-          else
-            echo "exists=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Install and pack
-        if: >-
-          steps.read-local-version.outputs.version != steps.read-npm-version.outputs.version ||
-          steps.check-tag.outputs.exists == 'false'
-        id: pack
-        run: |
-          pnpm install
-          tarball=$(pnpm pack --out package.tgz | tail -n 1)
-          echo "tarball=$tarball" >> $GITHUB_OUTPUT
-
-      - name: Publish to NPM
-        if: ${{ steps.read-local-version.outputs.version != steps.read-npm-version.outputs.version }}
-        run: |
-          pnpm publish ${{ steps.pack.outputs.tarball }} --access public --provenance --no-git-checks
-
-      - name: Create GitHub Release
-        if: ${{ steps.check-tag.outputs.exists == 'false' }}
+      - name: Create the GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: v${{ steps.read-local-version.outputs.version }}
-          TARBALL: ${{ steps.pack.outputs.tarball }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          LATEST: ${{ needs.publish.outputs.release-latest == 'true' }}
+        # A non-draft Release by github-actions[bot] is this workflow's own and is skipped. Any other
+        # existing Release, or a draft, fails the job rather than stand for the published version.
         run: |
-          test -f "$TARBALL"
-          gh release create "$TAG" "$TARBALL" \
-            --target "$GITHUB_SHA" \
-            --latest \
-            --generate-notes
+          set -euo pipefail
+          if found=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,author --jq '"\(.isDraft) \(.author.login)"' 2>&1); then
+            if [ "$found" = "false github-actions[bot]" ]; then
+              echo "::notice::the GitHub Release for ${TAG} already exists"
+              exit 0
+            fi
+            if [ "${found%% *}" = "false" ]; then
+              echo "::error::Release ${TAG} was created by ${found#* }, not by this workflow. Delete the Release but keep its tag (gh release delete without --cleanup-tag) and re-run: the job recreates it from the published tarball."
+              exit 1
+            fi
+            echo "::error::Release ${TAG} is a draft. Delete it and re-run: the job creates the Release from the published tarball."
+            exit 1
+          fi
+          if [ "$found" != "release not found" ]; then
+            echo "::error::Release lookup for ${TAG} failed: ${found}"
+            exit 1
+          fi
+          gh release create "$TAG" "$RUNNER_TEMP/package/morpho-org-viem-dlc-${VERSION}.tgz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes \
+            --latest="$LATEST"

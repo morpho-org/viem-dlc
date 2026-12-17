@@ -1,0 +1,4 @@
+[install]
+# Keep the three-day dependency release delay of the repository this package is released from
+# (Bun uses seconds).
+minimumReleaseAge = 259200

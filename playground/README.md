@@ -9,30 +9,34 @@ fallback — a real path would 404 on reload or on a shared link. The first item
 `README.md`; the rest are tutorials.
 
 ```sh
-pnpm install    # in this directory — the playground installs separately from the library
-pnpm dev        # dev server
-pnpm build      # static bundle into dist/
-pnpm typecheck  # checks this directory, and the tutorial .js files, against ../src
+bun install        # in this directory — the playground installs separately from the library
+bun run dev        # dev server
+bun run build      # static bundle into dist/
+bun run typecheck  # checks this directory, and the tutorial .js files, against ../src
 ```
 
-## Its own pnpm project
+## Its own Bun project
 
-This directory has its own `package.json`, `pnpm-lock.yaml` and `pnpm-workspace.yaml`, and is
-deliberately not a member of the root workspace. React, Radix, CodeMirror and `solc` are the tutorial
+This directory has its own `package.json` and `bun.lock`, and is deliberately not a workspace
+member: the library's `package.json` declares no workspaces. React, Radix, CodeMirror and `solc` are the tutorial
 site's dependencies, not the library's, and a contributor working on `src/` should not install them.
-Run `pnpm install` here as well as at the root, and run the scripts above from this directory —
+Run `bun install` here as well as at the root, and run the scripts above from this directory —
 the library's `package.json` deliberately carries none of them.
 
 The boundary moves dependencies, not resolution — the Vite aliases and the tsconfig `paths` still
 point at `../src/*.ts`, so the page remains the library at this commit. Three consequences follow
 from being its own project, each load-bearing:
 
-- `pnpm-workspace.yaml` restates the root's install settings rather than inheriting them — pnpm reads
-  them from the directory holding the lockfile. Drift between the two files is a bug. `.pnpmfile.cjs`
-  has no counterpart: soltag is installed here and nowhere else, so this is the repo's only pnpmfile.
-- `server.fs.allow` in `vite.config.ts` is what lets the dev server read above this directory. Vite
-  treats a directory containing `pnpm-workspace.yaml` as a workspace root; without the setting,
-  `../src` and the About page's `?raw` README both 403.
+- `package.json` restates the root's `overrides` and `trustedDependencies` where they apply here,
+  and `bunfig.toml` its three-day `minimumReleaseAge`, rather than inheriting them — Bun reads them
+  from the project being installed. Drift between the copies is a bug.
+- soltag gets its own TypeScript 5: its bundler plugin needs the TS 5 JS compiler API, which
+  typescript@7 (native) lacks. `bun.lock` records `typescript@5` as a dependency of `soltag` in
+  place of its `typescript` peer. Bun has no hook that restates this, so an update that re-resolves
+  soltag drops it, and `bun run typecheck` fails until the lockfile entry is restored.
+- `server.fs.allow` in `vite.config.ts` is what lets the dev server read above this directory.
+  Without it, Vite serves this directory alone, and `../src` and the About page's `?raw` README
+  both 403.
 - `resolve.dedupe` covers every bare specifier the aliases leave alone. `../src` sits outside this
   project, so a bare import it makes would otherwise resolve against the root's `node_modules` —
   bundling `viem` twice, and failing outright for the shims, which live only here.
@@ -66,7 +70,7 @@ never before, so a visitor who only reads or switches tabs never downloads it. B
 and the standard-JSON input match soltag's own, browser output is byte-identical to build output —
 `selftest.html` asserts exactly that.
 
-Scripts are `.js` with JSDoc types, which keeps them inside `pnpm typecheck` (so they
+Scripts are `.js` with JSDoc types, which keeps them inside `bun run typecheck` (so they
 cannot rot against `src/`) while staying directly evaluable: `evaluateTab` strips the import block
 and rebinds those names as function parameters against a small registry in `src/tab.ts`. A
 specifier that is not in the registry fails loudly rather than yielding `undefined`.

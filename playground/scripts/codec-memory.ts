@@ -5,8 +5,8 @@
  * Run both sides and compare — the playground config aliases `zlib` to the shim, a bare run does
  * not, so the same code runs against gzip-over-CompressionStream and real Node zstd:
  *
- *   NODE_OPTIONS=--expose-gc LABEL="node zstd" pnpm exec vite-node playground/scripts/codec-memory.ts
- *   NODE_OPTIONS=--expose-gc LABEL="gzip shim" pnpm exec vite-node -c playground/vite.config.ts playground/scripts/codec-memory.ts
+ *   NODE_OPTIONS=--expose-gc LABEL="node zstd" bun run vite-node playground/scripts/codec-memory.ts
+ *   NODE_OPTIONS=--expose-gc LABEL="gzip shim" bun run vite-node -c playground/vite.config.ts playground/scripts/codec-memory.ts
  *
  * Measured 2026-09-15: 0.2 MB and 0.3 MB peak growth respectively, against 52.2 MB of data.
  */

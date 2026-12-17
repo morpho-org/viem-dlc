@@ -7,10 +7,11 @@ handling with caching, rate limiting, automatic request splitting, and oversized
 ## Installation
 
 ```bash
-pnpm add @morpho-org/viem-dlc
+pnpm add @morpho-org/viem-dlc viem@^2.50.3
 ```
 
-Also available on the [GitHub Package Registry](https://npm.pkg.github.com).
+Releases are published to [npm](https://www.npmjs.com/package/@morpho-org/viem-dlc). The
+[GitHub Package Registry](https://npm.pkg.github.com) holds only some older versions.
 
 ## Tutorials
 

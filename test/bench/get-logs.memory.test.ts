@@ -10,11 +10,11 @@ const MARKER = "__GETLOGS_MEMORY__";
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 function measure(strategy: Strategy): MemoryMeasurement {
-  const child = spawnSync(
-    process.execPath,
-    ["--expose-gc", "--experimental-transform-types", "./test/bench/get-logs.memory.worker.ts"],
-    { cwd: repoRoot, encoding: "utf8", env: { ...process.env, GETLOGS_BENCH_STRATEGY: strategy } },
-  );
+  const child = spawnSync(process.execPath, ["--expose-gc", "./test/bench/get-logs.memory.worker.ts"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: { ...process.env, GETLOGS_BENCH_STRATEGY: strategy },
+  });
   const line = `${child.stdout}\n${child.stderr}`
     .split("\n")
     .map((l) => l.trim())

@@ -35,22 +35,18 @@ function totalCompressedFootprintMultiple(peakDeltaBytes: number, compressedByte
 }
 
 function measureNdjsonPeakMemory(config: MeasurementConfig): MemoryMeasurement {
-  const child = spawnSync(
-    process.execPath,
-    ["--expose-gc", "--experimental-transform-types", "./test/internal/ndjson-map.memory.worker.ts"],
-    {
-      cwd: repoRoot,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        NDJSON_MEMORY_OPERATION: config.operation,
-        NDJSON_MEMORY_PAYLOAD_MODE: config.payloadMode,
-        NDJSON_MEMORY_LINE_COUNT: String(config.lineCount),
-        NDJSON_MEMORY_VALUE_CHARS: String(config.valueChars),
-        NDJSON_MEMORY_UPDATE_COUNT: String(config.updateCount),
-      },
+  const child = spawnSync(process.execPath, ["--expose-gc", "./test/internal/ndjson-map.memory.worker.ts"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NDJSON_MEMORY_OPERATION: config.operation,
+      NDJSON_MEMORY_PAYLOAD_MODE: config.payloadMode,
+      NDJSON_MEMORY_LINE_COUNT: String(config.lineCount),
+      NDJSON_MEMORY_VALUE_CHARS: String(config.valueChars),
+      NDJSON_MEMORY_UPDATE_COUNT: String(config.updateCount),
     },
-  );
+  });
 
   const output = `${child.stdout}\n${child.stderr}`;
   const markerLine = output

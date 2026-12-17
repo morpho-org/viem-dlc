@@ -11,18 +11,26 @@ import path from "node:path";
 import { pad, toHex } from "viem";
 import { expect, it } from "vitest";
 
+import { runNpm } from "../../scripts/publish/workflow.ts";
+
 import { requireAnvil, startAnvil } from "./helpers/anvil.js";
 import { copyAuthorFixture, REPOSITORY, TSC } from "./helpers/author.js";
 
 const run = (command: string, args: readonly string[], cwd: string) =>
   execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, NODE_OPTIONS: "" } });
 
-/** Packs `directory` and returns the tarball's path. */
-const pack = (directory: string, into: string) =>
-  path.join(
-    into,
-    JSON.parse(run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", into], directory))[0].filename,
-  );
+/**
+ * Packs `directory` and returns the tarball's path. npm runs as the release scripts run it, single-threaded
+ * and time-limited: its `process.exit()` can otherwise deadlock on Node 24 and 26 (nodejs/node#64274).
+ */
+const pack = (directory: string, into: string) => {
+  const npm = runNpm(["pack", "--ignore-scripts", "--json", "--pack-destination", into], {
+    cwd: directory,
+    env: { ...process.env, NODE_OPTIONS: "" },
+  });
+  if (npm.status !== 0) throw new Error(`npm pack failed (${npm.signal ?? npm.status}): ${npm.stderr}`);
+  return path.join(into, JSON.parse(npm.stdout)[0].filename);
+};
 
 const install = (project: string, name: string, tarball: string) => {
   const target = path.join(project, "node_modules", name);

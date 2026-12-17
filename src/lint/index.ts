@@ -12,6 +12,7 @@ import {
   OBJECT_MUTATORS,
   unwrap,
 } from "../internal/lens-roots.js";
+import { version } from "../version.js";
 
 type Variable = { name: string; defs: readonly { type: string; node?: EstreeNode }[] };
 type Scope = { upper: Scope | null; set?: ReadonlyMap<string, Variable>; variables: readonly Variable[] };
@@ -186,7 +187,7 @@ const plugin: {
   rules: typeof rules;
   configs: { recommended: { plugins: Record<string, unknown>; rules: Record<string, "error"> } };
 } = {
-  meta: { name: "viem-dlc", version: "0.0.22" },
+  meta: { name: "viem-dlc", version },
   rules,
   configs: {
     recommended: {
